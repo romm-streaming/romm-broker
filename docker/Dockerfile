@@ -35,6 +35,36 @@ RUN --mount=type=secret,id=github_token \
 FROM scratch AS lichii-out
 COPY --from=lichii-build /root-out/ /
 
+FROM ghcr.io/linuxserver/baseimage-selkies:ubunturesolute AS xbased-build
+
+# xbased is pinned, not looked up: the AppImage must match both the digest
+# below and the release's own SHA256SUMS.txt. The pinned digest guards against
+# a replaced release asset, which a same-origin SHA256SUMS line cannot. Bump
+# both ARGs together.
+ARG XBASED_VERSION=1.2.12
+ARG XBASED_SHA256=cf0373eb4d874c2f4573498fab08d172918dfddb3b6678b9dce83bfb937411fd
+RUN \
+  echo "**** install xbased ****" && \
+  XBASED_FILE="xbased-${XBASED_VERSION}-x86_64.AppImage" && \
+  XBASED_BASE="https://github.com/crazyriddler/xbased/releases/download/v${XBASED_VERSION}" && \
+  mkdir -p /tmp/xbased /root-out/opt /root-out/usr/bin /root-out/usr/share/webstation/versions.d && \
+  cd /tmp/xbased && \
+  curl -fsSL -o "${XBASED_FILE}" "${XBASED_BASE}/${XBASED_FILE}" && \
+  curl -fsSL -o SHA256SUMS.txt "${XBASED_BASE}/SHA256SUMS.txt" && \
+  echo "${XBASED_SHA256}  ${XBASED_FILE}" | sha256sum -c - && \
+  grep -E "^${XBASED_SHA256} [ *]${XBASED_FILE}\$" SHA256SUMS.txt && \
+  chmod +x "${XBASED_FILE}" && \
+  "./${XBASED_FILE}" --appimage-extract > /dev/null && \
+  test -x squashfs-root/AppRun && \
+  mv squashfs-root /root-out/opt/xbased && \
+  chmod -R go-w,a+rX /root-out/opt/xbased && \
+  ln -s /opt/xbased/AppRun /root-out/usr/bin/xbased && \
+  echo "v${XBASED_VERSION} sha256:${XBASED_SHA256}" > /root-out/usr/share/webstation/versions.d/xbased && \
+  rm -rf /tmp/xbased
+
+FROM scratch AS xbased-out
+COPY --from=xbased-build /root-out/ /
+
 FROM ghcr.io/linuxserver/baseimage-selkies:ubunturesolute AS dolphin-build
 
 RUN \
@@ -701,6 +731,7 @@ COPY --from=cemu / /
 COPY --from=dolphin / /
 COPY --from=eden / /
 COPY --from=lichii / /
+COPY --from=xbased-out / /
 COPY /root /
 
 # ports and volumes
