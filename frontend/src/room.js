@@ -1258,6 +1258,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     // fader in the bar is their only way to turn the game down. RomM arrivals
     // see it as well, alongside the parent bar's own volume control.
     const streamVolume = document.getElementById('stream-volume');
+    const roomTools = document.getElementById('room-tools');
     const streamMuteBtn = document.getElementById('stream-mute-btn');
     const streamVolumeSlider = document.getElementById('stream-volume-slider');
     const syncStreamVolumeControls = () => {
@@ -2485,6 +2486,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                 console.log('[WS] Collaboration WebSocket connected.');
                 reconnectAttempts = 0;
                 adoptSocketWorker();
+                // The broker tracks these per connection.
+                if (isMicOn) sendControlMessage('audio_state', true);
+                if (isWebcamOn) sendControlMessage('video_state', true);
                 if (COLLAB_DATA.userRole === 'controller') {
                     ws.send(JSON.stringify({ action: 'request_resolutions' }));
                 }
@@ -2652,6 +2656,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                         }
 
                         updateGamepadIcons(data.viewers);
+                        renderPeople();
                         break;
                     case 'chat_message':
                         messageStore[data.messageId] = data;
@@ -3027,8 +3032,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             const gap = parseFloat(styles.columnGap) || 0;
             const padding = (parseFloat(styles.paddingLeft) || 0) + (parseFloat(styles.paddingRight) || 0);
             const fullDock = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--chat-dock-width')) || 0;
-            const fader = streamVolume.offsetWidth ? streamVolume.offsetWidth + gap : 0;
-            const needed = videoGridContent.scrollWidth + fader + gap + fullDock + padding;
+            const columns = [streamVolume, roomTools]
+                .reduce((sum, el) => sum + (el.offsetWidth ? el.offsetWidth + gap : 0), 0);
+            const needed = videoGridContent.scrollWidth + columns + gap + fullDock + padding;
             document.body.classList.toggle('chat-crowded', needed > videoGrid.clientWidth);
         };
         const barObserver = new ResizeObserver(updateBarLayout);
@@ -3043,10 +3049,79 @@ document.addEventListener('DOMContentLoaded', async () => {
         window.addEventListener('blur', () => {
             closeChat();
             closeInvite();
+            togglePeople(false);
         });
     };
 
     const escapeHTML = (str) => str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#039;');
+
+    const peopleBtn = document.getElementById('people-btn');
+    const peoplePanel = document.getElementById('people-panel');
+    const peopleList = document.getElementById('people-list');
+    const PEOPLE_ROLE_ORDER = { controller: 0, participant: 1, readonly: 2 };
+
+    const personHTML = (user) => {
+        const role = user.permission in PEOPLE_ROLE_ORDER ? user.permission : 'participant';
+        const isSelf = user.publicId === COLLAB_DATA.userPublicId;
+        const name = String(user.username || '');
+        const status = [];
+        if (role !== 'readonly') {
+            status.push(`<i class="fas fa-microphone${user.mic ? '' : '-slash off'}" title="${t(user.mic ? 'people.micOn' : 'people.micOff')}"></i>`);
+            status.push(`<i class="fas fa-video${user.camera ? '' : '-slash off'}" title="${t(user.camera ? 'people.cameraOn' : 'people.cameraOff')}"></i>`);
+        }
+        if (user.has_mk) {
+            status.push(`<i class="fas fa-keyboard held" title="${t('people.hasInput')}"></i>`);
+        }
+        if (user.slot) {
+            const slot = Number(user.slot);
+            status.push(`<span class="people-slot" title="${t('people.gamepad', { number: slot })}"><i class="fas fa-gamepad"></i>${slot}</span>`);
+        }
+        let action = '';
+        if (COLLAB_DATA.userRole === 'controller' && role === 'participant' && user.online) {
+            const target = user.has_mk ? COLLAB_DATA.userPublicId : user.publicId;
+            action = `<button type="button" class="people-action${user.has_mk ? ' active' : ''}" data-public-id="${escapeHTML(target)}" title="${t(user.has_mk ? 'people.takeInput' : 'people.giveInput')}"><i class="fas fa-keyboard"></i></button>`;
+        }
+        return `
+            <div class="people-row${user.online ? '' : ' offline'}">
+                <span class="people-avatar">${escapeHTML((name.trim()[0] || '?').toUpperCase())}</span>
+                <div class="people-info">
+                    <span class="people-name">${escapeHTML(name)}${isSelf ? ` <em>${t('people.you')}</em>` : ''}</span>
+                    <span class="people-role">${t(role === 'controller' && !user.online ? 'people.away' : `people.roles.${role}`)}</span>
+                </div>
+                <div class="people-status">${status.join('')}</div>
+                ${action}
+            </div>`;
+    };
+
+    const renderPeople = () => {
+        const order = (user) => PEOPLE_ROLE_ORDER[user.permission] ?? PEOPLE_ROLE_ORDER.participant;
+        const present = currentUserState
+            .filter(u => u.online || u.permission === 'controller')
+            .sort((a, b) => order(a) - order(b));
+        const online = String(present.filter(u => u.online).length);
+        document.getElementById('people-count').textContent = online;
+        document.getElementById('people-panel-count').textContent = online;
+        peopleList.innerHTML = present.map(personHTML).join('');
+    };
+
+    const togglePeople = (open) => {
+        peoplePanel.classList.toggle('hidden', !open);
+        peopleBtn.classList.toggle('open', open);
+        peopleBtn.setAttribute('aria-expanded', String(open));
+    };
+    peopleBtn.addEventListener('click', () => togglePeople(peoplePanel.classList.contains('hidden')));
+    document.addEventListener('click', (e) => {
+        if (!e.target.closest('#people-panel, #people-btn')) togglePeople(false);
+    });
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') togglePeople(false);
+    });
+    peopleList.addEventListener('click', (e) => {
+        const button = e.target.closest('.people-action');
+        if (button && ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ action: 'assign_mk', public_id: button.dataset.publicId }));
+        }
+    });
 
     const linkify = (text) => {
         const urlRegex = /(\b(https?|ftp|file):\/\/[-A-Z0-9+&@#\/%?=~_|!:,.;]*[-A-Z0-9+&@#\/%=~_|])/ig;

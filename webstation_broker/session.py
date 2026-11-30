@@ -505,6 +505,19 @@ def request_keyframe(media_id: bytes) -> None:
         return
 
 
+def _media_state(conn: Optional[dict[str, Any]]) -> dict[str, bool]:
+    """Read whether a member's microphone and camera are on.
+
+    Args:
+        conn: The member's room connection, or None while they are offline.
+
+    Returns:
+        The `mic` and `camera` flags for the member's `state_update` entry.
+    """
+    conn = conn or {}
+    return {"mic": bool(conn.get("mic")), "camera": bool(conn.get("camera"))}
+
+
 async def broadcast_state() -> None:
     """Broadcast a `state_update` describing every room member to the room.
 
@@ -514,8 +527,9 @@ async def broadcast_state() -> None:
     would hand every room member, including anonymous viewers, the bearer
     credential needed to reconnect as (or impersonate) anyone else. While a
     member is connected its `mediaId`, the per-connection id its live socket
-    tags binary media frames with, is included too. Does nothing when there
-    is no session.
+    tags binary media frames with, is included too, and `mic` and `camera`
+    say whether it last reported them on. Does nothing when there is no
+    session.
 
     Each entry is assembled field by field rather than copied from the seat:
     everyone in the room reads this, so a seat's RomM `user_id` and the
@@ -533,6 +547,7 @@ async def broadcast_state() -> None:
         or (SESSION.get("mk_owner_token") is None),
         "permission": "controller",
         "mediaId": ROOM["controller"]["public_id"] if ROOM.get("controller") else None,
+        **_media_state(ROOM.get("controller")),
     }
     users = [controller_info]
     for v in SESSION.get("viewers", []):
@@ -546,6 +561,7 @@ async def broadcast_state() -> None:
                 "has_mk": SESSION.get("mk_owner_token") == v["token"],
                 "online": conn is not None,
                 "mediaId": conn.get("public_id") if conn else None,
+                **_media_state(conn),
             }
         )
     await broadcast_to_room(

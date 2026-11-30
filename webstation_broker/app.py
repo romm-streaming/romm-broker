@@ -20,6 +20,7 @@ from starlette.responses import Response
 from . import api, room, settings
 from .emulators import retroarch, retroarch_cores, rom_cache
 from .emulators.base import reap_orphan
+from .emulators.desktop import leave_desktop
 from .emulators.ppsspp import sweep_stale_extractions as sweep_ppsspp_extractions
 from .emulators.retroarch import sweep_stale_extractions as sweep_retroarch_extractions
 from .emulators.rpcs3 import sweep_stale_extractions as sweep_rpcs3_extractions
@@ -83,7 +84,8 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     A fresh broker holds no session, so an emulator recorded by the process
     that came before is playing to nobody. Killing it here rather than at the
     next activate is what keeps it killable at all: exit answers 409 without a
-    session, so otherwise the only way out is launching another game.
+    session, so otherwise the only way out is launching another game. A
+    desktop that process left up is closed with it.
 
     Also sweeps the shadPS4, RPCS3, ScummVM and PPSSPP extraction scratch
     dirs left behind by a crashed broker process, before any new extraction
@@ -107,6 +109,7 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
         Nothing; control passes to the running application once the orphan is reaped.
     """
     await anyio.to_thread.run_sync(reap_orphan)
+    await anyio.to_thread.run_sync(leave_desktop)
     await anyio.to_thread.run_sync(sweep_shadps4_extractions)
     await anyio.to_thread.run_sync(sweep_rpcs3_extractions)
     await anyio.to_thread.run_sync(sweep_scummvm_extractions)

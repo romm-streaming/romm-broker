@@ -60,6 +60,8 @@ if _control_url:
     """Candidate selkies token endpoints, both paths under `SELKIES_CONTROL_URL`."""
     SELKIES_SCREENSHOT_URLS = [f"{_control_url}/api/screenshot"]
     """The selkies screenshot endpoint under `SELKIES_CONTROL_URL`."""
+    SELKIES_SESSION_URLS = [f"{_control_url}/api/session"]
+    """The selkies session mode endpoint under `SELKIES_CONTROL_URL`."""
 else:
     SELKIES_TOKEN_URLS = [
         "http://127.0.0.1:8082/api/tokens",
@@ -75,6 +77,11 @@ else:
         "http://127.0.0.1:8083/api/screenshot",
     ]
     """Candidate selkies screenshot endpoints when `SELKIES_CONTROL_URL` is unset, one per known image."""
+    SELKIES_SESSION_URLS = [
+        "http://127.0.0.1:8082/api/session",
+        "http://127.0.0.1:8083/api/session",
+    ]
+    """Candidate selkies session mode endpoints when `SELKIES_CONTROL_URL` is unset, one per known image."""
 SELKIES_MASTER_TOKEN = os.environ.get("SELKIES_MASTER_TOKEN", "")
 """Bearer token for the selkies token endpoint, from `SELKIES_MASTER_TOKEN` (default empty)."""
 
