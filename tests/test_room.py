@@ -88,6 +88,7 @@ def test_a_chat_message_inside_the_cooldown_window_is_dropped(
         conn.send_json({"action": "video_state", "state": 1})
         sync = conn.receive_json()
         assert sync["payload"]["state"] == 1
+        assert conn.receive_json()["type"] == "state_update"
 
         clock["now"] += room.CHAT_COOLDOWN_SECONDS
         conn.send_json({"action": "send_chat_message", "message": "after cooldown"})
@@ -123,6 +124,22 @@ def test_the_chat_cooldown_survives_a_reconnect(
         conn.send_json({"action": "video_state", "state": 1})
         sync = conn.receive_json()
         assert sync["payload"]["state"] == 1
+
+
+def test_the_room_is_told_whose_mic_and_camera_are_on(
+    client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator]
+) -> None:
+    """A device a member turns on shows in the state, and a new connection starts with both off."""
+    token = _activate(client, broker_dirs)
+    with _connect(client, token) as conn:
+        conn.send_json({"action": "audio_state", "state": True})
+        host = _wait_for_state(conn, lambda m: m["viewers"][0]["mic"])["viewers"][0]
+        assert host["mic"] is True and host["camera"] is False
+
+    with _connect(client, token) as conn:
+        conn.send_json({"action": "video_state", "state": 1})
+        host = _wait_for_state(conn, lambda m: m["viewers"][0]["camera"])["viewers"][0]
+        assert host["mic"] is False and host["camera"] is True
 
 
 def test_a_video_state_of_zero_or_one_is_forwarded(
@@ -746,6 +763,8 @@ def test_state_update_never_carries_a_seats_romm_user_id(
         assert "4242" not in json.dumps(message)
         for user in message["viewers"]:
             assert set(user) == {
+                "mic",
+                "camera",
                 "publicId",
                 "username",
                 "slot",

@@ -18,7 +18,7 @@ are in seconds.
 | --- | --- | --- |
 | `XDOTOOL_BIN` | `xdotool` | The xdotool used to send hotkeys and window commands to Dolphin, PPSSPP, Flycast, RPCS3 and ScummVM. |
 | `XDG_RUNTIME_DIR` | `/config/.XDG` | Where PCSX2's PINE socket (`pcsx2.sock`) is looked for. |
-| `DESKTOP_BIN` | `selkies-desktop` | What the `desktop` type launches. |
+| `DESKTOP_BIN` | `selkies-desktop` | What the `desktop` type launches. Unused where selkies runs the desktop itself. |
 | `DESKTOP_STOP_WAIT` | `15` | SIGTERM grace before SIGKILL for the desktop session, and for every app left open on it. Longer than the base 5 s because it is mostly spent on those apps writing their config and save data on the way out. |
 
 ## PCSX2
@@ -118,6 +118,19 @@ lives under `/config/.local/share/azahar-emu`.
 Eden's folders aren't configurable here either. Config (`qt-config.ini`)
 lives under `/config/.config/eden`, and data (the virtual NAND, `sdmc/`)
 lives under `/config/.local/share/eden`.
+
+## Lichii
+
+| Env var | Default | Purpose |
+| --- | --- | --- |
+| `LICHII_BIN` | `lichii` | Lichii binary. |
+| `LICHII_LOG_PATH` | `/config/lichii.log` | Where Lichii's stdout/stderr is captured. |
+| `LICHII_STOP_WAIT` | `15` | SIGTERM grace before SIGKILL; a running game takes longer than the base 5 s to tear down. |
+
+Lichii's folders aren't configurable here either. Config (`qt-config.ini`)
+lives under `/config/.config/lichii`, data (the virtual NAND, `sdmc/`) under
+`/config/.local/share/lichii`, and its profile import record under
+`/config/.local/share/lichii.migration`.
 
 ## shadPS4
 

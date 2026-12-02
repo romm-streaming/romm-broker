@@ -130,7 +130,7 @@ body {
 }
 
 /* ── Stream volume ─────────────────────────────────────────────────────── */
-/* Fader, mute, reload and gaming mode at the left edge of the bar. */
+/* Fader, mute, touch opacity and gaming mode at the left edge of the bar. */
 #stream-volume {
   flex: 0 0 auto;
   align-self: stretch;
@@ -148,7 +148,26 @@ body {
   flex-shrink: 0;
 }
 
-#stream-volume .control-btn {
+#room-tools {
+  flex: 0 0 auto;
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 4px 0;
+}
+
+#room-tool-buttons {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+#stream-volume .control-btn,
+#room-tools .control-btn {
   width: 28px;
   height: 28px;
   flex-shrink: 0;
@@ -325,7 +344,8 @@ body {
     font-size: 1.1rem;
   }
 
-  #stream-volume {
+  #stream-volume,
+  #room-tools {
     gap: 3px;
   }
 
@@ -333,7 +353,14 @@ body {
     gap: 2px;
   }
 
-  #stream-volume .control-btn {
+  #room-tool-buttons {
+    flex-direction: row;
+    justify-content: center;
+    gap: 2px;
+  }
+
+  #stream-volume .control-btn,
+  #room-tools .control-btn {
     width: 24px;
     height: 24px;
     font-size: 0.7rem;
@@ -1783,13 +1810,19 @@ body.solo-mode #invite-tile.open {
    and fades on the invite tile's rule. */
 body.solo-mode #stream-volume {
   height: 170px;
+}
+
+body.solo-mode #stream-volume,
+body.solo-mode #room-tools {
   align-self: flex-end;
   opacity: 0;
   transition: opacity 0.3s ease;
 }
 
 body.solo-mode #video-grid:hover #stream-volume,
-body.solo-mode.solo-peek #stream-volume {
+body.solo-mode #video-grid:hover #room-tools,
+body.solo-mode.solo-peek #stream-volume,
+body.solo-mode.solo-peek #room-tools {
   opacity: 1;
 }
 
@@ -1807,4 +1840,211 @@ body.solo-mode #video-toggle-handle {
    until both are off. */
 body.solo-mode #local-user-container.media-live {
   display: flex;
+}
+
+#people-btn {
+  flex: 1 1 0;
+  min-height: 0;
+  width: 60px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0;
+  overflow: hidden;
+  background-color: var(--panel-bg);
+  border: 2px solid var(--panel-border);
+  border-radius: 8px;
+  color: var(--panel-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+#people-btn:hover,
+#people-btn.open {
+  background-color: var(--section-bg);
+  border-color: var(--accent);
+}
+
+#people-btn i {
+  font-size: 1.4rem;
+}
+
+.people-count {
+  min-width: 22px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background-color: var(--section-bg);
+  border: 1px solid var(--accent);
+  color: var(--input-text);
+  font-size: 0.75rem;
+  font-weight: 700;
+  text-align: center;
+}
+
+#people-panel {
+  position: fixed;
+  bottom: calc(var(--bar-height) + 10px);
+  left: 20px;
+  z-index: 2000;
+  width: 340px;
+  max-width: calc(100vw - 40px);
+  max-height: min(420px, calc(100vh - var(--bar-height) - 30px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background-color: var(--panel-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  box-shadow: 0 5px 20px var(--panel-shadow);
+  animation: slideUp 0.2s ease-out;
+}
+
+.people-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--panel-border);
+  background-color: var(--section-bg);
+  color: var(--input-text);
+  font-weight: 600;
+}
+
+#people-list {
+  overflow-y: auto;
+  padding: 6px;
+}
+
+.people-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px;
+  border-radius: 6px;
+}
+
+.people-row:hover {
+  background-color: var(--chat-hover-bg);
+}
+
+.people-row.offline {
+  opacity: 0.55;
+}
+
+.people-avatar {
+  display: grid;
+  place-items: center;
+  flex: 0 0 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1px solid var(--accent);
+  background-color: var(--section-bg);
+  color: var(--input-text);
+  font-weight: 700;
+}
+
+.people-info {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+
+.people-name {
+  overflow: hidden;
+  color: var(--input-text);
+  font-size: 0.9rem;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.people-name em {
+  color: var(--text-muted);
+  font-style: normal;
+}
+
+.people-role {
+  color: var(--text-muted);
+  font-size: 0.75rem;
+}
+
+.people-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--input-text);
+  font-size: 0.85rem;
+}
+
+.people-status .off {
+  color: var(--romm-danger);
+}
+
+.people-status .held {
+  color: var(--accent);
+}
+
+.people-slot {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--accent);
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.people-action {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--item-border);
+  border-radius: 6px;
+  background-color: var(--control-btn-bg);
+  color: var(--control-btn-color);
+  cursor: pointer;
+}
+
+.people-action:hover {
+  background-color: var(--control-btn-hover-bg);
+  color: var(--input-text);
+}
+
+.people-action.active {
+  border-color: var(--accent);
+  background-color: var(--section-bg);
+  color: var(--input-text);
+}
+
+@media (max-width: 768px), (max-height: 500px) {
+  #people-btn {
+    width: 50px;
+    gap: 2px;
+  }
+
+  #people-btn i {
+    font-size: 0.9rem;
+  }
+
+  #people-btn .people-count {
+    padding: 0 6px;
+    font-size: 0.65rem;
+  }
+
+  #people-panel {
+    left: 10px;
+  }
+}
+
+@media (max-height: 500px) {
+  #people-btn {
+    flex-direction: row;
+  }
+}
+
+body.solo-mode #people-btn,
+body.solo-mode #people-panel {
+  display: none;
 }

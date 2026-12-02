@@ -60,6 +60,8 @@ if _control_url:
     """Candidate selkies token endpoints, both paths under `SELKIES_CONTROL_URL`."""
     SELKIES_SCREENSHOT_URLS = [f"{_control_url}/api/screenshot"]
     """The selkies screenshot endpoint under `SELKIES_CONTROL_URL`."""
+    SELKIES_SESSION_URLS = [f"{_control_url}/api/session"]
+    """The selkies session mode endpoint under `SELKIES_CONTROL_URL`."""
 else:
     SELKIES_TOKEN_URLS = [
         "http://127.0.0.1:8082/api/tokens",
@@ -75,6 +77,11 @@ else:
         "http://127.0.0.1:8083/api/screenshot",
     ]
     """Candidate selkies screenshot endpoints when `SELKIES_CONTROL_URL` is unset, one per known image."""
+    SELKIES_SESSION_URLS = [
+        "http://127.0.0.1:8082/api/session",
+        "http://127.0.0.1:8083/api/session",
+    ]
+    """Candidate selkies session mode endpoints when `SELKIES_CONTROL_URL` is unset, one per known image."""
 SELKIES_MASTER_TOKEN = os.environ.get("SELKIES_MASTER_TOKEN", "")
 """Bearer token for the selkies token endpoint, from `SELKIES_MASTER_TOKEN` (default empty)."""
 
@@ -221,6 +228,57 @@ RETROARCH_MSU1_CACHE_ENABLED = truthy(os.environ.get("RETROARCH_MSU1_CACHE_ENABL
 Snes9x reads a game's `.msu` data and `-N.pcm` tracks from beside the ROM on
 disk, so a zip handed to RetroArch boots without them. Off, the zip boots as
 is, without its MSU-1 audio and video.
+"""
+
+FIRMWARE_SYNC_ENABLED = truthy(os.environ.get("FIRMWARE_SYNC_ENABLED", "true"))
+"""Whether activate places the firmware RomM sends, from `FIRMWARE_SYNC_ENABLED` (default on).
+
+RomM lists the BIOS and firmware uploaded to the game's platform, and the
+broker copies each file to where the launched emulator looks for it. Off, the
+list is ignored and firmware is set up by hand, as before.
+"""
+
+_MAX_SECONDS = 86400.0
+"""Upper bound `_positive_seconds` accepts, a day; `inf` would turn every timeout off."""
+
+
+def _positive_seconds(name: str, default: float) -> float:
+    """A positive number of seconds from the environment.
+
+    Args:
+        name: The variable.
+        default: Used when it is unset, not a number, `0` or less, or a day
+            or more (`inf` included).
+
+    Returns:
+        The seconds.
+    """
+    try:
+        value = float(os.environ.get(name, default))
+    except ValueError:
+        return default
+    return value if 0 < value < _MAX_SECONDS else default
+
+
+FIRMWARE_PLACE_BUDGET = _positive_seconds("FIRMWARE_PLACE_BUDGET", 120.0)
+"""Seconds activate spends placing firmware, from `FIRMWARE_PLACE_BUDGET`.
+
+Default 120; a value that is not a number, `0` or less, or a day or more
+(`inf` included) uses the default.
+
+Every read stops once it is spent, and activate stops waiting a few seconds
+later even when a read on the library mount hangs. A file not finished in
+time is reported failed and tried again next launch; a file too large to copy
+within the budget never lands until it is raised. Together with the save
+restore it has to stay under RomM's `STREAMING_LAUNCH_TIMEOUT` (default 600).
+"""
+
+FIRMWARE_RECORD = Path(os.environ.get("FIRMWARE_RECORD", "/config/broker-firmware.json"))
+"""Which firmware files the broker placed, from `FIRMWARE_RECORD` (default `/config/broker-firmware.json`).
+
+Only a file this record names, and whose bytes still match it, is ever
+replaced. Losing the record is safe: every placed file then counts as the
+user's and is left alone.
 """
 
 ROM_CACHE_ENABLED = truthy(os.environ.get("ROM_CACHE_ENABLED"))

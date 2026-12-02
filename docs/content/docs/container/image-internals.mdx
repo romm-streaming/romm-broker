@@ -117,6 +117,11 @@ fi
   base address the broker uses to reach it, both for status checks and for
   pushing token maps. The broker tries `<control url>/api/tokens` first, then
   `/tokens`, and remembers whichever one worked for next time.
+- The broker uses `<control url>/api/session` (selkies 2.3.0 and later) to
+  switch between the desktop and a single app. Without that route, it starts
+  `selkies-desktop` itself. Players can make the same switch from the
+  right-click menu (`SELKIES_SESSION_SWITCH`, on by default), and the broker
+  switches back to a single app between sessions.
 - The nginx template's `BROKERWEB` placeholder is filled in with whichever
   port serves the room page: 8000 in normal mode (uvicorn, the web server that
   runs the broker, serving the built frontend) or 5173 in dev mode (the vite
