@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 from . import callback, firmware, imports, memcard, saves, screenshot, selkies, session, settings
 from .emulators import get_emulator, retroarch, retroarch_cores, rom_cache
 from .emulators.base import STATE_HEAD_BYTES, CoreRejectedError, Emulator, reap_orphan
+from .emulators.desktop import leave_desktop
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -814,6 +815,7 @@ async def _start_session(body: ActivateIn, request: Request) -> dict[str, Any]:
     # killed: nothing else holds a handle on it, and launching over the top
     # would leave two emulators sharing the screen and the audio sink.
     await anyio.to_thread.run_sync(reap_orphan)
+    await anyio.to_thread.run_sync(leave_desktop)
 
     emulator = get_emulator(body.emulator)
     if emulator is None:
@@ -1569,7 +1571,10 @@ async def _do_exit(save_slot: Optional[int]) -> dict[str, Any]:
     if exit_report.get("state_saved"):
         emulator.state_screenshot = frame
 
-    if await _confirm_stopped(emulator, sess["id"]):
+    stopped = await _confirm_stopped(emulator, sess["id"])
+    # Before the dump, since an app the player opened may still be writing saves.
+    await anyio.to_thread.run_sync(leave_desktop)
+    if stopped:
         dump = await _dump_saves(emulator, sess)
     else:
         dump = _empty_dump(

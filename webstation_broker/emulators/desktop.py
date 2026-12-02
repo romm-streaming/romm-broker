@@ -1,12 +1,15 @@
 """Administration session that launches the full webstation desktop.
 
-Starts selkies-desktop so the user can configure emulators through the GUI.
+Brings up selkies-desktop so the user can configure emulators through the GUI.
 Managed like any emulator session, just with no ROM and no save sync.
 
+Where selkies has the session mode API, it runs the shell and the broker
+switches it on and off. Elsewhere the broker starts the shell itself.
+
 Teardown is the one place it is not like the others. The shell starts each app
-with a double fork, so ending the session has to find those apps by the tag
-they inherited rather than by the process tree they are no longer in (see
-`Desktop.stop`).
+with a double fork, so ending the session has to find those apps by the
+environment they inherited rather than by the process tree they are no longer
+in (see `leave_desktop` and `Desktop.stop`).
 """
 
 import logging
@@ -16,10 +19,51 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
+from .. import selkies
 from . import base
 from .base import Emulator, base_launch_env
 
 log = logging.getLogger(__name__)
+
+STOP_WAIT = float(os.environ.get("DESKTOP_STOP_WAIT", "15"))
+"""Seconds a desktop teardown waits on SIGTERM, from `DESKTOP_STOP_WAIT` (default 15)."""
+
+
+def leave_desktop(
+    term_timeout: float = STOP_WAIT, kill_timeout: float = base._DEFAULT_KILL_TIMEOUT
+) -> bool:
+    """Switch selkies to the application alone and close every app in the session.
+
+    Run around every session, since a player can open the desktop or an app
+    from the window manager's menus during a game. The switch comes first, or
+    selkies would restart the shell. Does nothing without the session mode API.
+
+    Args:
+        term_timeout: Seconds SIGTERM gets before the escalation to SIGKILL.
+        kill_timeout: Seconds SIGKILL gets before the survivors are written off.
+
+    Returns:
+        True when the desktop is down and no app is still running.
+    """
+    switched = True
+    try:
+        mode = selkies.session_mode()
+        if mode is None:
+            return True
+        if mode["desktop"]:
+            selkies.set_desktop_mode(False)
+            log.info("desktop: switched back to the application alone")
+    except selkies.SessionModeError as exc:
+        log.error("desktop: could not switch back to the application alone: %s", exc)
+        switched = False
+    # The second pass catches an app launched while the first was being taken.
+    for _ in range(2):
+        left_open = base.session_apps()
+        if not left_open:
+            return switched
+        closed = base.kill_processes(left_open, term_timeout, kill_timeout, group=False)
+        log.info("desktop: closed %d process(es) left in the session", closed)
+    return switched and not base.session_apps()
 
 
 class Desktop(Emulator):
@@ -31,7 +75,7 @@ class Desktop(Emulator):
         requires_rom: Off; a desktop session boots nothing.
         save_root: Left at `/config`.
         save_subtrees: Empty, so the save routes have nothing to dump or restore.
-        log_path: `/config/selkies-desktop.log`.
+        log_path: `/config/selkies-desktop.log`, for a shell the broker starts.
     """
 
     name = "desktop"
@@ -46,7 +90,7 @@ class Desktop(Emulator):
     """Empty: there is no save data to dump or restore."""
     log_path = Path("/config/selkies-desktop.log")
     """Where selkies-desktop's output is appended."""
-    term_timeout = float(os.environ.get("DESKTOP_STOP_WAIT", "15"))
+    term_timeout = STOP_WAIT
     """Seconds a desktop teardown waits on SIGTERM, from `DESKTOP_STOP_WAIT` (default 15).
 
     Longer than the base default because the shell itself is not what it is
@@ -62,13 +106,25 @@ class Desktop(Emulator):
     for as long as its process lives. The broker keeps one launcher per session
     (`sess["emulator_obj"]`), so what `launch` recorded is still here at `stop`.
     """
+    _switched: bool = False
+    """Whether `launch` switched selkies to the desktop rather than starting a shell."""
+
+    def alive(self) -> bool:
+        """Whether the desktop is up.
+
+        Returns:
+            True from a switch to the desktop until `stop`, or while a shell
+            the broker started runs.
+        """
+        return self._switched or super().alive()
 
     def launch(self, rom_path: Optional[Path], resume_slot: Optional[int]) -> None:
-        """Start selkies-desktop, replacing any session already running.
+        """Bring up the desktop, replacing any session already running.
 
-        The binary comes from `DESKTOP_BIN` (default `selkies-desktop`). It is
-        launched with a tag in its environment, which every app started from
-        the desktop inherits and which `stop` then sweeps by.
+        Switches selkies to the desktop where it can. Otherwise starts the
+        binary from `DESKTOP_BIN` (default `selkies-desktop`) with a tag in its
+        environment, which every app started from the desktop inherits and
+        which `stop` then sweeps by.
 
         Args:
             rom_path: Ignored; the desktop has no content to boot.
@@ -78,8 +134,14 @@ class Desktop(Emulator):
             OSError: When the binary cannot be started or its pid cannot be
                 recorded; logged here since this launch failure otherwise
                 surfaced nowhere.
+            selkies.SessionModeError: When selkies is unreachable or refuses
+                the switch.
         """
         self.stop()
+        if selkies.set_desktop_mode(True) is not None:
+            self._switched = True
+            log.info("desktop: switched selkies to the desktop")
+            return
         binary = os.environ.get("DESKTOP_BIN", "selkies-desktop")
         env = base_launch_env()
         # Fresh per launch, so a sweep can never match something a previous
@@ -93,7 +155,10 @@ class Desktop(Emulator):
             raise
 
     def stop(self) -> None:
-        """Stop the shell and close everything the user left open on the desktop.
+        """Take the desktop down and close everything the user left open on it.
+
+        A desktop selkies runs goes through `leave_desktop`. The rest covers a
+        shell the broker started.
 
         selkies-desktop runs a `.desktop` entry's `Exec=` line through fork,
         `setsid`, a second fork and exec. The app that comes out is parented to
@@ -114,6 +179,9 @@ class Desktop(Emulator):
         period `term_timeout` buys is spent on both at once. Signalling them
         afterwards instead put two full budgets back to back on the exit route.
         """
+        if self._switched:
+            self._switched = not leave_desktop(self.term_timeout, self.kill_timeout)
+            return
         proc = self._proc
         tag = base.session_tag(proc.pid) if proc is not None and proc.poll() is None else None
         tag = tag or self._tag
