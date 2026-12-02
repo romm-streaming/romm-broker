@@ -17,7 +17,7 @@ from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional, Union
 
-from .. import imports, memcard
+from .. import imports, memcard, selkies
 
 if TYPE_CHECKING:
     from .. import firmware
@@ -86,18 +86,29 @@ menu do.
 _PROC_DIR = Path("/proc")
 """Process table root, walked to find the apps carrying a session tag."""
 
-WAYLAND_DISPLAY = "wayland-0"
-"""labwc's socket under `XDG_RUNTIME_DIR`, the nested session every app renders into.
+SHELL_ID_ENV = "SELKIES_SHELL_ID"
+"""Env var selkies sets on its desktop shell, inherited by what the shell launches."""
 
-Selkies' own compositor listens on `wayland-1` and labwc runs inside it as a
-client, so its whole desktop is what gets captured; an app that connects to
-`wayland-1` directly sits outside the desktop.
+SESSION_DESKTOP = "selkies"
+"""The `XDG_CURRENT_DESKTOP` selkies sets on the session's apps but not its services."""
+
+AUTOSTART_LOCK = Path(XDG_RUNTIME_DIR) / "selkies-autostart.lock"
+"""Lock file held open by whatever the container's `autostart` started."""
+
+SESSION_ENV_FILE = Path(XDG_RUNTIME_DIR) / "selkies-session-env.json"
+"""Where selkies writes the environment it starts the session's apps in."""
+
+WAYLAND_DISPLAY = "wayland-0"
+"""The socket under `XDG_RUNTIME_DIR` every app renders into.
+
+It belongs to selkies where selkies is the window manager, and otherwise to
+labwc, nested in the selkies compositor on `wayland-1`.
 """
 
 X_DISPLAY = ":0"
-"""The Xwayland server labwc hosts.
+"""The session's Xwayland server.
 
-The container's own `DISPLAY` names the Xvfb server of the X11 image
+The container's own `DISPLAY` can name the Xvfb server of the X11 image
 variant, which never starts in Wayland mode.
 """
 
@@ -184,18 +195,55 @@ def scrubbed_env() -> dict[str, str]:
         A copy of `os.environ` without `_SENSITIVE_ENV_VARS` or any variable
         ending in one of `_SENSITIVE_ENV_SUFFIXES`.
     """
+    return _scrub(os.environ)
+
+
+def _scrub(env: Mapping[str, str]) -> dict[str, str]:
+    """Copy an environment without its secret-shaped variables.
+
+    Args:
+        env: The environment to copy.
+
+    Returns:
+        The copy, without `_SENSITIVE_ENV_VARS` or any variable ending in one
+        of `_SENSITIVE_ENV_SUFFIXES`.
+    """
     return {
         k: v
-        for k, v in os.environ.items()
+        for k, v in env.items()
         if k not in _SENSITIVE_ENV_VARS and not k.endswith(_SENSITIVE_ENV_SUFFIXES)
     }
+
+
+def _session_env() -> dict[str, str]:
+    """Read the environment selkies starts the session's apps in.
+
+    Skipped without the session mode API: the file persists on the config
+    volume, so it can be stale there.
+
+    Returns:
+        The environment without its secret-shaped variables, or an empty one
+        when there is none to read.
+    """
+    if not selkies.session_api_available:
+        return {}
+    try:
+        env = json.loads(SESSION_ENV_FILE.read_text())
+    except (OSError, ValueError) as exc:
+        log.warning("could not read the session environment at %s: %s", SESSION_ENV_FILE, exc)
+        return {}
+    if not isinstance(env, dict):
+        log.warning("the session environment at %s is not a JSON object", SESSION_ENV_FILE)
+        return {}
+    return _scrub({k: v for k, v in env.items() if isinstance(v, str)})
 
 
 def base_launch_env() -> dict[str, str]:
     """Build the environment apps are launched into.
 
-    This is the broker's own environment, pointed at the labwc session's
-    displays (`WAYLAND_DISPLAY` and `X_DISPLAY`), with secret-shaped variables
+    This is the broker's own environment, with what it lacks filled in from the
+    selkies session (see `_session_env`), pointed at the session's displays
+    (`WAYLAND_DISPLAY` and `X_DISPLAY`), and with secret-shaped variables
     stripped out (see `_SENSITIVE_ENV_VARS`).
 
     Returns:
@@ -203,7 +251,7 @@ def base_launch_env() -> dict[str, str]:
         audio backend set, and the emulator binary directories appended to
         `PATH`.
     """
-    env = scrubbed_env()
+    env = {**_session_env(), **scrubbed_env()}
     env["WAYLAND_DISPLAY"] = WAYLAND_DISPLAY
     env["DISPLAY"] = X_DISPLAY
     # The container runs PulseAudio and no PipeWire daemon; Qt 6.12's audio
@@ -375,6 +423,58 @@ def tagged_processes(tag: str, exclude: Collection[int] = ()) -> list[tuple[int,
         when it was found, which is what lets a later kill tell it apart from
         whatever the kernel may have given the pid to since.
     """
+    return _processes_where(lambda env: env.get(SESSION_TAG_ENV) == tag, exclude)
+
+
+def session_apps() -> list[tuple[int, list[str]]]:
+    """Find every app running in the session selkies manages, its desktop shell included.
+
+    Leaves out what the container's `autostart` started. Some of these share a
+    process group with the selkies server, so signal them with `group=False`.
+
+    Returns:
+        A `(pid, argv)` pair per match, as `tagged_processes` returns them.
+    """
+    found = _processes_where(
+        lambda env: env.get("XDG_CURRENT_DESKTOP") == SESSION_DESKTOP or bool(env.get(SHELL_ID_ENV))
+    )
+    return [entry for entry in found if not _from_autostart(entry[0])]
+
+
+def _from_autostart(pid: int) -> bool:
+    """Whether a process holds the `autostart` lock open.
+
+    Args:
+        pid: The process to look up.
+
+    Returns:
+        True when it does, False when it does not or cannot be read.
+    """
+    lock = os.path.realpath(AUTOSTART_LOCK)
+    try:
+        for fd in Path(f"/proc/{pid}/fd").iterdir():
+            try:
+                if os.readlink(fd) == lock:
+                    return True
+            except FileNotFoundError:
+                continue
+    except OSError as exc:
+        log.debug("could not read the open files of pid %d: %s", pid, exc)
+    return False
+
+
+def _processes_where(
+    match: Callable[[dict[str, str]], bool], exclude: Collection[int] = ()
+) -> list[tuple[int, list[str]]]:
+    """Find every process whose environment matches, other than the broker.
+
+    Args:
+        match: Called with each process's environment.
+        exclude: Pids to leave out of the result.
+
+    Returns:
+        A `(pid, argv)` pair per match.
+    """
     found: list[tuple[int, list[str]]] = []
     for entry in _PROC_DIR.glob("[0-9]*"):
         try:
@@ -383,7 +483,7 @@ def tagged_processes(tag: str, exclude: Collection[int] = ()) -> list[tuple[int,
             continue
         if pid in exclude or pid == os.getpid():
             continue
-        if _environ(pid).get(SESSION_TAG_ENV) != tag:
+        if not match(_environ(pid)):
             continue
         cmd = _cmdline(pid)
         if cmd:
@@ -406,8 +506,10 @@ def _still_running(pid: int, cmd: list[str]) -> bool:
     return _cmdline(pid) == cmd
 
 
-def _signal_process(entry: tuple[int, list[str]], sig: signal.Signals) -> bool:
-    """Send one signal to a snapshotted process, addressing its whole group.
+def _signal_process(
+    entry: tuple[int, list[str]], sig: signal.Signals, group: bool = True
+) -> bool:
+    """Send one signal to a snapshotted process, by default addressing its whole group.
 
     The group is what carries an app's own helper processes, so signalling it
     rather than the pid is what takes an emulator's children down with it. The
@@ -418,6 +520,7 @@ def _signal_process(entry: tuple[int, list[str]], sig: signal.Signals) -> bool:
     Args:
         entry: The `(pid, argv)` pair to signal.
         sig: The signal to send.
+        group: Whether the process's whole group is signalled.
 
     Returns:
         True when the signal was delivered, False when the process was already
@@ -427,6 +530,9 @@ def _signal_process(entry: tuple[int, list[str]], sig: signal.Signals) -> bool:
     if not _still_running(pid, cmd):
         return False
     try:
+        if not group:
+            os.kill(pid, sig)
+            return True
         pgid = os.getpgid(pid)
         # Signalling a whole process group is worth one guard against ever
         # aiming one at the broker: the sweep is driven by what /proc reports,
@@ -471,7 +577,9 @@ def _await_exit(
     return remaining
 
 
-def term_processes(snapshot: list[tuple[int, list[str]]]) -> list[tuple[int, list[str]]]:
+def term_processes(
+    snapshot: list[tuple[int, list[str]]], group: bool = True
+) -> list[tuple[int, list[str]]]:
     """SIGTERM every process in a snapshot without waiting on any of them.
 
     Split from the waiting half so a caller with its own grace period to spend
@@ -480,13 +588,14 @@ def term_processes(snapshot: list[tuple[int, list[str]]]) -> list[tuple[int, lis
 
     Args:
         snapshot: `(pid, argv)` pairs, normally from `tagged_processes`.
+        group: Whether each process's whole group is signalled.
 
     Returns:
         The entries the signal reached, which is what `kill_survivors` then
         waits on. Empty is the ordinary case: it means whatever was launched
         had already been closed.
     """
-    signalled = [entry for entry in snapshot if _signal_process(entry, signal.SIGTERM)]
+    signalled = [entry for entry in snapshot if _signal_process(entry, signal.SIGTERM, group)]
     if signalled:
         log.info(
             "stopping %d process(es) left behind: %s",
@@ -500,6 +609,7 @@ def kill_survivors(
     signalled: list[tuple[int, list[str]]],
     deadline: float,
     kill_timeout: float = _DEFAULT_KILL_TIMEOUT,
+    group: bool = True,
 ) -> int:
     """Wait out the rest of a SIGTERM grace period, then SIGKILL what is left.
 
@@ -511,6 +621,7 @@ def kill_survivors(
         signalled: `(pid, argv)` pairs SIGTERM reached, from `term_processes`.
         deadline: `time.monotonic()` value the SIGTERM grace expires at.
         kill_timeout: Seconds SIGKILL gets before the survivors are written off.
+        group: Whether each survivor's whole group is killed.
 
     Returns:
         How many of the signalled processes are confirmed gone. Anything that
@@ -531,7 +642,7 @@ def kill_survivors(
             ", ".join(f"{cmd[0]} (pid {pid})" for pid, cmd in survivors),
         )
         for entry in survivors:
-            _signal_process(entry, signal.SIGKILL)
+            _signal_process(entry, signal.SIGKILL, group)
         survivors = _await_exit(survivors, kill_timeout)
         if survivors:
             log.error(
@@ -546,6 +657,7 @@ def kill_processes(
     snapshot: list[tuple[int, list[str]]],
     term_timeout: float = _DEFAULT_TERM_TIMEOUT,
     kill_timeout: float = _DEFAULT_KILL_TIMEOUT,
+    group: bool = True,
 ) -> int:
     """Put down every process in a snapshot, SIGTERM first and SIGKILL after.
 
@@ -557,6 +669,7 @@ def kill_processes(
         snapshot: `(pid, argv)` pairs, normally from `tagged_processes`.
         term_timeout: Seconds SIGTERM gets before the escalation to SIGKILL.
         kill_timeout: Seconds SIGKILL gets before the survivors are written off.
+        group: Whether each process's whole group is signalled.
 
     Returns:
         How many of the snapshotted processes were signalled and are confirmed
@@ -564,8 +677,8 @@ def kill_processes(
         already been closed. Anything that outlived SIGKILL is left out, so the
         count never claims to have closed something still running.
     """
-    signalled = term_processes(snapshot)
-    return kill_survivors(signalled, time.monotonic() + term_timeout, kill_timeout)
+    signalled = term_processes(snapshot, group)
+    return kill_survivors(signalled, time.monotonic() + term_timeout, kill_timeout, group)
 
 
 def reap_orphan() -> Optional[dict[str, Any]]:

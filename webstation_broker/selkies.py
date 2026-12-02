@@ -1,9 +1,13 @@
-"""Token pushes to the selkies control plane.
+"""Token pushes and session mode switches on the selkies control plane.
 
 Selkies enforces input routing itself: it receives the full token map
 `{token: {role, slot, mk_control}}` and decides per websocket connection
 whether input goes to mouse/keyboard, a virtual gamepad slot, or nowhere. The
 broker just keeps that map in sync with room state.
+
+Where selkies is the window manager, `/api/session` switches between its
+desktop and the application alone. The mode functions return None where selkies
+has no such route.
 """
 
 import asyncio
@@ -147,3 +151,97 @@ async def clear_tokens() -> bool:
         failed (the failure is logged, not raised).
     """
     return await _post({}, "token clear")
+
+
+SESSION_MODE_TIMEOUT = 5.0
+"""Seconds a session mode request gets."""
+
+session_api_available = False
+"""Whether the last answered session mode request found the API."""
+
+
+class SessionModeError(RuntimeError):
+    """Selkies could not be asked for its session mode, or refused to switch it."""
+
+
+def _session_mode_request(method: str, body: Optional[dict[str, bool]] = None) -> Optional[dict[str, Any]]:
+    """Send one session mode request, trying each candidate endpoint in turn.
+
+    An unreachable selkies raises rather than counting as one without the API,
+    so a restart never gets a second shell started beside its own.
+
+    Args:
+        method: `GET` to read the mode, `POST` to switch it.
+        body: The JSON body of a switch.
+
+    Returns:
+        The mode selkies answered with, or None when it has no session mode API.
+
+    Raises:
+        SessionModeError: When no endpoint could be reached, or one refused the
+            request.
+    """
+    global session_api_available
+    absent = not settings.SELKIES_SESSION_URLS
+    failures = []
+    for url in settings.SELKIES_SESSION_URLS:
+        try:
+            resp = httpx.request(
+                method,
+                url,
+                json=body,
+                headers={"Authorization": f"Bearer {settings.SELKIES_MASTER_TOKEN}"},
+                timeout=SESSION_MODE_TIMEOUT,
+            )
+        except httpx.HTTPError as exc:
+            failures.append(f"{url}: {exc}")
+            continue
+        if resp.status_code in (404, 405):
+            absent = True
+            continue
+        if not resp.is_success:
+            raise SessionModeError(f"{method} {url} answered {resp.status_code}: {resp.text[:200]}")
+        try:
+            mode = resp.json()
+        except ValueError:
+            mode = None
+        if isinstance(mode, dict) and isinstance(mode.get("desktop"), bool):
+            session_api_available = True
+            return mode
+        absent = True
+    if absent:
+        session_api_available = False
+        return None
+    raise SessionModeError("; ".join(failures))
+
+
+def session_mode() -> Optional[dict[str, Any]]:
+    """Read whether the session is the desktop or the application alone.
+
+    Returns:
+        The mode, its `desktop` key true while the desktop runs, or None when
+        selkies has no session mode API.
+
+    Raises:
+        SessionModeError: When selkies could not be asked.
+    """
+    return _session_mode_request("GET")
+
+
+def set_desktop_mode(on: bool) -> Optional[dict[str, Any]]:
+    """Switch the session to the desktop, or to the application alone.
+
+    Args:
+        on: True for the desktop, False for the application alone.
+
+    Returns:
+        The mode after the switch, or None when selkies has no session mode API.
+
+    Raises:
+        SessionModeError: When selkies could not be asked, refused, or answered
+            with the mode unchanged.
+    """
+    mode = _session_mode_request("POST", {"desktop": on})
+    if mode is not None and mode["desktop"] is not on:
+        raise SessionModeError(f"selkies left desktop mode at {mode['desktop']}")
+    return mode

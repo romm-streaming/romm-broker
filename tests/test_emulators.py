@@ -694,8 +694,76 @@ def test_the_launch_env_keeps_ordinary_variables(monkeypatch: pytest.MonkeyPatch
     assert base.base_launch_env()["SOME_HARMLESS_VAR"] == "keep-me"
 
 
-def test_the_launch_env_points_at_the_labwc_session(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The launch env names labwc's socket and Xwayland, whatever the broker inherited."""
+def _write_session_env(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, text: str, available: bool = True
+) -> None:
+    """Put a selkies session environment where the launch env reads it.
+
+    Args:
+        monkeypatch: Pytest's attribute patcher, undone when the test ends.
+        tmp_path: The per-test temporary directory.
+        text: The file's contents.
+        available: Whether selkies counts as having the session mode API.
+    """
+    path = tmp_path / "selkies-session-env.json"
+    path.write_text(text)
+    monkeypatch.setattr(base, "SESSION_ENV_FILE", path)
+    monkeypatch.setattr(base.selkies, "session_api_available", available)
+
+
+def test_the_launch_env_takes_what_it_lacks_from_the_session(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The session fills gaps without overriding variables, moving displays or adding secrets."""
+    monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
+    monkeypatch.delenv("SELKIES_MASTER_TOKEN", raising=False)
+    monkeypatch.setenv("TZ", "Etc/UTC")
+    session_env = {
+        "DBUS_SESSION_BUS_ADDRESS": "unix:path=/bus",
+        "TZ": "Other/Zone",
+        "DISPLAY": ":7",
+        "SELKIES_MASTER_TOKEN": "tok",
+        "NOT_A_STRING": 1,
+    }
+    _write_session_env(monkeypatch, tmp_path, json.dumps(session_env))
+
+    env = base.base_launch_env()
+
+    assert env["DBUS_SESSION_BUS_ADDRESS"] == "unix:path=/bus"
+    assert env["TZ"] == "Etc/UTC"
+    assert env["DISPLAY"] == ":0"
+    assert "SELKIES_MASTER_TOKEN" not in env
+    assert "NOT_A_STRING" not in env
+
+
+def test_the_launch_env_ignores_a_leftover_session_env(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The session environment is ignored without the session mode API."""
+    monkeypatch.delenv("PULSE_SERVER", raising=False)
+    _write_session_env(monkeypatch, tmp_path, '{"PULSE_SERVER": "unix:/gone"}', available=False)
+
+    assert "PULSE_SERVER" not in base.base_launch_env()
+
+
+@pytest.mark.parametrize("text", ["{", "[]"])
+def test_the_launch_env_survives_an_unusable_session_env(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, text: str
+) -> None:
+    """An unusable session environment does not stop a launch.
+
+    Args:
+        monkeypatch: Pytest's attribute patcher, undone when the test ends.
+        tmp_path: The per-test temporary directory.
+        text: The unusable file contents.
+    """
+    _write_session_env(monkeypatch, tmp_path, text)
+
+    assert base.base_launch_env()["WAYLAND_DISPLAY"] == "wayland-0"
+
+
+def test_the_launch_env_points_at_the_session_displays(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The launch env names the session's socket and Xwayland, whatever the broker inherited."""
     monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-1")
     monkeypatch.setenv("DISPLAY", ":1")
 
@@ -1224,7 +1292,7 @@ def test_disc_number_reads_only_a_disc_marker(name: str, expected: int) -> None:
 
 
 def test_the_scrubbed_env_strips_secrets_but_leaves_the_displays(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Helper tools lose the secrets without being pointed at labwc's displays."""
+    """Helper tools lose the secrets without being pointed at the session's displays."""
     monkeypatch.setenv("BROKER_SECRET", "s3cret")
     monkeypatch.setenv("OAUTH_TOKEN", "tok")
     monkeypatch.setenv("DISPLAY", ":7")

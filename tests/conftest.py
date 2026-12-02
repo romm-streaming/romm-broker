@@ -364,6 +364,8 @@ def no_selkies(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(selkies, "push_tokens", _push)
     monkeypatch.setattr(selkies, "clear_tokens", _clear)
+    monkeypatch.setattr(selkies, "session_api_available", False)
+    monkeypatch.setattr(settings, "SELKIES_SESSION_URLS", [])
 
 
 @pytest.fixture(autouse=True)

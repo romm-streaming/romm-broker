@@ -1,7 +1,7 @@
 # Security
 
 This container streams a full Linux desktop to your browser. Setting
-`emulator: "desktop"` starts `selkies-desktop`, the same way starting any
+`emulator: "desktop"` brings up `selkies-desktop`, the same way starting any
 other emulator session works, so anyone who can control that session gets a
 real terminal (`foot`, by default) and can run anything the container's user
 can run. That's not a bug, it's what desktop mode is for: configuring
@@ -10,6 +10,11 @@ protecting here is different from a normal web app: anyone who can reach a
 session has a shell, not just access to a few buttons on a page. Treat it
 that way when you deploy it, especially the moment it's reachable from
 outside your own local network (LAN).
+
+On images where selkies is the window manager, a game session can reach all of
+this too: whoever has the mouse and keyboard can open the desktop or an app
+from the right-click menu. Hand them over only to people you'd trust with a
+shell in the container.
 
 ## What the broker already enforces
 

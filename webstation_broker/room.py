@@ -236,6 +236,8 @@ async def room_websocket(websocket: WebSocket) -> None:
         "token": token,
         "public_id": session.new_public_id(),
         "has_joined": False,
+        "mic": False,
+        "camera": False,
         "outbox": Outbox(websocket, username, on_video_gap=session.request_keyframe),
     }
     media_id = connection_info["public_id"].encode("ascii")
@@ -455,6 +457,11 @@ async def room_websocket(websocket: WebSocket) -> None:
                                 },
                             }
                         )
+                        device = {"video_state": "camera", "audio_state": "mic"}.get(action)
+                        readonly = is_viewer and viewer_ref.get("permission") == "readonly"
+                        if device and not readonly and connection_info[device] != bool(state):
+                            connection_info[device] = bool(state)
+                            await session.broadcast_state()
 
                 elif action == "request_resolutions" and is_controller:
                     await session.broadcast_to_room({"type": "request_resolutions"})
