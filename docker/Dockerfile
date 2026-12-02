@@ -537,12 +537,14 @@ RUN --mount=type=secret,id=github_token --mount=type=bind,source=ci/scripts/gh-a
     melonDS \
     /usr/bin && \
   echo "**** install xenia-edge ****" && \
-  XENIA_VERSION=$(/gh-api "repos/has207/xenia-edge/releases/latest" \
-    | jq -er '.tag_name') && \
+  XENIA_JSON=$(/gh-api "repos/has207/xenia-edge/releases/latest") && \
+  XENIA_VERSION=$(printf '%s' "${XENIA_JSON}" | jq -er '.tag_name') && \
+  XENIA_URL=$(printf '%s' "${XENIA_JSON}" \
+    | jq -er '.assets[] | select(.name | endswith("_linux.AppImage")) | .browser_download_url') && \
   echo "${XENIA_VERSION}" > /usr/share/webstation/versions.d/xenia-edge && \
-  curl -o \
-    /tmp/xenia.app -L \
-    "https://github.com/has207/xenia-edge/releases/download/${XENIA_VERSION}/xenia_edge_linux.AppImage" && \
+  curl -fsSL -o \
+    /tmp/xenia.app \
+    "${XENIA_URL}" && \
   cd /tmp && \
   chmod +x xenia.app && \
   ./xenia.app --appimage-extract && \
