@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.16.0](https://github.com/romm-streaming/romm-broker/compare/v0.15.3...v0.16.0) (2026-12-02)
+
+
+### Features
+
+* **firmware:** copy RomM platform firmware into place on activate ([725f4f4](https://github.com/romm-streaming/romm-broker/commit/725f4f48b031886fea4463837842bcbf4b048005))
+* **firmware:** copy RomM platform firmware into place on activate ([42b94c8](https://github.com/romm-streaming/romm-broker/commit/42b94c84e991d1793240a7ecb72b3ca4ca9e36cd))
+* Let a seat hold several gamepad slots, one for each of its controllers ([#134](https://github.com/romm-streaming/romm-broker/issues/134)) ([862eef9](https://github.com/romm-streaming/romm-broker/commit/862eef98ca58c6235fa622f0e2e6893b4a9d8dd1))
+* **lichii:** add Lichii launcher for Switch and Switch 2 ([0f6ea9a](https://github.com/romm-streaming/romm-broker/commit/0f6ea9aa64160a9ec800917b10a5da7589b5ffcc))
+* **lichii:** add Lichii launcher for Switch and Switch 2 ([03f799c](https://github.com/romm-streaming/romm-broker/commit/03f799c388b5f51719d52bdc191b373766285ed5))
+* support selkies 2.3.0 desktop sessions ([4c3f899](https://github.com/romm-streaming/romm-broker/commit/4c3f8999cf2e2204b831e29d9299ced1e13d91e1))
+* support selkies 2.3.0 desktop sessions ([b36834a](https://github.com/romm-streaming/romm-broker/commit/b36834ae9fbfd05c1445425fe9ec55a049a6cd9a))
+
+
+### Bug Fixes
+
+* **firmware:** bound placement time and harden the ownership record ([5d80003](https://github.com/romm-streaming/romm-broker/commit/5d8000388c27a32f2a36d372dc00e1682532a391))
+* Hand the Selkies stream its token in the fragment ([97448c2](https://github.com/romm-streaming/romm-broker/commit/97448c26972ac065f97c846912a8aa4d800b5d41))
+* **retroarch:** refuse a .sav that is a container, not a raw save ([893c782](https://github.com/romm-streaming/romm-broker/commit/893c7827508b8335fe60dd4b13241860bc119d45))
+* **retroarch:** refuse a .sav that is a container, not a raw save ([9dd2ea7](https://github.com/romm-streaming/romm-broker/commit/9dd2ea72028fad6219f68131e409bcea8181220a))
+
+
+### Documentation
+
+* Add streaming enabled option to config.yml ([c3ebb43](https://github.com/romm-streaming/romm-broker/commit/c3ebb437ddbf4f4db7d696fbafbe7ec0aa69a983))
+* Add streaming enabled option to config.yml ([4d302d8](https://github.com/romm-streaming/romm-broker/commit/4d302d86639393040ba4059e2f8a10d59ebac682))
+
 ## [0.15.3](https://github.com/romm-streaming/romm-broker/compare/v0.15.2...v0.15.3) (2026-10-26)
 
 
