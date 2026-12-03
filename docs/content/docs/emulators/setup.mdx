@@ -517,3 +517,28 @@ progression system. Save state then reports a failure rather than pretending,
 while the game's own saves still travel in the archive and a boot-time resume
 still works.
 </Callout>
+
+## Supermodel
+
+Sega Model 3 games are MAME ZIPs such as `eca.zip` or `scud.zip`, with no
+BIOS. Keep a split clone's parent ZIP in the same folder.
+
+Controllers are pre-configured in
+`/config/.local/share/supermodel/Config/Supermodel.ini`:
+
+| Action | Control |
+| --- | --- |
+| Steering, joystick | Left stick (joysticks also take the D-pad) |
+| Accelerate / brake | Right / left trigger |
+| Shift up / down | Right / left shoulder |
+| Gears 1 to 4 | D-pad |
+| View change / handbrake | Back / B |
+| Start / coin / test | Start / left stick click / right stick click |
+| View, punch, kick and other buttons | A, B, X, Y |
+| Light gun aim / trigger | Mouse and left click, or left stick and A |
+
+Supermodel renders at the desktop's size when the game starts, so resizing
+the browser afterwards only scales the picture. If steering or pedals need
+calibrating, do it in the game's test menu from a RomM launch: calibration
+lives in NVRAM. The next RomM Model 3 launch clears desktop NVRAM and F5
+save states.

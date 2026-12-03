@@ -328,3 +328,11 @@ and the save state together at the top level.
 | `SCUMMVM_FILL_SCREEN_WAIT` | `10` | Seconds to wait for the game window to appear before giving up on growing it. |
 | `SCUMMVM_FILL_SCREEN_POLL` | `2` | Seconds between checks that the game window still matches the display, which changes size with whichever client is connected. |
 | `SCUMMVM_STOP_WAIT` | `10` | Seconds SIGTERM gets, which ScummVM spends flushing its config, before escalating to SIGKILL. |
+
+## Supermodel
+
+| Env var | Default | Purpose |
+| --- | --- | --- |
+| `SUPERMODEL_BIN` | `/opt/supermodel/supermodel` | Supermodel binary. |
+| `SUPERMODEL_LOG_PATH` | `/config/supermodel.log` | Where Supermodel's stdout/stderr is captured. |
+| `SUPERMODEL_STOP_WAIT` | `15` | Seconds SIGTERM gets, which Supermodel spends writing NVRAM, before escalating to SIGKILL. |

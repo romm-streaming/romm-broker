@@ -1361,6 +1361,7 @@ class Emulator:
         env: dict[str, str],
         stdin_pipe: bool = False,
         stdin_tty: bool = False,
+        cwd: Optional[Path] = None,
     ) -> None:
         """Start the app in its own process group with output captured.
 
@@ -1376,6 +1377,8 @@ class Emulator:
             stdin_tty: Give the child a pseudo-terminal for stdin, for apps
                 that print an error to stdout and exit when stdin is a
                 terminal but raise a blocking dialog when it is not (Xenia).
+            cwd: Working directory for emulators with relative data paths.
+                None inherits the broker's directory.
 
         Raises:
             ValueError: When both `stdin_pipe` and `stdin_tty` are set.
@@ -1411,6 +1414,7 @@ class Emulator:
                 self._proc = subprocess.Popen(
                     cmd,
                     env=env,
+                    cwd=cwd,
                     stdin=stdin,
                     stdout=log_fh if log_fh else subprocess.DEVNULL,
                     stderr=subprocess.STDOUT if log_fh else subprocess.DEVNULL,

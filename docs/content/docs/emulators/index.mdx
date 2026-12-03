@@ -30,6 +30,7 @@ and [wiring it into RomM](/docs/container#wiring-it-into-romm).
 | `xenia` | Xbox 360 | no | no | no | `content/` under `XENIA_DATA_DIR` |
 | `scummvm` | LucasArts and Sierra era adventure games | yes, over the Global Main Menu | no | no | `saves/` under `SCUMMVM_DATA_DIR` |
 | `flycast` | Sega Dreamcast | no (a resume state is written at exit) | no | no | the flat `$XDG_DATA_HOME/flycast` (VMU saves and the savestate) |
+| `supermodel` | Sega Model 3 | no | no | no | `NVRAM/`, `Saves/` under `$XDG_DATA_HOME/supermodel` |
 | `desktop` | the webstation desktop itself | no | no | no | none |
 
 The "Game swap" column is the status response's `supports_game_swap`:
@@ -50,9 +51,9 @@ saving and loading doesn't work. DuckStation and RPCS3 also hand that exit
 state out through the
 [state-file GET](/docs/api/state#move-a-state-file-in-or-out) once the exit
 has confirmed it, so RomM can keep it in its state library; Flycast doesn't
-yet. For every other "no" in the table,
-`resume_slot` really is ignored and the game's own save data is all that's
-kept. Each emulator's exact save paths are listed as the `save_subtrees`
+yet. For every other "no" in the table, `resume_slot` really is ignored
+and the game's own save data is all that's kept; for Supermodel that
+includes the states players make with its own F5 key. Each emulator's exact save paths are listed as the `save_subtrees`
 attribute of its class in the
 [Python reference](/docs/developer/reference/emulators).
 
@@ -802,6 +803,27 @@ and warps the mouse cursor itself. On Selkies 2.3.0+ with the built-in Wayland
 compositor, pointer routing is handled directly in the compositor; older
 Python Selkies and labwc images relied on an `input_handler.py` / `python-xlib`
 workaround for that lock.
+
+## Supermodel
+
+Supermodel boots the set ZIP in `rom.path`, or the one ZIP in a folder. A
+split clone loads its MAME parent ZIP from the same folder, which is why ROM
+caching stays off for it: a cached clone would have no parent beside it.
+
+It reads everything relative to its working directory, so the broker starts
+it in `$XDG_DATA_HOME/supermodel`, where NVRAM (`NVRAM/<set>.nv`) and save
+states (`Saves/<set>.st0` to `.st9`) live. Both travel in the save archive.
+SIGTERM reaches it as an SDL quit event and it writes NVRAM on the way out
+([`SUPERMODEL_STOP_WAIT`](/docs/configuration/emulators#supermodel) is how
+long it gets). The broker has no way to send it hotkeys under native Wayland,
+so it reports no save states: players use Supermodel's own F5 to save, F6 to
+change slot and F7 to load, including a state restored from the archive.
+A state is about 30 MB, so nine or ten full slots go over the 256 MiB
+[`SAVE_FILE_MAX_BYTES`](/docs/configuration) default, and then the exit saves
+nothing, NVRAM included. Raise it if players use most of the slots.
+
+Supermodel renders fullscreen at a fixed resolution rather than the window's,
+so the broker passes the desktop's current size when it launches a game.
 
 ## Desktop
 
