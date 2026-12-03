@@ -387,6 +387,8 @@ RUN --mount=type=secret,id=github_token --mount=type=bind,source=docker/scripts/
     libenet7 \
     libfaad2 \
     libfmt10 \
+    libgl1 \
+    libglu1-mesa \
     libgtk-3-0t64 \
     libgtk-3-common \
     libhidapi-hidraw0 \
@@ -401,6 +403,7 @@ RUN --mount=type=secret,id=github_token --mount=type=bind,source=docker/scripts/
     libqt6webenginewidgets6 \
     libquazip1-qt6-1t64 \
     libsdl2-2.0-0 \
+    libsdl2-net-2.0-0 \
     libshaderc1 \
     libsimpleini1t64 \
     libslirp0 \
@@ -521,6 +524,15 @@ RUN --mount=type=secret,id=github_token --mount=type=bind,source=docker/scripts/
   ln -s \
     /opt/flycast/AppRun \
     /usr/bin/flycast && \
+  echo "**** install supermodel ****" && \
+  SUPERMODEL_URL=$(/gh-api "repos/trzy/Supermodel/releases/latest" \
+    | jq -er 'first(.assets[] | select(.name | endswith("-linux.tar.gz")) | .browser_download_url)') && \
+  echo "${SUPERMODEL_URL}" > /usr/share/webstation/versions.d/supermodel && \
+  curl -fsSL "${SUPERMODEL_URL}" -o /tmp/supermodel.tar.gz && \
+  mkdir -p /opt/supermodel && \
+  tar -xzf /tmp/supermodel.tar.gz --no-same-owner --strip-components=1 -C /opt/supermodel && \
+  test -x /opt/supermodel/supermodel && \
+  rm /tmp/supermodel.tar.gz && \
   echo "**** install gzdoom ****" && \
   GZDOOM_URL=$(/gh-api "repos/ZDoom/gzdoom/releases/latest" \
     | jq -er '.assets[] | select(.name | endswith("_amd64.deb")) | .browser_download_url') && \

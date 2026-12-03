@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Supermodel reads Config, NVRAM and Saves from its working directory, so ROM paths
+# are made absolute before moving there.
+set -euo pipefail
+
+args=()
+for arg in "$@"; do
+  if [[ -n "${arg}" && "${arg}" != -* && "${arg}" != /* ]]; then
+    arg="${PWD}/${arg}"
+  fi
+  args+=("${arg}")
+done
+case "${XDG_DATA_HOME:-}" in
+  /*) data="${XDG_DATA_HOME}/supermodel" ;;
+  *) data="${HOME}/.local/share/supermodel" ;;
+esac
+cd "${data}"
+SDL_VIDEODRIVER=wayland exec /opt/supermodel/supermodel "${args[@]}"
