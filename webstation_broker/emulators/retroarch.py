@@ -243,11 +243,14 @@ SAVE_DIR = RA_DATA_DIR / "saves"
 BROKER_CFG = RA_DATA_DIR / "broker.cfg"
 """The append-config written per launch, `broker.cfg` under `RA_DATA_DIR`."""
 CORE_OPTIONS_CFG = RA_DATA_DIR / "broker-core-options.cfg"
-"""The per-core option pins written per launch, `broker-core-options.cfg` under `RA_DATA_DIR`.
+"""Every core's options, rewritten per launch, `broker-core-options.cfg` under `RA_DATA_DIR`.
 
 `_write_broker_cfg` points `core_options_path` at this file and forces
 `global_core_options`/`game_specific_options` so it always applies; see
-`_write_core_options`.
+`_write_core_options`. It is shared by every core and player of this broker
+instance: each launch keeps every key already in it (the player's Quick Menu
+changes), drops the broker-owned `_PINNED_KEYS` the launching platform does
+not pin, and applies that platform's seeds and pins; see `_resolve_core_options`.
 """
 RA_LOG_PATH = Path(os.environ.get("RETROARCH_LOG_PATH", "/config/retroarch.log"))
 """Where RetroArch's stderr is appended, from `RETROARCH_LOG_PATH` (default `/config/retroarch.log`)."""
@@ -570,12 +573,16 @@ such as PPSSPP's multi-megabyte state files.
 its own content file or disk image (PUAE) rather than `SAVE_DIR`, so the ROM
 library never gets a save mixed into it. It also pins the machine a shared
 core would otherwise guess from the content path (PUAE's `puae_model` for CDTV).
+A pinned key is broker-owned (`_PINNED_KEYS`): a player's change to it is
+reset at the next launch, to the pin on a platform that pins it and to the
+core's default on one that does not.
 
-`core_option_seeds` pins a core option key the same way, but only the first
-time it is missing from `CORE_OPTIONS_CFG`; once seeded, whatever value is
-already on disk wins, including a value the user changed from RetroArch's own
-Quick Menu, since `_write_broker_cfg` makes that file the one every core's
-option changes round-trip through. `_resolve_core_options` computes the seed,
+`core_option_seeds` sets a core option key the same way, but only while it is
+missing from `CORE_OPTIONS_CFG`; once seeded, whatever value is already on
+disk wins, including a value the user changed from RetroArch's own Quick
+Menu, since `_write_broker_cfg` makes that file the one every core's option
+changes round-trip through. Every other unpinned key in that file persists
+across launches the same way. `_resolve_core_options` computes the seed,
 and a key also present in `core_options` always keeps the pinned value
 instead. Used for VICE and Hatari's floppy/cartridge write protection, which
 have no write-redirect option like PUAE's: seeding it on protects the ROM
@@ -601,6 +608,19 @@ subset of what the core supports (plus this list) still passes.
 on yet. It still launches; the cores route reports the default unverified, the
 docs tier table tags it, and every launch logs a warning. It belongs to the
 platform rather than the core, so an alternate may not carry it.
+"""
+
+_PINNED_KEYS: frozenset[str] = frozenset(
+    key
+    for info in PLATFORMS.values()
+    for profile in (info, *info.get("alternates", {}).values())
+    for key in profile.get("core_options", {})
+)
+"""Every core option key some platform or alternate pins in `core_options`.
+
+Broker-owned: `_resolve_core_options` drops one from `CORE_OPTIONS_CFG` on a
+launch whose profile does not pin it, so a pin never leaks across platforms
+that share a core (CDTV's `puae_model` into CD32).
 """
 
 RA_ARCHIVE_EXTS = (".zip", ".7z")
@@ -1010,37 +1030,54 @@ def _ensure_save_links(links: dict[str, str]) -> None:
         log.info("retroarch: linked save %s -> %s", source, dest)
 
 
-def _resolve_core_options(options: dict[str, str], seeds: dict[str, str]) -> dict[str, str]:
-    """Merge a platform's hard-pinned core options over its one-time seed defaults.
+def _read_core_options() -> dict[str, str]:
+    """Read the option map currently in `CORE_OPTIONS_CFG`, in file order.
 
-    A seed key gets its default value only while it is missing from
-    `CORE_OPTIONS_CFG`; once written, the value already on disk is kept
-    instead, so a later change the user makes from RetroArch's own Quick Menu
-    (which lands in the same file, because `_write_broker_cfg` forces
-    `global_core_options`) survives the next launch rather than being reset.
-    A key named in `options` always takes the pinned value, even over a seed
-    for the same key.
+    Each line is `key = "value"`, split on its first `=`, both sides stripped
+    and the value's surrounding quotes dropped; a line without `=` is skipped.
+
+    Returns:
+        Option key to value, or an empty map when the file cannot be read.
+    """
+    try:
+        text = CORE_OPTIONS_CFG.read_text()
+    except OSError:
+        return {}
+    existing: dict[str, str] = {}
+    for line in text.splitlines():
+        key, sep, value = line.partition("=")
+        if sep:
+            existing[key.strip()] = value.strip().strip('"')
+    return existing
+
+
+def _resolve_core_options(
+    options: dict[str, str], seeds: dict[str, str], broker_owned: frozenset[str] = frozenset()
+) -> dict[str, str]:
+    """Merge a platform's pins and seeds into the options already on disk.
+
+    Starts from every key already in `CORE_OPTIONS_CFG`, so a change the
+    player made from RetroArch's own Quick Menu (which lands in the same
+    file, because `_write_broker_cfg` forces `global_core_options`) survives
+    the next launch, whatever core it belongs to. A key in `broker_owned`
+    that this platform does not pin is dropped, so another platform's pin
+    (the CDTV `puae_model`) never leaks into this launch. A seed key gets its
+    default only while it is absent; a key named in `options` always takes
+    the pinned value, even over a seed or a player's value for the same key.
 
     Args:
         options: A platform's hard-pinned `core_options`; always applied.
         seeds: A platform's `core_option_seeds`; applied only for a key
             currently absent from `CORE_OPTIONS_CFG`.
+        broker_owned: Keys some platform pins (`_PINNED_KEYS`); dropped from
+            the file unless `options` pins them for this launch.
 
     Returns:
         The full option map to pass to `_write_core_options`.
     """
-    resolved: dict[str, str] = {}
-    if seeds:
-        try:
-            text = CORE_OPTIONS_CFG.read_text()
-        except OSError:
-            text = ""
-        existing: dict[str, str] = {}
-        for line in text.splitlines():
-            key, sep, value = line.partition("=")
-            if sep:
-                existing[key.strip()] = value.strip().strip('"')
-        resolved.update({key: existing.get(key, default) for key, default in seeds.items()})
+    resolved = {key: value for key, value in _read_core_options().items() if key not in broker_owned}
+    for key, default in seeds.items():
+        resolved.setdefault(key, default)
     resolved.update(options)
     return resolved
 
@@ -1071,6 +1108,10 @@ def _write_core_options(options: dict[str, str]) -> Path:
 def _pin_core_options(info: Mapping[str, Any]) -> Path:
     """Write a launch profile's pinned and seeded core options, as every launch does.
 
+    Every other key already in `CORE_OPTIONS_CFG` is kept, except the
+    broker-owned `_PINNED_KEYS` this profile does not pin; see
+    `_resolve_core_options`.
+
     Args:
         info: The launch profile, read for `core_options` and `core_option_seeds`.
 
@@ -1078,7 +1119,9 @@ def _pin_core_options(info: Mapping[str, Any]) -> Path:
         The path of the written file, `CORE_OPTIONS_CFG`.
     """
     return _write_core_options(
-        _resolve_core_options(info.get("core_options", {}), info.get("core_option_seeds", {}))
+        _resolve_core_options(
+            info.get("core_options", {}), info.get("core_option_seeds", {}), _PINNED_KEYS
+        )
     )
 
 
