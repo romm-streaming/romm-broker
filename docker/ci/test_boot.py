@@ -44,6 +44,7 @@ EXPECTED_VERSION_ENTRIES = {
     "rpcs3",
     "shadps4-pkg-extractor",
     "shadps4-qtlauncher",
+    "xbased",
     "xemu",
     "xenia-edge",
 }
@@ -164,3 +165,22 @@ def test_lichii_installed(station: Station) -> None:
     assert r.returncode == 0, f"ldd lichii failed: {r.stdout}{r.stderr}"
     unresolved = [line.strip() for line in r.stdout.splitlines() if "not found" in line]
     assert not unresolved, f"lichii has unresolved libraries: {unresolved}"
+
+
+def test_xbased_installed(station: Station) -> None:
+    """xbased is the pinned AppImage, extracted under /opt/xbased.
+
+    The manifest entry carries the pinned digest, so a bump that forgot one of
+    the two ARGs shows up here. AppRun is a shell wrapper; the binary behind it
+    is checked with ldd instead of launched.
+    """
+    version = station.sh("cat /usr/share/webstation/versions.d/xbased").strip()
+    assert re.fullmatch(r"v\d+\.\d+\.\d+ sha256:[0-9a-f]{64}", version), version
+    assert station.sh("readlink /usr/bin/xbased").strip() == "/opt/xbased/AppRun"
+    station.exec("test", "-x", "/usr/bin/xbased")
+    station.exec("test", "-x", "/opt/xbased/AppRun")
+    station.exec("test", "-x", "/opt/xbased/usr/bin/xbased")
+    r = station.exec("ldd", "/opt/xbased/usr/bin/xbased", check=False)
+    assert r.returncode == 0, f"ldd xbased failed: {r.stdout}{r.stderr}"
+    unresolved = [line.strip() for line in r.stdout.splitlines() if "not found" in line]
+    assert not unresolved, f"xbased has unresolved libraries: {unresolved}"
