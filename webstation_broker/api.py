@@ -375,7 +375,9 @@ async def _place_firmware(
     return report
 
 
-async def _check_firmware(entries: Any) -> tuple[list[firmware.Source], list[str]]:
+async def _check_firmware(
+    entries: Any, platform: Optional[str] = None
+) -> tuple[list[firmware.Source], list[str]]:
     """Run `_firmware_sources` off the event loop, never past the shared budget.
 
     Resolving each path touches the library mount, which can hang as a read
@@ -384,18 +386,75 @@ async def _check_firmware(entries: Any) -> tuple[list[firmware.Source], list[str
     then taken off the placement's share of the budget.
 
     Args:
-        entries: The raw `firmware` value from the activate body.
+        entries: The raw `firmware` value from the activate body, or None to
+            read the platform's folder from `settings.FIRMWARE_FALLBACK_DIRS`.
+        platform: The rom's platform slug, for the fallback.
 
     Returns:
         What `_firmware_sources` returns; on a hang, no sources and every
         entry's name listed as refused.
     """
+
+    def check() -> tuple[list[firmware.Source], list[str]]:
+        return _firmware_sources(entries if entries is not None else _fallback_entries(platform))
+
     with anyio.move_on_after(settings.FIRMWARE_PLACE_BUDGET + _FIRMWARE_GRACE_S):
-        return await anyio.to_thread.run_sync(_firmware_sources, entries, abandon_on_cancel=True)
+        return await anyio.to_thread.run_sync(check, abandon_on_cancel=True)
     log.error("activate: checking the firmware list did not finish in time, launching without it")
     if not isinstance(entries, list):
         return [], ["firmware"]
     return [], [_firmware_label(index, raw) for index, raw in enumerate(entries)]
+
+
+_FALLBACK_MAX_FILES = 64
+"""Most files the fallback takes from one folder, so a mistyped template cannot read a whole library."""
+
+
+def _fallback_entries(platform: Optional[str]) -> list[dict[str, Any]]:
+    """The platform's firmware folder in the library, listed as RomM would send it.
+
+    The escape hatch for a RomM that sends no `firmware` list: the first
+    `settings.FIRMWARE_FALLBACK_DIRS` template, `{platform}` filled in, that is
+    a folder inside `ROM_ROOT`. Entries carry no hashes, so `firmware.place`
+    hashes them, and `_firmware_sources` still checks each path. Runs in a
+    worker thread.
+
+    Args:
+        platform: The rom's platform slug, or None.
+
+    Returns:
+        One entry per file, by name, at most `_FALLBACK_MAX_FILES`; none when
+        there is no usable slug or no folder.
+    """
+    if retroarch_cores.safe_dir_name(platform) is None:
+        log.info("activate: no firmware list and no usable platform slug %r to fall back on", platform)
+        return []
+    rom_root = settings.rom_root()
+    for template in settings.FIRMWARE_FALLBACK_DIRS:
+        # An absolute template stands as it is; a relative one is under ROM_ROOT.
+        folder = rom_root / template.replace("{platform}", str(platform))
+        try:
+            if not folder.resolve().is_relative_to(rom_root) or not folder.is_dir():
+                continue
+            with os.scandir(folder) as entries:
+                names = sorted(
+                    entry.name for entry in entries if not entry.name.startswith(".") and entry.is_file()
+                )
+        except OSError as exc:
+            log.warning("activate: cannot read the fallback firmware folder %s: %s", folder, exc)
+            continue
+        if len(names) > _FALLBACK_MAX_FILES:
+            log.warning(
+                "activate: %s holds %d files; only the first %d are taken as firmware",
+                folder,
+                len(names),
+                _FALLBACK_MAX_FILES,
+            )
+            names = names[:_FALLBACK_MAX_FILES]
+        log.info("activate: no firmware list from RomM; using %d file(s) from %s", len(names), folder)
+        return [{"file_name": name, "path": str(folder / name)} for name in names]
+    log.info("activate: no firmware list from RomM and no fallback folder for %s", platform)
+    return []
 
 
 def _firmware_label(index: int, raw: Any) -> str:
@@ -786,7 +845,7 @@ async def _start_session(body: ActivateIn, request: Request) -> dict[str, Any]:
         landing `url`, `core` (the resolved libretro core, for RetroArch),
         `core_tier` when the emulator identifies one, and `firmware` (the
         report from `firmware.place`, or None when RomM sent no firmware list
-        or `FIRMWARE_SYNC_ENABLED` is off).
+        and `FIRMWARE_FALLBACK_DIRS` is unset, or `FIRMWARE_SYNC_ENABLED` is off).
 
     Raises:
         HTTPException: 409 when a session is already active; 422 for an unknown
@@ -889,10 +948,14 @@ async def _start_session(body: ActivateIn, request: Request) -> dict[str, Any]:
     # One budget covers checking the list and placing it; the save restore
     # in between is not charged to it.
     firmware_budget = settings.FIRMWARE_PLACE_BUDGET
-    if body.firmware is not None and settings.FIRMWARE_SYNC_ENABLED:
+    # Until RomM sends the list, `FIRMWARE_FALLBACK_DIRS` can stand in for it.
+    fallback = body.firmware is None and bool(settings.FIRMWARE_FALLBACK_DIRS) and body.rom is not None
+    if (body.firmware is not None or fallback) and settings.FIRMWARE_SYNC_ENABLED:
         if firmware.places_firmware(emulator):
             checked_at = time.monotonic()
-            firmware_sources, firmware_refused = await _check_firmware(body.firmware)
+            firmware_sources, firmware_refused = await _check_firmware(
+                body.firmware, body.rom.platform if body.rom is not None else None
+            )
             firmware_budget -= time.monotonic() - checked_at
         else:
             # Nothing would be copied, so nothing is read or reported failed.
