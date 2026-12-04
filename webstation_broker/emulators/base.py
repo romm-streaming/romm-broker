@@ -14,6 +14,7 @@ import signal
 import subprocess
 import time
 from collections.abc import Callable, Collection, Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional, Union
 
@@ -23,6 +24,30 @@ if TYPE_CHECKING:
     from .. import firmware
 
 log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class RetroAchievementsLogin:
+    """A player's RetroAchievements login, as RomM stores it for them.
+
+    The token stands in for the password: the emulator logs in with it alone
+    and never needs the password. It stays out of `repr` so a stray log line
+    or traceback cannot print it.
+
+    Attributes:
+        username: The RetroAchievements account name.
+        token: The Connect token RomM got from RetroAchievements when the player linked the account.
+    """
+
+    username: str
+    token: str = field(repr=False)
+
+
+RA_CREDENTIAL_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,128}\Z")
+"""What a RetroAchievements username or token may contain to be written into a quoted config line.
+
+`\\Z`, not `$`, which would also match before a trailing newline and let it through.
+"""
 
 
 class CoreRejectedError(ValueError):
@@ -1218,6 +1243,25 @@ class Emulator:
             )
         if gone:
             self._forget()
+
+    def apply_ra_login(self, login: Optional[RetroAchievementsLogin]) -> None:
+        """Hook run at activate, right before `launch`, with the player's RetroAchievements login.
+
+        Called with None when RomM sent no login, so an override pins it empty.
+        An override drops the login once `launch` wrote it: the object outlives
+        the session in `session.LAST_EXIT`.
+
+        Args:
+            login: The controlling player's login, or None.
+        """
+
+    @classmethod
+    def clear_ra_login(cls) -> None:
+        """Hook run on every teardown path and at broker startup: take any pinned login off disk.
+
+        A classmethod, since startup and the orphan reap have no instance.
+        Idempotent and never raises; a failure is logged without the token.
+        """
 
     def prepare_restore(self) -> None:
         """Hook run at activate, after `clear_working_slot` and before any extract.
