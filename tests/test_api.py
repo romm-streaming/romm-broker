@@ -254,7 +254,7 @@ def test_activate_boots_the_rom_cache_copy_and_reports_the_library_path(
     assert response.status_code == 200
     assert response.json()["rom_file"] == str(original)
     assert session.SESSION is not None
-    assert session.SESSION["rom_file"] == str(original)
+    assert session.SESSION["game"]["rom_file"] == str(original)
     booted = fake_emulator[0].launched[0]
     assert booted.is_relative_to(settings.ROM_CACHE_DIR)
     assert booted.read_bytes() == b"iso"
@@ -3442,7 +3442,7 @@ def test_activate_takes_romm_identity_fields_and_never_refuses_a_layout(
     assert response.json()["status"] == "launching"
     assert "folder-sideways" in caplog.text
     assert session.SESSION is not None
-    assert session.SESSION["rom"]["title_id"] == "SLUS-20001"
+    assert session.SESSION["game"]["rom"]["title_id"] == "SLUS-20001"
 
 
 # ── declared imports on activate ───────────────────────────────────────
@@ -3586,8 +3586,8 @@ def test_an_accepted_import_is_placed_recorded_and_reported(
     assert report["imported"] == [{"member": ".import/save/a.srm", "dest": "saves/a.srm", "sidecars": []}]
     assert (fake_emulator[0].save_root / "saves" / "a.srm").read_bytes() == b"new"
     assert session.SESSION is not None
-    assert session.SESSION["import_paths"] == ["saves/a.srm"]
-    assert session.SESSION["import_identity"] == {"value": None, "source": "none"}
+    assert session.SESSION["game"]["import_paths"] == ["saves/a.srm"]
+    assert session.SESSION["game"]["import_identity"] == {"value": None, "source": "none"}
 
 
 def test_a_placed_import_the_game_never_touches_still_ships_in_the_exit_dump(
@@ -3608,7 +3608,7 @@ def test_a_placed_import_the_game_never_touches_still_ships_in_the_exit_dump(
     archive.write_bytes(_import_zip({".import/save/a.srm": b"new"}))
     assert _activate(client, broker_dirs, save={"archive": str(archive)}).status_code == 200
     assert session.SESSION is not None
-    stale = session.SESSION["save_baseline"] - 3600
+    stale = session.SESSION["game"]["save_baseline"] - 3600
     os.utime(fake_emulator[0].save_root / "saves" / "a.srm", (stale, stale))
 
     body = client.post(f"{API}/session/exit").json()
@@ -3728,8 +3728,8 @@ def test_a_plain_launch_records_no_imports(
     assert _activate(client, broker_dirs).status_code == 200
 
     assert session.SESSION is not None
-    assert session.SESSION["import_paths"] == []
-    assert session.SESSION["import_identity"] == {"value": None, "source": "none"}
+    assert session.SESSION["game"]["import_paths"] == []
+    assert session.SESSION["game"]["import_identity"] == {"value": None, "source": "none"}
 
 
 def test_import_spec_describes_what_an_emulator_takes(
@@ -3866,6 +3866,8 @@ _SECRET_GATED = [
     ("POST", "/session/save-state"),
     ("POST", "/session/load-state"),
     ("POST", "/session/swap-disc"),
+    ("POST", "/session/swap-out"),
+    ("POST", "/session/swap-in"),
     ("GET", "/session/state-file"),
     ("GET", "/session/state-screenshot"),
     ("PUT", "/session/state-file"),

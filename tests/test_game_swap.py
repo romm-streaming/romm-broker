@@ -1,0 +1,802 @@
+"""In-session game swap: the room/game split, swap-out, swap-in and the swap timeout.
+
+Covers the broker half of romm-broker#107 (HOM-1866): a room keeps its seats,
+invites and stream tokens across games, the swap-out saves before anything is
+stopped, and every other lifecycle route is refused while the room is between
+two games.
+"""
+
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any, Optional
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from webstation_broker import api, callback, selkies, session, settings
+from webstation_broker.emulators.pcsx2 import Pcsx2
+from webstation_broker.emulators.retroarch import Retroarch
+
+from .conftest import PREFIX, FakeEmulator
+
+API = f"{PREFIX}/api"
+
+
+@pytest.fixture(autouse=True)
+def swappable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let the fake emulator take part in a game swap and skip the token-clear grace.
+
+    Args:
+        monkeypatch: Pytest's attribute patcher, undone when the test ends.
+    """
+    monkeypatch.setattr(FakeEmulator, "supports_game_swap", True, raising=False)
+    monkeypatch.setattr(api, "TOKEN_CLEAR_GRACE_SECONDS", 0.0)
+
+
+@pytest.fixture(autouse=True)
+def no_leftover_timer() -> Iterator[None]:
+    """Cancel a swap timeout a test left armed, so it never fires into the next test.
+
+    Yields:
+        Nothing; the test runs before the cleanup.
+    """
+    yield
+    api._cancel_swap_timeout()
+
+
+@pytest.fixture
+def broadcasts(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Record every room broadcast instead of fanning it out.
+
+    Args:
+        monkeypatch: Pytest's attribute patcher, undone when the test ends.
+
+    Returns:
+        The list each broadcast payload is appended to.
+    """
+    sent: list[dict[str, Any]] = []
+
+    async def _record(payload: dict[str, Any]) -> None:
+        """Keep the payload."""
+        sent.append(payload)
+
+    monkeypatch.setattr(session, "broadcast_to_room", _record)
+    return sent
+
+
+def _rom(broker_dirs: dict[str, Path], name: str) -> Path:
+    """Write a placeholder ROM into the redirected library.
+
+    Args:
+        broker_dirs: The redirected ROM root and archive directories.
+        name: File name to create under the ROM root.
+
+    Returns:
+        The path of the written ROM.
+    """
+    rom = broker_dirs["roms"] / name
+    rom.write_bytes(b"iso")
+    return rom
+
+
+def _game(broker_dirs: dict[str, Path], rom_id: int, name: str) -> dict[str, Any]:
+    """Build the game half of a launch body for the fake emulator.
+
+    Args:
+        broker_dirs: The redirected ROM root and archive directories.
+        rom_id: The rom's RomM id.
+        name: The rom's display name, also its file stem.
+
+    Returns:
+        A `GameIn`-shaped body.
+    """
+    return {
+        "emulator": "fake",
+        "rom": {"id": rom_id, "name": name, "platform": "ps2", "path": str(_rom(broker_dirs, f"{name}.iso"))},
+    }
+
+
+def _activate(client: TestClient, broker_dirs: dict[str, Path]) -> httpx.Response:
+    """Open room `room-1` playing game A.
+
+    Args:
+        client: The client to send the request through.
+        broker_dirs: The redirected ROM root and archive directories.
+
+    Returns:
+        The activate response.
+    """
+    body = {
+        "session_id": "room-1",
+        "user": {"id": 1, "username": "ana", "display_name": "Ana"},
+        "multiplayer": True,
+        **_game(broker_dirs, 5, "GameA"),
+    }
+    response = client.post(f"{API}/session/activate", json=body)
+    assert response.status_code == 200, response.text
+    return response
+
+
+def _swap_out(client: TestClient, slot: int = 0) -> httpx.Response:
+    """Swap the room's game out.
+
+    Args:
+        client: The client to send the request through.
+        slot: The state slot to save into.
+
+    Returns:
+        The swap-out response.
+    """
+    return client.post(f"{API}/session/swap-out", params={"slot": slot})
+
+
+def _room_snapshot() -> dict[str, Any]:
+    """Copy the room fields a swap must keep.
+
+    Returns:
+        The controller token, invites, viewers and slots of the active room.
+    """
+    sess = session.SESSION
+    return {
+        "id": sess["id"],
+        "controller_token": sess["controller_token"],
+        "controller_public_id": sess["controller_public_id"],
+        "invites": dict(sess["invites"]),
+        "viewers": [dict(v) for v in sess["viewers"]],
+        "controller_slot": sess["controller_slot"],
+        "created_at": sess["created_at"],
+    }
+
+
+def _swap_messages(sent: list[dict[str, Any]]) -> list[tuple[str, Optional[str], bool]]:
+    """Pull the `game_swap` steps out of the recorded broadcasts.
+
+    Args:
+        sent: The recorded broadcast payloads.
+
+    Returns:
+        `(phase, rom_name, game_running)` for each `game_swap` message, in order.
+    """
+    return [(m["phase"], m["rom_name"], m["game_running"]) for m in sent if m.get("type") == "game_swap"]
+
+
+# ── the room/game split ───────────────────────────────────────────────
+
+
+def test_a_new_session_holds_its_game_under_game_and_names_it_after_the_room() -> None:
+    """The first game's id is the room id, so a session that never swaps files exactly as before."""
+    sess = session.new_session(
+        {"session_id": "room-1", "emulator": "fake", "rom": {"id": 5, "name": "A"}},
+        FakeEmulator(),
+        "/r/A.iso",
+    )
+
+    assert sess["phase"] == session.PHASE_PLAYING
+    assert sess["game"]["game_id"] == "room-1"
+    assert sess["game"]["rom"] == {"id": 5, "name": "A"}
+    assert sess["game"]["rom_file"] == "/r/A.iso"
+    for moved in ("emulator", "rom", "rom_file", "save", "callback", "save_baseline", "emulator_obj"):
+        assert moved not in sess
+
+
+def test_each_swapped_in_game_gets_its_own_id_in_the_same_room() -> None:
+    """Every later game is `<room>-g<n>`, and the room id does not move."""
+    session.new_session({"session_id": "room-1", "emulator": "fake"}, FakeEmulator(), None)
+    session.retire_game()
+    second = session.new_game({"emulator": "fake"}, FakeEmulator(), None)
+    session.retire_game()
+    third = session.new_game({"emulator": "fake"}, FakeEmulator(), None)
+
+    assert (second["game_id"], third["game_id"]) == ("room-1-g1", "room-1-g2")
+    assert session.SESSION["id"] == "room-1"
+
+
+def test_retiring_a_game_keeps_the_room_and_the_state_reader() -> None:
+    """The ended game's emulator stays readable under its game id, and the room stays up."""
+    emulator = FakeEmulator()
+    session.new_session({"session_id": "room-1", "emulator": "fake", "rom": {"id": 5}}, emulator, None)
+
+    session.retire_game()
+
+    assert session.SESSION is not None and session.SESSION["game"] is None
+    assert session.LAST_EXIT == {"id": "room-1", "rom": {"id": 5}, "emulator_obj": emulator}
+    assert session.current_game() is None
+
+
+# ── swap-out ──────────────────────────────────────────────────────────
+
+
+def test_swap_out_saves_first_then_ends_the_game_and_keeps_the_room(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    broadcasts: list[dict[str, Any]],
+) -> None:
+    """The state is taken with the game running, the game is stopped, and the room waits."""
+    _activate(client, broker_dirs)
+    emulator = fake_emulator[0]
+    state = broker_dirs["roms"].parent / "slot.state"
+    state.write_bytes(b"state")
+    emulator.state_file = state
+
+    response = _swap_out(client, slot=2)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "swapped_out"
+    assert body["phase"] == "swapping"
+    assert body["session_id"] == "room-1"
+    assert body["game_id"] == "room-1"
+    assert body["state_saved"] is True
+    assert body["state_file"]["path"] == str(state)
+    # Saved over the save route with the emulator up, then stopped without a second save.
+    assert emulator.saved_slots == [2]
+    assert emulator.exit_slots == [None]
+    assert emulator.running is False
+    assert session.SESSION["phase"] == session.PHASE_SWAPPING
+    assert session.SESSION["game"] is None
+    assert session.LAST_EXIT["emulator_obj"] is emulator
+    assert _swap_messages(broadcasts)[0] == ("saving", "GameA", False)
+
+
+def test_a_state_that_does_not_save_aborts_the_swap_with_the_game_running(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    broadcasts: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed save is a 502 and nothing is stopped, dumped or retired (AC4)."""
+    _activate(client, broker_dirs)
+    emulator = fake_emulator[0]
+    monkeypatch.setattr(emulator, "save_state", lambda slot: False)
+    before = _room_snapshot()
+    game_before = session.SESSION["game"]
+
+    response = _swap_out(client)
+
+    assert response.status_code == 502
+    assert "keeps running" in response.json()["detail"]
+    assert emulator.running is True
+    assert emulator.exit_slots == []
+    assert session.SESSION["phase"] == session.PHASE_PLAYING
+    assert session.SESSION["game"] is game_before
+    assert _room_snapshot() == before
+    assert session.LAST_OUTCOME is None
+    assert _swap_messages(broadcasts) == [("saving", "GameA", False), ("failed", "GameA", True)]
+
+
+def test_a_state_save_that_raises_also_aborts_the_swap(
+    client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An emulator that throws on the save is treated like one that refused it."""
+    _activate(client, broker_dirs)
+
+    def _boom(slot: int) -> bool:
+        """Fail the save loudly."""
+        raise RuntimeError("pine went away")
+
+    monkeypatch.setattr(fake_emulator[0], "save_state", _boom)
+
+    assert _swap_out(client).status_code == 502
+    assert fake_emulator[0].running is True
+
+
+def test_a_state_that_saves_no_file_aborts_the_swap(
+    client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator]
+) -> None:
+    """A confirmed save with no state file behind it is not a save to swap on."""
+    _activate(client, broker_dirs)
+    fake_emulator[0].state_file = None
+
+    assert _swap_out(client).status_code == 502
+    assert fake_emulator[0].running is True
+
+
+def test_swap_out_refuses_an_emulator_that_cannot_swap_games(
+    client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An emulator off the swap matrix is a 400 before anything is touched (AC6)."""
+    monkeypatch.setattr(FakeEmulator, "supports_game_swap", False)
+    _activate(client, broker_dirs)
+
+    response = _swap_out(client)
+
+    assert response.status_code == 400
+    assert "cannot swap games" in response.json()["detail"]
+    assert fake_emulator[0].saved_slots == []
+
+
+def test_swap_out_refuses_an_emulator_without_save_states(
+    client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The swap flag only counts with save states, since the swap-out has to save one."""
+    monkeypatch.setattr(FakeEmulator, "supports_states", False)
+    _activate(client, broker_dirs)
+
+    assert _swap_out(client).status_code == 400
+
+
+def test_swap_out_without_a_session_is_a_409(client: TestClient) -> None:
+    """There is nothing to swap out."""
+    assert _swap_out(client).status_code == 409
+
+
+def test_swap_out_uploads_the_archive_under_the_outgoing_game(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The archive and the callback carry A's rom and game id, not whatever comes next."""
+    monkeypatch.setattr(settings, "DEV_MODE", False)
+    pushed: list[tuple[str, dict[str, Any]]] = []
+
+    async def _push(cb: Any, zip_bytes: bytes, name: str, sess: dict[str, Any]) -> dict[str, Any]:
+        """Record the push and accept it."""
+        pushed.append((name, sess))
+        return {"mode": "uploaded", "ok": True, "url": "x"}
+
+    monkeypatch.setattr(callback, "push_save_archive", _push)
+    _activate(client, broker_dirs)
+    fake_emulator[0].state_file = broker_dirs["roms"].parent / "slot.state"
+    fake_emulator[0].state_file.write_bytes(b"s")
+    (fake_emulator[0].save_root / "saves" / "a.srm").write_bytes(b"a")
+
+    assert _swap_out(client).status_code == 200
+
+    [(name, sent)] = pushed
+    assert name.startswith("room-1-")
+    assert sent["id"] == "room-1"
+    assert sent["room_id"] == "room-1"
+    assert sent["rom"]["id"] == 5
+    assert session.LAST_OUTCOME["game_id"] == "room-1"
+
+
+# ── while swapping ────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def swapping(
+    client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator]
+) -> TestClient:
+    """Leave room `room-1` between game A and the next one.
+
+    Args:
+        client: The app client.
+        broker_dirs: The redirected ROM root and archive directories.
+        fake_emulator: The fake emulator registry list.
+
+    Returns:
+        The client, with the room in the swapping phase.
+    """
+    _activate(client, broker_dirs)
+    fake_emulator[0].state_file = broker_dirs["roms"].parent / "slot.state"
+    fake_emulator[0].state_file.write_bytes(b"state")
+    assert _swap_out(client).status_code == 200
+    return client
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "kwargs"),
+    [
+        ("post", "/session/swap-out", {}),
+        ("post", "/session/save-state", {"json": {"slot": 0}}),
+        ("post", "/session/load-state", {"json": {"slot": 0}}),
+        ("post", "/session/swap-disc", {"json": {"path": "/nope.iso"}}),
+        ("post", "/session/menu", {}),
+        ("put", "/session/state-file", {"params": {"filename": "x"}, "content": b"x"}),
+    ],
+    ids=["second swap-out", "save-state", "load-state", "swap-disc", "menu", "state push"],
+)
+def test_game_routes_are_refused_while_swapping(
+    swapping: TestClient, method: str, path: str, kwargs: dict[str, Any]
+) -> None:
+    """Nothing can act on a game that is not there, and a second swap-out cannot start (AC5)."""
+    response = getattr(swapping, method)(f"{API}{path}", **kwargs)
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "a game swap is in progress"
+
+
+def test_activate_is_refused_while_swapping(
+    swapping: TestClient, broker_dirs: dict[str, Path]
+) -> None:
+    """A swap in progress is still an active session; activate cannot open another room over it."""
+    response = swapping.post(
+        f"{API}/session/activate", json={"session_id": "room-2", **_game(broker_dirs, 6, "GameB")}
+    )
+
+    assert response.status_code == 409
+    assert "swap" in response.json()["detail"]
+    assert session.SESSION["id"] == "room-1"
+
+
+def test_the_swapped_out_state_stays_readable_for_romm_to_pull(swapping: TestClient) -> None:
+    """RomM files A's state from the retired game before it swaps B in."""
+    response = swapping.get(f"{API}/session/state-file")
+
+    assert response.status_code == 200
+    assert response.content == b"state"
+
+
+def test_memory_card_routes_are_open_between_games(
+    swapping: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """RomM evacuates A's card and lays down B's while nothing is running."""
+    calls: list[str] = []
+    monkeypatch.setattr(api, "_memory_card", lambda name, platform: (Path("/nope"), None, None))
+    monkeypatch.setattr(api.memcard, "build_archive", lambda card, marker: calls.append("capture"))
+
+    response = swapping.get(f"{API}/session/memory-card", params={"emulator": "fake"})
+
+    assert calls == ["capture"]
+    # build_archive answered None, which is the broker's empty-slot answer.
+    assert response.status_code == 404
+
+
+def test_status_reports_the_swapping_phase_with_no_game(swapping: TestClient) -> None:
+    """RomM can tell the room is waiting, and that nothing is running."""
+    body = swapping.get(f"{API}/session/status").json()
+
+    assert body["active"] is True
+    assert body["session_id"] == "room-1"
+    assert body["phase"] == "swapping"
+    assert body["game_id"] is None
+    assert body["rom"] is None
+    assert body["emulator_alive"] is False
+    assert body["supports_game_swap"] is False
+    assert body["last_exit"]["game_id"] == "room-1"
+
+
+def test_exit_while_swapping_ends_the_room_with_nothing_to_save(
+    swapping: TestClient, fake_emulator: list[FakeEmulator], broadcasts: list[dict[str, Any]]
+) -> None:
+    """An exit between games has no game to save; it just ends the room."""
+    exits_before = list(fake_emulator[0].exit_slots)
+
+    response = swapping.post(f"{API}/session/exit")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "exited"
+    assert body["rom"] is None
+    assert body["upload"]["mode"] == "skipped"
+    assert body["selkies_tokens_cleared"] is True
+    assert fake_emulator[0].exit_slots == exits_before
+    assert session.SESSION is None
+    assert {"type": "session_ended"} in broadcasts
+
+
+def test_a_room_left_waiting_past_the_timeout_is_ended(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No swap-in within GAME_SWAP_TIMEOUT ends the room."""
+    monkeypatch.setattr(settings, "GAME_SWAP_TIMEOUT", 0.05)
+    _activate(client, broker_dirs)
+    fake_emulator[0].state_file = broker_dirs["roms"].parent / "slot.state"
+    fake_emulator[0].state_file.write_bytes(b"state")
+    assert _swap_out(client).status_code == 200
+
+    deadline = time.monotonic() + 5
+    while session.SESSION is not None and time.monotonic() < deadline:
+        time.sleep(0.02)
+
+    assert session.SESSION is None
+    assert client.get(f"{API}/session/status").json()["active"] is False
+
+
+def test_a_swap_in_before_the_timeout_keeps_the_room(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The timeout is dropped once the next game is up."""
+    monkeypatch.setattr(settings, "GAME_SWAP_TIMEOUT", 0.2)
+    _activate(client, broker_dirs)
+    fake_emulator[0].state_file = broker_dirs["roms"].parent / "slot.state"
+    fake_emulator[0].state_file.write_bytes(b"state")
+    assert _swap_out(client).status_code == 200
+    assert client.post(f"{API}/session/swap-in", json=_game(broker_dirs, 6, "GameB")).status_code == 200
+
+    time.sleep(0.4)
+
+    assert session.SESSION is not None
+    assert session.SESSION["phase"] == session.PHASE_PLAYING
+
+
+def test_a_failed_swap_in_still_lets_the_timeout_end_the_room(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A swap-in whose launch fails re-arms the timeout, so the room cannot wait forever."""
+    monkeypatch.setattr(settings, "GAME_SWAP_TIMEOUT", 0.3)
+    _activate(client, broker_dirs)
+    fake_emulator[0].state_file = broker_dirs["roms"].parent / "slot.state"
+    fake_emulator[0].state_file.write_bytes(b"state")
+    assert _swap_out(client).status_code == 200
+    monkeypatch.setattr(FakeEmulator, "launch_fails", True)
+    with pytest.raises(RuntimeError):
+        client.post(f"{API}/session/swap-in", json=_game(broker_dirs, 6, "GameB"))
+    assert session.SESSION is not None
+    assert session.SESSION["phase"] == session.PHASE_SWAPPING
+
+    deadline = time.monotonic() + 5
+    while session.SESSION is not None and time.monotonic() < deadline:
+        time.sleep(0.02)
+
+    assert session.SESSION is None
+
+
+# ── swap-in ───────────────────────────────────────────────────────────
+
+
+def test_swap_in_launches_the_next_game_in_the_same_room(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    broadcasts: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Seats, invites, slots and tokens survive A to B, and nobody is re-pushed or cleared (AC1, AC2)."""
+    _activate(client, broker_dirs)
+    joined = client.post(f"{API}/session/join", json={"user": {"id": 2, "username": "bo"}}).json()
+    invite = session.invite_token("participant")
+    session.SESSION["viewers"][0]["slot"] = 2
+    fake_emulator[0].state_file = broker_dirs["roms"].parent / "slot.state"
+    fake_emulator[0].state_file.write_bytes(b"state")
+    before = _room_snapshot()
+    pushes: list[dict[str, Any]] = []
+    clears: list[bool] = []
+
+    async def _push(sess: dict[str, Any]) -> bool:
+        """Record a token push."""
+        pushes.append(sess)
+        return True
+
+    async def _clear() -> bool:
+        """Record a token clear."""
+        clears.append(True)
+        return True
+
+    monkeypatch.setattr(selkies, "push_tokens", _push)
+    monkeypatch.setattr(selkies, "clear_tokens", _clear)
+
+    assert _swap_out(client).status_code == 200
+    response = client.post(
+        f"{API}/session/swap-in",
+        json={**_game(broker_dirs, 6, "GameB"), "save": {"resume_slot": 3}},
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "launching"
+    assert body["phase"] == "playing"
+    assert body["session_id"] == "room-1"
+    assert body["game_id"] == "room-1-g1"
+    assert body["selkies_tokens_pushed"] is None
+    assert _room_snapshot() == before
+    assert session.find_invite(invite) == "participant"
+    assert session.SESSION["viewers"][0]["username"] == joined["username"]
+    assert session.SESSION["viewers"][0]["slot"] == 2
+    assert pushes == [] and clears == []
+    game = session.SESSION["game"]
+    assert game["rom"]["id"] == 6
+    second = fake_emulator[-1]
+    assert second is not fake_emulator[0]
+    assert second.launched == (broker_dirs["roms"] / "GameB.iso", 3)
+    assert {"type": "session_ended"} not in broadcasts
+    assert _swap_messages(broadcasts) == [
+        ("saving", "GameA", False),
+        ("launching", "GameB", False),
+        ("ready", "GameB", True),
+    ]
+    status = client.get(f"{API}/session/status").json()
+    assert (status["phase"], status["game_id"], status["rom"]["id"]) == ("playing", "room-1-g1", 6)
+
+
+def test_swap_in_may_change_emulator(
+    client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The next game may run on another emulator the container serves (R4)."""
+    from webstation_broker import emulators
+
+    _activate(client, broker_dirs)
+    tracked = type(fake_emulator[0])
+    monkeypatch.setitem(emulators.REGISTRY, "other", type("Other", (tracked,), {"name": "other"}))
+    fake_emulator[0].state_file = broker_dirs["roms"].parent / "slot.state"
+    fake_emulator[0].state_file.write_bytes(b"state")
+    assert _swap_out(client).status_code == 200
+
+    body = {**_game(broker_dirs, 6, "GameB"), "emulator": "other"}
+    response = client.post(f"{API}/session/swap-in", json=body)
+
+    assert response.status_code == 200, response.text
+    assert session.SESSION["game"]["emulator"] == "other"
+    assert client.get(f"{API}/session/context", params={"token": session.SESSION["controller_token"]}).json()[
+        "emulator"
+    ] == "other"
+
+
+def test_swap_in_without_a_swap_out_is_a_409(
+    client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator]
+) -> None:
+    """A room that is playing has no slot for a second game."""
+    _activate(client, broker_dirs)
+
+    response = client.post(f"{API}/session/swap-in", json=_game(broker_dirs, 6, "GameB"))
+
+    assert response.status_code == 409
+    assert fake_emulator[0].running is True
+    assert len(fake_emulator) == 1
+
+
+def test_swap_in_without_a_session_is_a_409(client: TestClient, broker_dirs: dict[str, Path]) -> None:
+    """There is no room to swap into."""
+    assert client.post(f"{API}/session/swap-in", json=_game(broker_dirs, 6, "GameB")).status_code == 409
+
+
+def test_a_swap_in_that_fails_to_launch_leaves_the_room_waiting(
+    swapping: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    broadcasts: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The host can pick again or exit; the room and its seats are untouched."""
+    before = _room_snapshot()
+    monkeypatch.setattr(FakeEmulator, "launch_fails", True)
+
+    with pytest.raises(RuntimeError):
+        swapping.post(f"{API}/session/swap-in", json=_game(broker_dirs, 6, "GameB"))
+
+    assert session.SESSION is not None
+    assert session.SESSION["phase"] == session.PHASE_SWAPPING
+    assert session.SESSION["game"] is None
+    assert _room_snapshot() == before
+    assert _swap_messages(broadcasts)[-1] == ("failed", "GameB", False)
+
+    monkeypatch.setattr(FakeEmulator, "launch_fails", False)
+    response = swapping.post(f"{API}/session/swap-in", json=_game(broker_dirs, 7, "GameC"))
+    assert response.status_code == 200
+    assert response.json()["game_id"] == "room-1-g2"
+
+
+def test_a_refused_swap_in_body_leaves_the_room_waiting(
+    swapping: TestClient, broker_dirs: dict[str, Path]
+) -> None:
+    """A rom the broker will not boot is refused before anything changes."""
+    response = swapping.post(
+        f"{API}/session/swap-in", json={"emulator": "fake", "rom": {"path": "/etc/passwd"}}
+    )
+
+    assert response.status_code == 400
+    assert session.SESSION["phase"] == session.PHASE_SWAPPING
+
+
+def test_swap_back_round_trip_files_each_game_on_its_own(
+    client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator]
+) -> None:
+    """A to B to A: three games, three ids, one room (AC11 broker side)."""
+    _activate(client, broker_dirs)
+    ids = [session.SESSION["game"]["game_id"]]
+    for rom_id, name in ((6, "GameB"), (5, "GameA")):
+        fake_emulator[-1].state_file = broker_dirs["roms"].parent / f"{name}.state"
+        fake_emulator[-1].state_file.write_bytes(b"s")
+        out = _swap_out(client)
+        assert out.status_code == 200
+        assert client.post(f"{API}/session/swap-in", json=_game(broker_dirs, rom_id, name)).status_code == 200
+        ids.append(session.SESSION["game"]["game_id"])
+
+    assert ids == ["room-1", "room-1-g1", "room-1-g2"]
+    assert session.SESSION["game"]["rom"]["id"] == 5
+    assert session.SESSION["id"] == "room-1"
+
+
+def test_exit_after_a_swap_saves_the_current_game_and_ends_the_room(
+    client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator]
+) -> None:
+    """The ordinary exit still works on a swapped-in game, unchanged."""
+    _activate(client, broker_dirs)
+    fake_emulator[0].state_file = broker_dirs["roms"].parent / "slot.state"
+    fake_emulator[0].state_file.write_bytes(b"s")
+    assert _swap_out(client).status_code == 200
+    assert client.post(f"{API}/session/swap-in", json=_game(broker_dirs, 6, "GameB")).status_code == 200
+
+    body = client.post(f"{API}/session/exit").json()
+
+    assert body["status"] == "exited"
+    assert body["game_id"] == "room-1-g1"
+    assert body["rom"]["id"] == 6
+    assert fake_emulator[-1].exit_slots == [0]
+    assert session.SESSION is None
+
+
+# ── status and the emulator flag ──────────────────────────────────────
+
+
+def test_status_reports_game_swap_support_and_the_phase(
+    client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """RomM reads supports_game_swap to enable or disable its picker."""
+    _activate(client, broker_dirs)
+    body = client.get(f"{API}/session/status").json()
+    assert (body["phase"], body["game_id"], body["supports_game_swap"]) == ("playing", "room-1", True)
+
+    monkeypatch.setattr(FakeEmulator, "supports_game_swap", False)
+    assert client.get(f"{API}/session/status").json()["supports_game_swap"] is False
+
+
+def test_game_swap_is_off_by_default_and_on_for_retroarch_and_pcsx2() -> None:
+    """D5: RetroArch cores plus PCSX2 to start, everyone else off until their matrix row passes."""
+    from webstation_broker.emulators import REGISTRY
+    from webstation_broker.emulators.base import Emulator
+
+    assert Emulator.supports_game_swap is False
+    assert Retroarch.supports_game_swap is True
+    assert Pcsx2.supports_game_swap is True
+    on = sorted(name for name, cls in REGISTRY.items() if cls.supports_game_swap)
+    assert on == ["pcsx2", "retroarch"]
+
+
+def test_context_reports_the_phase(
+    client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator]
+) -> None:
+    """The room bootstraps knowing whether a swap is in progress."""
+    _activate(client, broker_dirs)
+    token = session.SESSION["controller_token"]
+    assert client.get(f"{API}/session/context", params={"token": token}).json()["phase"] == "playing"
+
+    fake_emulator[0].state_file = broker_dirs["roms"].parent / "slot.state"
+    fake_emulator[0].state_file.write_bytes(b"s")
+    assert _swap_out(client).status_code == 200
+    ctx = client.get(f"{API}/session/context", params={"token": token}).json()
+    assert (ctx["phase"], ctx["emulator"], ctx["gameName"]) == ("swapping", None, None)
+
+
+async def test_the_upload_names_the_room_only_when_it_differs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A room's first game posts exactly the fields it always did; a later one adds room_id."""
+    sent: list[dict[str, Any]] = []
+
+    class _Client:
+        """A stand-in httpx client that records the form."""
+
+        def __init__(self, **kwargs: Any) -> None:
+            """Take the client options."""
+
+        async def __aenter__(self) -> "_Client":
+            """Enter."""
+            return self
+
+        async def __aexit__(self, *exc: object) -> None:
+            """Exit."""
+
+        async def post(self, url: str, data: dict[str, Any], **kwargs: Any) -> httpx.Response:
+            """Record the form and answer 200."""
+            sent.append(data)
+            return httpx.Response(200, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(callback.httpx, "AsyncClient", _Client)
+    cb = {"base_url": "http://romm"}
+    await callback.push_save_archive(
+        cb, b"z", "a.zip", {"id": "r", "room_id": "r", "emulator": "fake", "rom": {}}
+    )
+    await callback.push_save_archive(
+        cb, b"z", "b.zip", {"id": "r-g1", "room_id": "r", "emulator": "fake", "rom": {"id": 6}}
+    )
+
+    assert sent[0] == {"session_id": "r", "emulator": "fake"}
+    assert sent[1] == {"session_id": "r-g1", "emulator": "fake", "room_id": "r", "rom_id": "6"}

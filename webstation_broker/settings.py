@@ -127,6 +127,11 @@ activate unless the payload supplies one.
 SAVE_UPLOAD_TIMEOUT = float(os.environ.get("BROKER_SAVE_UPLOAD_TIMEOUT", "30"))
 """Seconds allowed for the exit upload, from `BROKER_SAVE_UPLOAD_TIMEOUT` (default `30`)."""
 
+GAME_SWAP_TIMEOUT = float(os.environ.get("BROKER_GAME_SWAP_TIMEOUT", "600"))
+"""Seconds a room waits between a game swap-out and its swap-in, from
+`BROKER_GAME_SWAP_TIMEOUT` (default `600`); the room is ended after that.
+"""
+
 EMULATOR_WATCH_INTERVAL = float(os.environ.get("BROKER_EMULATOR_WATCH_INTERVAL", "15"))
 """Seconds between checks that the session's emulator is still running, from
 `BROKER_EMULATOR_WATCH_INTERVAL` (default `15`); `0` turns the watch off.

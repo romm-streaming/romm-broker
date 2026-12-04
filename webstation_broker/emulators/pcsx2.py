@@ -1018,6 +1018,7 @@ class Pcsx2(Emulator):
         memory_card_marker: File whose presence makes PCSX2 treat a directory as a folder card.
         rom_extensions: Bootable disc formats, best first.
         supports_states: True, states are saved and loaded over PINE.
+        supports_game_swap: True, the standalone emulator game swap starts with (romm-broker#107).
         state_slot: The slot this instance works in, echoed back as the effective slot.
             Defaults to `STATE_SLOT` and is the only slot any state operation reads.
         state_dir: Where PCSX2 writes `.p2s` files.
@@ -1037,6 +1038,7 @@ class Pcsx2(Emulator):
     memory_card_marker = SLOT1_MARKER
     rom_extensions = ROM_EXTENSIONS
     supports_states = True
+    supports_game_swap = True
     state_slot = STATE_SLOT
     state_dir = SSTATE_DIR
     log_path = PCSX2_LOG_PATH
