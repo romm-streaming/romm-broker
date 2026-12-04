@@ -12,8 +12,10 @@ import uuid
 import pytest
 from conftest import Station, start_container, stop_container
 
-# selkies-desktop only runs while a desktop session is active, so it is not listed.
-UNPRIVILEGED_PROCESSES = {"webstation-brok", "selkies", "labwc", "pulseaudio"}
+# selkies 2.3.0 runs the window manager in process, so there is no separate WM
+# to check; pulseaudio is the copy bundled with selkies. selkies-desktop only
+# runs while a desktop session is active, so it is not listed.
+UNPRIVILEGED_PROCESSES = {"webstation-brok", "selkies", "pulseaudio"}
 LOOPBACK_ONLY_PORTS = {8000, 8082}
 PUBLIC_PORTS = {3000, 3001}
 

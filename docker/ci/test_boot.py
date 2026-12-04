@@ -14,10 +14,7 @@ from conftest import Station
 EXPECTED_SERVICES = {
     "init-romm-config",
     "svc-broker",
-    "svc-de",
-    "svc-dbus",
     "svc-nginx",
-    "svc-pulseaudio",
     "svc-selkies",
     "svc-shadps4-nofuse",
 }

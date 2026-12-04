@@ -1,5 +1,14 @@
 #!/usr/bin/with-contenv bash
 
+# nginx path
+NGINX_CONFIG=/etc/nginx/sites-available/default
+
+# user passed env vars
+CPORT="${CUSTOM_PORT:-3000}"
+CHPORT="${CUSTOM_HTTPS_PORT:-3001}"
+CWS="${CUSTOM_WS_PORT:-8082}"
+CUSER="${CUSTOM_USER:-abc}"
+
 # ensure master token is set
 if [ -z "${SELKIES_MASTER_TOKEN}" ]; then
   SELKIES_MASTER_TOKEN=$(openssl rand -hex 24)
@@ -12,10 +21,42 @@ SFOLDER="${SUBFOLDER:-/streaming/}"
 SFOLDER="/${SFOLDER#/}"
 SFOLDER="${SFOLDER%/}/"
 printf "%s" "${SFOLDER}stream/" > /run/s6/container_environment/SELKIES_SUBFOLDER
-printf "%s" "http://127.0.0.1:${CUSTOM_WS_PORT:-8082}${SFOLDER}stream" > /run/s6/container_environment/SELKIES_CONTROL_URL
+printf "%s" "http://127.0.0.1:${CWS}${SFOLDER}stream" > /run/s6/container_environment/SELKIES_CONTROL_URL
+
+# nginx owns the public ports, svc-selkies reads these for its own listeners
+printf "127.0.0.1" > /run/s6/container_environment/SELKIES_ADDR
+printf "%s" "${CWS}" > /run/s6/container_environment/CUSTOM_PORT
+printf "0" > /run/s6/container_environment/CUSTOM_HTTPS_PORT
+
+# create self signed cert
+if [ ! -f "/config/ssl/cert.pem" ]; then
+  mkdir -p /config/ssl
+  openssl req -new -x509 \
+    -days 3650 -nodes \
+    -out /config/ssl/cert.pem \
+    -keyout /config/ssl/cert.key \
+    -subj "/C=US/ST=CA/L=Carlsbad/O=Linuxserver.io/OU=LSIO Server/CN=*"
+  chmod 600 /config/ssl/cert.key
+  chown -R abc:abc /config/ssl
+fi
+
+# modify nginx config
+cp /defaults/default.conf ${NGINX_CONFIG}
+sed -i \
+  -e "s/3000/${CPORT}/g" \
+  -e "s/3001/${CHPORT}/g" \
+  -e "s/CWS/${CWS}/g" \
+  -e "s|SUBFOLDER|${SFOLDER}|g" \
+  ${NGINX_CONFIG}
+if [ -n "${DISABLE_IPV6}" ]; then
+  sed -i '/listen \[::\]/d' ${NGINX_CONFIG}
+fi
+if [ -n "${PASSWORD}" ]; then
+  printf '%s:%s\n' "${CUSER}" "$(openssl passwd -apr1 "${PASSWORD}")" > /etc/nginx/.htpasswd
+  sed -i 's/#//g' ${NGINX_CONFIG}
+fi
 
 # modify nginx ports for broker
-NGINX_CONFIG=/etc/nginx/sites-available/default
 if [[ "${BROKER_DEV_MODE,,}" == "true" ]]; then
   sed -i "s/BROKERWEB/5173/g" ${NGINX_CONFIG}
 else
