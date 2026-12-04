@@ -8,7 +8,7 @@ import {
     parseTouchOpacity,
 } from './touchOpacity.js';
 import { showsMenuButton, toggleEmulatorMenu } from './emulatorMenu.js';
-import { slotsOf } from './gamepadSlots.js';
+import { slotBadgesHTML, slotsOf } from './gamepadSlots.js';
 
 // ---------------------------------------------------------------------------
 // WebCodecs track plumbing: capture (MediaStreamTrack -> VideoFrame/AudioData for
@@ -3073,10 +3073,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (user.has_mk) {
             status.push(`<i class="fas fa-keyboard held" title="${t('people.hasInput')}"></i>`);
         }
-        if (user.slot) {
-            const slot = Number(user.slot);
-            status.push(`<span class="people-slot" title="${t('people.gamepad', { number: slot })}"><i class="fas fa-gamepad"></i>${slot}</span>`);
-        }
+        status.push(slotBadgesHTML(user.slot, number => t('people.gamepad', { number })));
         let action = '';
         if (COLLAB_DATA.userRole === 'controller' && role === 'participant' && user.online) {
             const target = user.has_mk ? COLLAB_DATA.userPublicId : user.publicId;
