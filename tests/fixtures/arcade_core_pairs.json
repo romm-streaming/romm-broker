@@ -1,0 +1,16 @@
+{
+  "_comment": "ROM path -> core activate boots on arcade with no core from RomM. Shared with the RomM fork's streaming test (copy carries this file's path and commit). romm-broker#125.",
+  "platform": "arcade",
+  "pairs": [
+    {"rom": "/romm/library/roms/arcade/mslug.zip", "core": "fbneo", "rule": "fbneo_list"},
+    {"rom": "/romm/library/roms/arcade/sf2.zip", "core": "fbneo", "rule": "fbneo_list"},
+    {"rom": "/romm/library/roms/arcade/sf2ce.7z", "core": "fbneo", "rule": "fbneo_list"},
+    {"rom": "/romm/library/roms/arcade/MSLUGX.ZIP", "core": "fbneo", "rule": "fbneo_list"},
+    {"rom": "/romm/library/roms/arcade/tekken.zip", "core": "mame", "rule": "fallback"},
+    {"rom": "/romm/library/roms/arcade/crusnusa.zip", "core": "mame", "rule": "fallback"},
+    {"rom": "/romm/library/roms/arcade/sfex/sfex.zip", "core": "mame", "rule": "fallback"},
+    {"rom": "/romm/library/roms/arcade/gauntleg.chd", "core": "mame", "rule": "fallback"},
+    {"rom": "", "core": "fbneo", "rule": "platform_default"},
+    {"rom": "/romm/library/roms/arcade/mslug", "core": "fbneo", "rule": "fbneo_list"}
+  ]
+}

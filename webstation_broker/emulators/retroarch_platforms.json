@@ -386,6 +386,31 @@
     "library_name": "FinalBurn Neo",
     "save_ram": false,
     "extensions": [".zip", ".7z", ".chd"],
+    "extra_extensions": [".chd"],
+    "core_rules": {"listed_core": "fbneo", "set_list": "fbneo_sets.json", "fallback": "mame"},
+    "alternates": {
+      "mame": {"library_name": "MAME", "save_ram": false, "extra_extensions": [".chd"]}
+    }
+  },
+  "mame": {
+    "core": "mame",
+    "library_name": "MAME",
+    "save_ram": false,
+    "extensions": [".zip", ".7z", ".chd"],
+    "extra_extensions": [".chd"]
+  },
+  "fbneo": {
+    "core": "fbneo",
+    "library_name": "FinalBurn Neo",
+    "save_ram": false,
+    "extensions": [".zip", ".7z", ".chd"],
+    "extra_extensions": [".chd"]
+  },
+  "fba": {
+    "core": "fbneo",
+    "library_name": "FinalBurn Neo",
+    "save_ram": false,
+    "extensions": [".zip", ".7z", ".chd"],
     "extra_extensions": [".chd"]
   },
   "cps1": {

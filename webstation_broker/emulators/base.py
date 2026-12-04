@@ -1525,6 +1525,14 @@ class Emulator:
             identity: The restored archive's manifest `session`, or None.
         """
 
+    def boot_context(self) -> str:
+        """Extra words for a launch or early-exit message, naming what booted.
+
+        Returns:
+            Empty by default.
+        """
+        return ""
+
     def archive_core(self) -> Optional[str]:
         """The core or backend actually running the game, or None.
 

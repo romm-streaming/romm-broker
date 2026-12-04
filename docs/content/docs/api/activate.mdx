@@ -23,7 +23,9 @@ you get back an HTTP error, `409`, instead.
 
 A RetroArch launch also answers with `core`, the libretro core it booted,
 `core_tier`, that core's [tier](/docs/emulators/retroarch-cores#tiers), and
-`library_name`, the folder RetroArch sorts that core's saves and states into.
+`library_name`, the folder RetroArch sorts that core's saves and states into,
+and `core_rule`, why that core: `requested`, `fbneo_list`,
+`fallback` or `platform_default`.
 Every RetroArch client files the core's saves and states under that folder
 name, so RomM files the session's there too. For an untested or blocked
 core, the name is a guess: the folder the restored archive's manifest
