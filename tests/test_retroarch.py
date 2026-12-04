@@ -20,7 +20,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from webstation_broker import imports, saves
-from webstation_broker.emulators import retroarch, retroarch_cores
+from webstation_broker.emulators import REGISTRY, base, retroarch, retroarch_cores
 
 from .conftest import PREFIX, import_zip, preflight_import, restore_import
 from .test_retroarch_cores import info_zip as info_zip_bytes
@@ -7055,3 +7055,315 @@ class TestMsu1Companions:
 
         assert _stub_launch[-1][-1] == str(rom)
         assert "without its MSU-1 data" in caplog.text
+
+
+class TestRetroAchievementsLogin:
+    """romm-broker#110: the login RomM sends is pinned in broker.cfg for the session, then blanked."""
+
+    TOKEN = "Tok3nNeverLeaves.abc-XYZ_0123456789"
+
+    @pytest.fixture(autouse=True)
+    def _dirs(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broker_cfg_in_tmp: Path) -> None:
+        """Point the RetroArch data, state and save directories and the user config at tmp_path.
+
+        Args:
+            tmp_path: The per-test temporary directory.
+            monkeypatch: The pytest monkeypatch fixture.
+            broker_cfg_in_tmp: The redirected `broker.cfg`.
+        """
+        monkeypatch.setattr(retroarch, "RA_DATA_DIR", tmp_path)
+        monkeypatch.setattr(retroarch, "STATE_DIR", tmp_path / "states")
+        monkeypatch.setattr(retroarch, "SAVE_DIR", tmp_path / "saves")
+        monkeypatch.setattr(retroarch, "CORE_OPTIONS_CFG", tmp_path / "broker-core-options.cfg")
+        monkeypatch.setattr(retroarch, "RA_CONFIG_PATH", tmp_path / "retroarch.cfg")
+
+    def _login(self) -> base.RetroAchievementsLogin:
+        """The test login.
+
+        Returns:
+            A login for `ana_ra` with `TOKEN`.
+        """
+        return base.RetroAchievementsLogin(username="ana_ra", token=self.TOKEN)
+
+    @staticmethod
+    def _creds(cfg: str) -> dict[str, str]:
+        """The credential keys a config text sets, last one winning as RetroArch reads it.
+
+        Args:
+            cfg: The config text.
+
+        Returns:
+            Key to unquoted value, for the three credential keys found.
+        """
+        found = {}
+        for line in cfg.splitlines():
+            key, _, value = line.partition("=")
+            if key.strip() in ("cheevos_username", "cheevos_token", "cheevos_password"):
+                found[key.strip()] = value.strip().strip('"')
+        return found
+
+    def test_a_login_is_pinned_owner_only_with_an_empty_password(self, broker_cfg_in_tmp: Path) -> None:
+        """AC1: username and token in broker.cfg, password empty, mode 0600."""
+        path = retroarch._write_broker_cfg(self._login())
+
+        assert path == broker_cfg_in_tmp
+        assert self._creds(path.read_text()) == {
+            "cheevos_username": "ana_ra",
+            "cheevos_token": self.TOKEN,
+            "cheevos_password": "",
+        }
+        assert path.stat().st_mode & 0o777 == 0o600
+
+    def test_no_login_pins_all_three_keys_empty(self) -> None:
+        """AC2: with no login all three keys are still stated, empty, so the user config's go unused."""
+        cfg = retroarch._write_broker_cfg(None).read_text()
+
+        assert self._creds(cfg) == {"cheevos_username": "", "cheevos_token": "", "cheevos_password": ""}
+
+    def test_the_file_is_never_readable_by_others_mid_write(
+        self, broker_cfg_in_tmp: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The temp file is 0600 from creation; a wider umask never exposes the token, and no temp is left."""
+        modes: list[int] = []
+        real_replace = os.replace
+
+        def spy(src: Any, dst: Any) -> None:
+            """Note the temp file's mode, then replace as normal.
+
+            Args:
+                src: The temp file.
+                dst: The target.
+            """
+            modes.append(os.stat(src).st_mode & 0o777)
+            real_replace(src, dst)
+
+        monkeypatch.setattr(retroarch.os, "replace", spy)
+        old = os.umask(0o022)
+        try:
+            retroarch._write_broker_cfg(self._login())
+        finally:
+            os.umask(old)
+
+        assert modes == [0o600]
+        assert sorted(p.name for p in broker_cfg_in_tmp.parent.iterdir()) == ["broker.cfg"]
+
+    def test_a_failed_write_leaves_no_temp_file(
+        self, broker_cfg_in_tmp: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A replace that fails takes its temp file, token and all, with it."""
+
+        def refuse(src: Any, dst: Any) -> None:
+            """Fail the replace.
+
+            Args:
+                src: The temp file.
+                dst: The target.
+
+            Raises:
+                OSError: Always.
+            """
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(retroarch.os, "replace", refuse)
+
+        with pytest.raises(OSError):
+            retroarch._write_broker_cfg(self._login())
+
+        assert list(broker_cfg_in_tmp.parent.iterdir()) == []
+
+    def test_clear_blanks_the_login_and_keeps_every_other_line(self, broker_cfg_in_tmp: Path) -> None:
+        """AC3: clear leaves no token in broker.cfg and the rest of the session config as it was."""
+        with_login = retroarch._write_broker_cfg(self._login()).read_text()
+
+        retroarch.Retroarch.clear_ra_login()
+
+        cleared = broker_cfg_in_tmp.read_text()
+        assert self.TOKEN not in cleared and "ana_ra" not in cleared
+        assert self._creds(cleared) == {"cheevos_username": "", "cheevos_token": "", "cheevos_password": ""}
+        rest = [line for line in with_login.splitlines() if not line.startswith("cheevos_")]
+        assert [line for line in cleared.splitlines() if not line.startswith("cheevos_")] == rest
+        assert broker_cfg_in_tmp.stat().st_mode & 0o777 == 0o600
+
+    def test_clear_is_idempotent_and_quiet_without_a_file(
+        self, broker_cfg_in_tmp: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Clearing twice, or with no broker.cfg at all, is a no-op that never raises."""
+        retroarch.Retroarch.clear_ra_login()
+        assert not broker_cfg_in_tmp.exists()
+
+        retroarch._write_broker_cfg(None)
+        before = broker_cfg_in_tmp.stat().st_mtime_ns, broker_cfg_in_tmp.read_bytes()
+        with caplog.at_level(logging.INFO):
+            retroarch.Retroarch.clear_ra_login()
+            retroarch.Retroarch.clear_ra_login()
+
+        assert (broker_cfg_in_tmp.stat().st_mtime_ns, broker_cfg_in_tmp.read_bytes()) == before
+        assert "cleared the pinned login" not in caplog.text
+
+    def test_clear_removes_a_temp_file_a_killed_write_left(self, broker_cfg_in_tmp: Path) -> None:
+        """A broker killed between the temp write and the replace leaves the token in the temp file."""
+        retroarch._write_broker_cfg(None)
+        leftover = broker_cfg_in_tmp.parent / f".{broker_cfg_in_tmp.name}.k1ll3d"
+        leftover.write_text(f'cheevos_token = "{self.TOKEN}"\n')
+
+        retroarch.Retroarch.clear_ra_login()
+
+        assert sorted(p.name for p in broker_cfg_in_tmp.parent.iterdir()) == ["broker.cfg"]
+
+    def test_clear_never_raises_and_never_logs_the_token(
+        self, broker_cfg_in_tmp: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A clear that cannot write logs the path, never the value, and returns."""
+        retroarch._write_broker_cfg(self._login())
+
+        def refuse(*args: Any, **kwargs: Any) -> None:
+            """Fail the write.
+
+            Args:
+                *args: Ignored.
+                **kwargs: Ignored.
+
+            Raises:
+                OSError: Always.
+            """
+            raise OSError(30, "Read-only file system")
+
+        monkeypatch.setattr(retroarch, "_write_with_mode", refuse)
+        with caplog.at_level(logging.DEBUG):
+            retroarch.Retroarch.clear_ra_login()
+
+        assert "could not clear" in caplog.text
+        assert self.TOKEN not in caplog.text
+
+    def test_the_login_is_not_in_the_objects_repr(self) -> None:
+        """The token stays out of repr, so a stray log line or traceback cannot print it."""
+        assert self.TOKEN not in repr(self._login())
+
+    def _stub_launch(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[list[str]]:
+        """Stub everything launch touches but `_write_broker_cfg`.
+
+        Args:
+            monkeypatch: The pytest monkeypatch fixture.
+            tmp_path: The per-test temporary directory.
+
+        Returns:
+            The argv of each RetroArch spawned.
+        """
+        spawned: list[list[str]] = []
+
+        class _NullThread:
+            """A threading.Thread stand-in whose target is never run."""
+
+            def __init__(self, **kwargs: Any) -> None:
+                """Accept and discard whatever launch() builds the thread with."""
+
+            def start(self) -> None:
+                """Start nothing."""
+
+        monkeypatch.setattr(retroarch, "_ensure_core", lambda name, source=None: tmp_path / f"{name}.so")
+        monkeypatch.setattr(retroarch, "_ensure_core_info", lambda *a, **k: None)
+        monkeypatch.setattr(retroarch, "_ensure_core_assets", lambda assets: None)
+        monkeypatch.setattr(retroarch, "_ensure_save_links", lambda links: None)
+        monkeypatch.setattr(retroarch, "_write_core_options", lambda options: tmp_path / "core-options.cfg")
+        monkeypatch.setattr(retroarch.shutil, "which", lambda binary, path=None: "/usr/bin/retroarch")
+        monkeypatch.setattr(retroarch.Retroarch, "stop", lambda self: None)
+        monkeypatch.setattr(retroarch.Retroarch, "_spawn_ra", lambda self, cmd, env: spawned.append(cmd))
+        monkeypatch.setattr(retroarch.threading, "Thread", _NullThread)
+        return spawned
+
+    def test_launch_pins_the_applied_login_and_lets_go_of_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broker_cfg_in_tmp: Path
+    ) -> None:
+        """AC1 through launch: the appended config carries the login; the object no longer holds it."""
+        spawned = self._stub_launch(monkeypatch, tmp_path)
+        emu = _on("snes")
+
+        emu.apply_ra_login(self._login())
+        emu.launch(tmp_path / "game.sfc", None)
+
+        cmd = spawned[0]
+        assert cmd[cmd.index("--appendconfig") + 1] == str(broker_cfg_in_tmp)
+        assert self._creds(broker_cfg_in_tmp.read_text())["cheevos_token"] == self.TOKEN
+        assert self.TOKEN not in repr(vars(emu))
+
+    def test_a_later_launch_without_a_login_does_not_inherit_one(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broker_cfg_in_tmp: Path
+    ) -> None:
+        """AC2: the next session, for another player or none, launches with the credentials empty."""
+        self._stub_launch(monkeypatch, tmp_path)
+        first = _on("snes")
+        first.apply_ra_login(self._login())
+        first.launch(tmp_path / "game.sfc", None)
+
+        second = _on("snes")
+        second.apply_ra_login(None)
+        second.launch(tmp_path / "game.sfc", None)
+
+        assert self._creds(broker_cfg_in_tmp.read_text()) == {
+            "cheevos_username": "",
+            "cheevos_token": "",
+            "cheevos_password": "",
+        }
+
+    def test_config_save_on_exit_stays_pinned_off(self) -> None:
+        """AC3's premise: RetroArch never copies the appended login into retroarch.cfg or an override.
+
+        RetroArch 1.22.2 and master only write the main config (and on master its
+        keychain) through CMD_EVENT_MENU_SAVE_CURRENT_CONFIG, gated on this key at
+        quit, and leave the credentials out of every override they save.
+        """
+        cfg = retroarch._write_broker_cfg(self._login()).read_text()
+
+        assert 'config_save_on_exit = "false"' in cfg
+        assert 'menu_show_configurations = "false"' in cfg
+        assert 'settings_show_configuration = "false"' in cfg
+
+    def test_an_activate_end_to_end_pins_then_exit_blanks(
+        self,
+        client: TestClient,
+        broker_dirs: dict[str, Path],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        broker_cfg_in_tmp: Path,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """AC1, AC3 and AC5 through the routes: pinned while it runs, gone after exit, never logged."""
+        self._stub_launch(monkeypatch, tmp_path)
+        monkeypatch.setattr(retroarch, "ROM_ROOT", broker_dirs["roms"])
+        monkeypatch.setattr(retroarch.Retroarch, "save_root", tmp_path)
+        monkeypatch.setattr(retroarch.Retroarch, "alive", lambda self: False)
+        game = broker_dirs["roms"] / "Game.sfc"
+        game.write_bytes(b"rom")
+        body = {
+            "session_id": "sess-1",
+            "emulator": "retroarch",
+            "user": {"id": 1, "username": "ana", "display_name": "Ana"},
+            "rom": {"id": 5, "name": "Game", "platform": "snes", "path": str(game)},
+            "retroachievements": {"username": "ana_ra", "token": self.TOKEN},
+        }
+
+        with caplog.at_level(logging.DEBUG):
+            assert client.post(f"{PREFIX}/api/session/activate", json=body).status_code == 200
+            assert self._creds(broker_cfg_in_tmp.read_text())["cheevos_token"] == self.TOKEN
+            status = client.get(f"{PREFIX}/api/session/status").text
+            exited = client.post(f"{PREFIX}/api/session/exit")
+
+        assert exited.status_code == 200
+        assert self._creds(broker_cfg_in_tmp.read_text()) == {
+            "cheevos_username": "",
+            "cheevos_token": "",
+            "cheevos_password": "",
+        }
+        for text in (status, exited.text, caplog.text):
+            assert self.TOKEN not in text
+        assert not (tmp_path / "retroarch.cfg").exists()
+
+
+@pytest.mark.parametrize("name", sorted(REGISTRY))
+def test_only_retroarch_has_retroachievements_hooks(name: str) -> None:
+    """AC6: every other emulator keeps the no-op default, so it launches unchanged with or without a login."""
+    cls = REGISTRY[name]
+    overridden = cls.apply_ra_login is not base.Emulator.apply_ra_login or (
+        cls.clear_ra_login.__func__ is not base.Emulator.clear_ra_login.__func__
+    )
+    assert overridden == (name == "retroarch")
