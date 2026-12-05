@@ -14,7 +14,7 @@ from typing import Any, NoReturn, Optional
 
 import pytest
 
-from webstation_broker import imports
+from webstation_broker import firmware, imports
 from webstation_broker.emulators import pcsx2, pine
 
 from .conftest import import_zip, preflight_import, restore_import
@@ -1660,3 +1660,341 @@ def test_a_push_refused_for_another_serial_logs_both_ids_and_the_override(
         " member SLES-50000, session SLUS-20312 (from romm)"
         " - fix via PUT /api/roms/{id}/identity if RomM is wrong"
     ) in caplog.text
+
+
+def _ps2_bios(region: str, size: int = 4 * 1024 * 1024) -> bytes:
+    """Build a file PCSX2 takes for a BIOS image: a romdir leading to a ROMVER.
+
+    Args:
+        region: The region letter in ROMVER (`A`, `E`, `J`, ...).
+        size: The file's size.
+
+    Returns:
+        The bytes.
+    """
+    data = bytearray(size)
+    entries = [(b"RESET", 0x400), (b"ROMDIR", 0x60), (b"ROMVER", 0x10)]
+    pos = 0x400
+    for name, length in entries:
+        data[pos : pos + 16] = struct.pack("<10sHI", name, 0, length)
+        pos += 16
+    data[0x460 : 0x460 + 14] = f"0160{region}C20020207".encode()
+    return bytes(data)
+
+
+@pytest.fixture
+def pcsx2_data(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """Point PCSX2's data root and ini under tmp_path.
+
+    Args:
+        monkeypatch: The pytest monkeypatch fixture.
+        tmp_path: The per-test temporary directory.
+
+    Returns:
+        The data root.
+    """
+    root = tmp_path / "PCSX2"
+    (root / "inis").mkdir(parents=True)
+    monkeypatch.setattr(pcsx2, "DATA_DIR", root)
+    monkeypatch.setattr(pcsx2, "INI_PATH", root / "inis" / "PCSX2.ini")
+    return root
+
+
+def _ini(root: Path, text: str) -> None:
+    """Write PCSX2.ini.
+
+    Args:
+        root: The data root.
+        text: The file's contents.
+    """
+    (root / "inis" / "PCSX2.ini").write_text(text)
+
+
+def _bios_key(root: Path) -> Optional[str]:
+    """Read `[Filenames] BIOS` back from PCSX2.ini.
+
+    Args:
+        root: The data root.
+
+    Returns:
+        The value, or None when the key is missing.
+    """
+    return pcsx2._ini_value((root / "inis" / "PCSX2.ini").read_text().splitlines(), "Filenames", "BIOS")
+
+
+class TestBiosTargets:
+    """Where PCSX2 wants a firmware file RomM sent."""
+
+    def _source(self, tmp_path: Path) -> firmware.Source:
+        """A firmware source.
+
+        Args:
+            tmp_path: The per-test temporary directory.
+
+        Returns:
+            The source.
+        """
+        return firmware.Source(name="SCPH-39001.bin", path=tmp_path / "x", md5=None, sha1=None, size=None)
+
+    def test_the_default_bios_folder_under_the_data_root(self, pcsx2_data: Path, tmp_path: Path) -> None:
+        """With no `[Folders] Bios`, the file goes to `bios` under the data root, by its own name."""
+        (target,) = pcsx2.Pcsx2().firmware_targets(self._source(tmp_path))
+
+        assert target.dest == pcsx2_data / "bios" / "SCPH-39001.bin"
+
+    def test_a_relative_bios_folder_resolves_against_the_data_root(
+        self, pcsx2_data: Path, tmp_path: Path
+    ) -> None:
+        """A relative `[Folders] Bios` is taken under the data root, as PCSX2 takes it."""
+        _ini(pcsx2_data, "[Folders]\nBios = mybios\n")
+
+        (target,) = pcsx2.Pcsx2().firmware_targets(self._source(tmp_path))
+
+        assert target.root == pcsx2_data / "mybios"
+
+    def test_an_absolute_bios_folder_is_used_as_is(self, pcsx2_data: Path, tmp_path: Path) -> None:
+        """An absolute `[Folders] Bios` is used as written."""
+        elsewhere = tmp_path / "shared-bios"
+        _ini(pcsx2_data, f"[Folders]\nBios = {elsewhere}\n")
+
+        (target,) = pcsx2.Pcsx2().firmware_targets(self._source(tmp_path))
+
+        assert target.root == elsewhere
+
+    def test_firmware_place_copies_into_the_bios_folder(
+        self, pcsx2_data: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """End to end through `firmware.place`: the BIOS lands in PCSX2's BIOS folder."""
+        from webstation_broker import settings
+
+        library = tmp_path / "romm" / "library" / "bios" / "ps2"
+        library.mkdir(parents=True)
+        monkeypatch.setattr(settings, "ROM_ROOT", tmp_path / "romm")
+        monkeypatch.setattr(settings, "FIRMWARE_RECORD", tmp_path / "record.json")
+        data = _ps2_bios("A")
+        (library / "SCPH-39001.bin").write_bytes(data)
+        source = firmware.Source(
+            name="SCPH-39001.bin", path=library / "SCPH-39001.bin", md5=None, sha1=None, size=len(data)
+        )
+
+        report = firmware.place(pcsx2.Pcsx2(), [source])
+
+        assert report["placed"] == [str(pcsx2_data / "bios" / "SCPH-39001.bin")]
+        assert (pcsx2_data / "bios" / "SCPH-39001.bin").read_bytes() == data
+
+
+class TestBiosRegion:
+    """Reading a BIOS image's region the way PCSX2 does."""
+
+    @pytest.mark.parametrize("region", ["A", "E", "J", "H"])
+    def test_the_region_letter_comes_from_romver(self, tmp_path: Path, region: str) -> None:
+        """The fifth character of ROMVER is the region."""
+        path = tmp_path / "bios.bin"
+        path.write_bytes(_ps2_bios(region))
+
+        assert pcsx2._bios_region(path) == region
+
+    def test_a_file_without_a_romdir_is_not_a_bios(self, tmp_path: Path) -> None:
+        """No `RESET` entry means PCSX2 would not take it."""
+        path = tmp_path / "junk.bin"
+        path.write_bytes(bytes(4 * 1024 * 1024))
+
+        assert pcsx2._bios_region(path) is None
+
+    def test_a_romdir_without_romver_is_not_a_bios(self, tmp_path: Path) -> None:
+        """A romdir that ends before any ROMVER entry is refused."""
+        data = bytearray(4 * 1024 * 1024)
+        data[0x400:0x410] = struct.pack("<10sHI", b"RESET", 0, 0x400)
+        path = tmp_path / "half.bin"
+        path.write_bytes(bytes(data))
+
+        assert pcsx2._bios_region(path) is None
+
+    @pytest.mark.parametrize(
+        ("serial", "expected"),
+        [
+            ("SLUS-20946", "A"),
+            ("SCUS-97328", "A"),
+            ("SLES-52541", "E"),
+            ("SLPS-25417", "J"),
+            ("SLPM-65009", "J"),
+            ("SLKA-25001", "H"),
+            ("SCCS-40001", "C"),
+            ("XX", None),
+            (None, None),
+            ("SLZS-00000", None),
+        ],
+    )
+    def test_the_game_region_comes_from_the_serial(
+        self, serial: Optional[str], expected: Optional[str]
+    ) -> None:
+        """The serial's third letter names the region a matching BIOS carries."""
+        assert pcsx2._game_region(serial) == expected
+
+
+class TestChooseBios:
+    """`[Filenames] BIOS`, set only when nothing usable is set."""
+
+    def _bios(self, root: Path, name: str, region: str) -> None:
+        """Put a BIOS image in the default BIOS folder.
+
+        Args:
+            root: The data root.
+            name: Its file name.
+            region: Its region letter.
+        """
+        folder = root / "bios"
+        folder.mkdir(exist_ok=True)
+        (folder / name).write_bytes(_ps2_bios(region))
+
+    def test_an_empty_key_is_pointed_at_the_bios_matching_the_game(self, pcsx2_data: Path) -> None:
+        """A US game gets the US BIOS, even when another one sorts first."""
+        self._bios(pcsx2_data, "a-europe.bin", "E")
+        self._bios(pcsx2_data, "b-usa.bin", "A")
+        _ini(pcsx2_data, "[Filenames]\nBIOS = \n")
+
+        pcsx2._choose_bios("SLUS-20946")
+
+        assert _bios_key(pcsx2_data) == "b-usa.bin"
+
+    def test_a_missing_key_and_section_are_added(self, pcsx2_data: Path) -> None:
+        """An ini with no `[Filenames]` gets the section and the key."""
+        self._bios(pcsx2_data, "jp.bin", "J")
+        _ini(pcsx2_data, "[UI]\nSettingsVersion = 1\n")
+
+        pcsx2._choose_bios("SLPS-25417")
+
+        text = (pcsx2_data / "inis" / "PCSX2.ini").read_text()
+        assert _bios_key(pcsx2_data) == "jp.bin"
+        assert "SettingsVersion = 1" in text
+
+    def test_a_key_naming_a_missing_file_is_repointed(self, pcsx2_data: Path) -> None:
+        """A BIOS the ini names that is no longer there counts as unset."""
+        self._bios(pcsx2_data, "eu.bin", "E")
+        _ini(pcsx2_data, "[Filenames]\nBIOS = gone.bin\n[UI]\nStartFullscreen = true\n")
+
+        pcsx2._choose_bios("SLES-52541")
+
+        assert _bios_key(pcsx2_data) == "eu.bin"
+        assert "StartFullscreen = true" in (pcsx2_data / "inis" / "PCSX2.ini").read_text()
+
+    def test_a_bios_the_player_chose_is_never_changed(self, pcsx2_data: Path) -> None:
+        """A key naming a file that is there stays, even for another region's game."""
+        self._bios(pcsx2_data, "eu.bin", "E")
+        self._bios(pcsx2_data, "us.bin", "A")
+        _ini(pcsx2_data, "[Filenames]\nBIOS = eu.bin\n")
+        before = (pcsx2_data / "inis" / "PCSX2.ini").read_text()
+
+        pcsx2._choose_bios("SLUS-20946")
+
+        assert (pcsx2_data / "inis" / "PCSX2.ini").read_text() == before
+
+    def test_no_regional_match_takes_the_first_by_name(self, pcsx2_data: Path) -> None:
+        """Without a BIOS of the game's region, or without a serial, the first image by name wins."""
+        self._bios(pcsx2_data, "b.bin", "E")
+        self._bios(pcsx2_data, "a.bin", "J")
+        _ini(pcsx2_data, "[Filenames]\nBIOS =\n")
+
+        pcsx2._choose_bios(None)
+
+        assert _bios_key(pcsx2_data) == "a.bin"
+
+    def test_files_pcsx2_would_not_take_are_passed_over(self, pcsx2_data: Path) -> None:
+        """Too small, not a BIOS, a companion `.rom1`, or a name unsafe in an ini: only real images count."""
+        folder = pcsx2_data / "bios"
+        folder.mkdir()
+        (folder / "a-small.bin").write_bytes(_ps2_bios("A")[: 1024 * 1024])
+        (folder / "b-junk.bin").write_bytes(bytes(4 * 1024 * 1024))
+        (folder / "c-real.bin.rom1").write_bytes(b"rom1")
+        (folder / "d bad\nname.bin").write_bytes(_ps2_bios("A"))
+        (folder / "e-real.bin").write_bytes(_ps2_bios("E"))
+        _ini(pcsx2_data, "[Filenames]\nBIOS =\n")
+
+        pcsx2._choose_bios("SLUS-20946")
+
+        assert _bios_key(pcsx2_data) == "e-real.bin"
+
+    def test_no_bios_in_the_folder_leaves_the_ini_alone(self, pcsx2_data: Path) -> None:
+        """Nothing to point at: the ini is not rewritten and PCSX2 shows its own BIOS message."""
+        _ini(pcsx2_data, "[Filenames]\nBIOS =\n")
+        before = (pcsx2_data / "inis" / "PCSX2.ini").read_text()
+
+        pcsx2._choose_bios("SLUS-20946")
+
+        assert (pcsx2_data / "inis" / "PCSX2.ini").read_text() == before
+
+    def test_the_bios_folder_the_ini_names_is_searched(self, pcsx2_data: Path, tmp_path: Path) -> None:
+        """A custom `[Folders] Bios` is where the images are looked for."""
+        custom = tmp_path / "custom"
+        custom.mkdir()
+        (custom / "us.bin").write_bytes(_ps2_bios("A"))
+        _ini(pcsx2_data, f"[Folders]\nBios = {custom}\n[Filenames]\nBIOS =\n")
+
+        pcsx2._choose_bios("SLUS-20946")
+
+        assert _bios_key(pcsx2_data) == "us.bin"
+
+    def test_a_failed_write_leaves_the_ini_and_no_temp_file(
+        self, pcsx2_data: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A rewrite that fails is logged; the ini stays as it was and the launch goes on."""
+        self._bios(pcsx2_data, "us.bin", "A")
+        _ini(pcsx2_data, "[Filenames]\nBIOS =\n")
+        before = (pcsx2_data / "inis" / "PCSX2.ini").read_text()
+
+        def refuse(self: Path, target: Path) -> NoReturn:
+            raise OSError("read-only")
+
+        monkeypatch.setattr(Path, "replace", refuse)
+
+        pcsx2._choose_bios("SLUS-20946")
+
+        assert (pcsx2_data / "inis" / "PCSX2.ini").read_text() == before
+        assert not list((pcsx2_data / "inis").glob("*.tmp"))
+
+    def test_an_unreadable_ini_is_left_alone(self, pcsx2_data: Path) -> None:
+        """An ini that cannot be read is not rewritten."""
+        (pcsx2_data / "inis" / "PCSX2.ini").write_bytes(b"\xff\xfe[Filenames]\nBIOS =\n")
+        self._bios(pcsx2_data, "us.bin", "A")
+
+        pcsx2._choose_bios("SLUS-20946")
+
+        assert (pcsx2_data / "inis" / "PCSX2.ini").read_bytes().startswith(b"\xff\xfe")
+
+    def test_launch_chooses_the_bios_for_the_session_serial(
+        self, pcsx2_data: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """Launch passes RomM's serial for this session to the BIOS choice, after the ini patch."""
+        order: list[Any] = []
+        monkeypatch.setattr(pcsx2, "_patch_ini", lambda: order.append("patch"))
+        monkeypatch.setattr(pcsx2, "_choose_bios", lambda serial: order.append(("bios", serial)))
+        monkeypatch.setattr(pcsx2, "_ensure_patches_zip", lambda: None)
+        monkeypatch.setattr(pcsx2.Pcsx2, "_ensure_folder_card", lambda self: None)
+        monkeypatch.setattr(pcsx2.Pcsx2, "_spawn", lambda self, cmd, env: order.append("spawn"))
+        monkeypatch.setattr(pcsx2, "Thread", lambda **kw: type("T", (), {"start": lambda s: None})())
+        emu = pcsx2.Pcsx2()
+        emu.import_identity = imports.SessionIdentity("SLUS-20946", "romm")
+
+        emu.launch(tmp_path / "g.iso", None)
+
+        assert order == ["patch", ("bios", "SLUS-20946"), "spawn"]
+
+    def test_a_crash_choosing_the_bios_does_not_stop_the_launch(
+        self, pcsx2_data: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """PCSX2 can still find a BIOS on its own, so a failure here never blocks the game."""
+        spawned: list[Any] = []
+
+        def boom(serial: Optional[str]) -> None:
+            raise ValueError("bad")
+
+        monkeypatch.setattr(pcsx2, "_patch_ini", lambda: None)
+        monkeypatch.setattr(pcsx2, "_choose_bios", boom)
+        monkeypatch.setattr(pcsx2, "_ensure_patches_zip", lambda: None)
+        monkeypatch.setattr(pcsx2.Pcsx2, "_ensure_folder_card", lambda self: None)
+        monkeypatch.setattr(pcsx2.Pcsx2, "_spawn", lambda self, cmd, env: spawned.append(cmd))
+        monkeypatch.setattr(pcsx2, "Thread", lambda **kw: type("T", (), {"start": lambda s: None})())
+
+        pcsx2.Pcsx2().launch(tmp_path / "g.iso", None)
+
+        assert len(spawned) == 1
