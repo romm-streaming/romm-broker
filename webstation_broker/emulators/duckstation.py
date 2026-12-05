@@ -1005,7 +1005,7 @@ class Duckstation(Emulator):
         _patch_ini()
         _migrate_memory_card()
 
-        cmd = [os.environ.get("DUCKSTATION_BIN", "/opt/duckstation/AppRun"), "-batch", "-fullscreen"]
+        cmd = [os.environ.get("DUCKSTATION_BIN", "/usr/bin/duckstation-qt"), "-batch", "-fullscreen"]
         state = _resume_state_for(rom_path) if resume_slot is not None else None
         if resume_slot is not None and state is None:
             log.warning("resume requested but no resume state in %s", SSTATE_DIR)
