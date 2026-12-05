@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.17.0](https://github.com/romm-streaming/romm-broker/compare/v0.16.1...v0.17.0) (2026-12-05)
+
+
+### Features
+
+* **firmware:** PCSX2 BIOS sync and a FIRMWARE_FALLBACK_DIRS escape hatch ([e1f52c3](https://github.com/romm-streaming/romm-broker/commit/e1f52c31f817b8c2811b950891c5c5145294cb85))
+* **room:** button to reset RetroArch core options to defaults ([c3ee241](https://github.com/romm-streaming/romm-broker/commit/c3ee241cecf70104bf65b6183739568e8f6dcaee))
+* **room:** per-player gamepad button remap applied before Selkies ([8c6ea39](https://github.com/romm-streaming/romm-broker/commit/8c6ea3924e4720c26ac14cf14bd96c23356bd223))
+* **room:** per-player gamepad button remap applied before Selkies ([dea0b64](https://github.com/romm-streaming/romm-broker/commit/dea0b644c76e9d9ec4bd32a65d4227c53f94979f))
+* **session:** swap games inside a running room ([8e54fa8](https://github.com/romm-streaming/romm-broker/commit/8e54fa84ae535ba523079063cc751a8ab0138247))
+
+
+### Bug Fixes
+
+* **duckstation:** launch via duckstation-qt ([#186](https://github.com/romm-streaming/romm-broker/issues/186)) ([0eface3](https://github.com/romm-streaming/romm-broker/commit/0eface3405868401ae183292526d689c345196fb))
+* **retroarch:** disable the Qt desktop menu in broker.cfg ([bd38de7](https://github.com/romm-streaming/romm-broker/commit/bd38de7dbdd114b59ae52a868abd9f1f9071e45e))
+* **retroarch:** disable the Qt desktop menu in broker.cfg ([8a3cfad](https://github.com/romm-streaming/romm-broker/commit/8a3cfad5a800636b0906ecacb1c55331d15ed99a))
+* **room:** close the Controls panel when focus leaves for the stream ([f283015](https://github.com/romm-streaming/romm-broker/commit/f2830154b43efafe2ea84851e4a47a2ffe675320))
+* **session:** harden game swap after review ([c876085](https://github.com/romm-streaming/romm-broker/commit/c8760858896a8284239c7886d81a13818cd25ce1))
+
 ## [0.16.1](https://github.com/romm-streaming/romm-broker/compare/v0.16.0...v0.16.1) (2026-12-05)
 
 
