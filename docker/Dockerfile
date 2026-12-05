@@ -359,7 +359,6 @@ LABEL org.opencontainers.image.documentation="https://romm-streaming.github.io/r
 LABEL io.romm-streaming.webstation.broker-ref="${BROKER_RELEASE}"
 
 ENV TITLE="Webstation" \
-    NO_FULL=true \
     SELKIES_RATE_CONTROL_MODE=cbr \
     PIXELFLUX_WAYLAND=true \
     SUBFOLDER="/streaming/" \
@@ -421,6 +420,7 @@ RUN --mount=type=secret,id=github_token --mount=type=bind,source=ci/scripts/gh-a
     libxcb-cursor0 \
     libzip5 \
     libzstd1 \
+    nginx \
     nodejs \
     p7zip-full \
     papirus-icon-theme \
@@ -699,7 +699,8 @@ RUN --mount=type=secret,id=github_token --mount=type=bind,source=ci/scripts/gh-a
   tar xf \
     /tmp/broker.tar.gz -C \
     /tmp/broker/ --strip-components=1 && \
-  pip install /tmp/broker --break-system-packages && \
+  echo "opentelemetry-api<1.46" > /tmp/broker-constraints.txt && \
+  pip install -c /tmp/broker-constraints.txt /tmp/broker --break-system-packages && \
   cd /tmp/broker/frontend && \
   npm install && \
   SUBFOLDER=/streaming/ npm run build && \
