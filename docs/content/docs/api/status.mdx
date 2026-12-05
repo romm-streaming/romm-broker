@@ -16,17 +16,20 @@ names players and ROMs. If no session is running, it answers
 | Field | Meaning |
 | --- | --- |
 | `active` | Whether a session is currently running. |
-| `session_id`, `emulator`, `rom`, `rom_file` | Which session, emulator, and ROM were activated, and the exact file the broker chose to boot. |
+| `session_id`, `emulator`, `rom`, `rom_file` | Which session, emulator, and ROM are running, and the exact file the broker chose to boot. After a [game swap](/docs/api/swap), the emulator and ROM are the swapped-in game's; `session_id` stays the room's. |
+| `phase` | `playing`, or `swapping` between a [swap-out and its swap-in](/docs/api/swap). While swapping there's no game: `game_id`, `emulator`, `rom` and `rom_file` are `null` and the emulator flags are off. |
+| `game_id` | The running game's id in the room: the `session_id` for the first game, `<session_id>-g<n>` for each game swapped in after it. |
 | `multiplayer` | Whether multiplayer is on. This is set once, when the session is activated, and doesn't change after that. |
 | `emulator_alive` | Whether the emulator process is still running. |
 | `boot_failed` | True when an emulator can tell its own process is alive but never actually reached a running game, for example because it's stuck on a boot-error dialog. This is a passive signal: the broker only reports it and doesn't act on it. |
 | `extraction_phase` | `null`, `"extracting_archive"`, or `"extracting_pkg"`. Set while shadPS4, RPCS3, PPSSPP or ScummVM is unpacking an archived ROM (`extracting_archive`), or shadPS4 a `.pkg` (`extracting_pkg`), and cleared back to `null` once unpacking ends. At that point the emulator still hasn't started yet, so `null` here doesn't mean the game is running; check `emulator_alive` for that. Like `boot_failed`, this is a passive signal: poll it to show a plain loading spinner while it isn't `null`. There's no percentage to show. |
 | `supports_states` | Whether save and load states work at all for this emulator, so the parent (usually RomM) doesn't need to keep its own list of which emulators support them. |
+| `supports_game_swap` | Whether the running game can be [swapped out](/docs/api/swap) for another in the same room. RomM disables its game picker, with a reason, when it's off. |
 | `state_slot` | The one slot this emulator uses. Every save and load echoes this same number back. |
 | `started_at` | Unix time (seconds since January 1, 1970) marking when the session was created. |
 | `user` | The controller's info (the person playing), exactly as it was given when the session was activated. |
 | `viewers` | Everyone who joined: `username`, `user_id`, and `permission`. |
-| `last_exit` | How the most recent exit ended, in both shapes, or `null` before the first exit since the broker started: `session_id`, `ended_at` (Unix time), `duration_s`, `state_saved`, `dump_error` (`null` unless the save dump failed), `upload` (`uploaded`, `skipped`, `failed` or `report-only` in dev mode) and `archive_path` (where a copy was kept on the container, if one was). It survives the next activate, so a save archive that never reached RomM stays visible until another exit replaces it. |
+| `last_exit` | How the most recent exit ended, in both shapes, or `null` before the first exit since the broker started: `session_id`, `game_id`, `ended_at` (Unix time), `duration_s`, `state_saved`, `dump_error` (`null` unless the save dump failed), `upload` (`uploaded`, `skipped`, `failed` or `report-only` in dev mode) and `archive_path` (where a copy was kept on the container, if one was). A swap-out counts as an exit here. It survives the next activate, so a save archive that never reached RomM stays visible until another exit replaces it. |
 
 RomM polls this to know whether a session it launched is still running, to
 decide whether to offer save and load, and to show the player a boot failure

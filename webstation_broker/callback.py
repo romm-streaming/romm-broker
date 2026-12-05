@@ -68,8 +68,11 @@ async def push_save_archive(
             `token`, when present, is sent as a bearer token.
         zip_bytes: The archive body.
         filename: The filename to attach to the multipart `archive` field.
-        sess: The session the archive belongs to; its id, emulator and rom are
-            sent as form fields alongside the archive.
+        sess: The game the archive belongs to: `id` (its game id), `emulator`,
+            `rom` and, optionally, `room_id`, all sent as form fields alongside
+            the archive. `session_id` carries the game id, which is the room id
+            for a room's first game, so a parent that predates game swap files
+            it as before; `room_id` is only sent when it differs.
 
     Returns:
         A report of the shape `{"mode": "uploaded" | "failed", "ok": bool, "url": str, ...}`,
@@ -83,6 +86,8 @@ async def push_save_archive(
         headers["Authorization"] = f"Bearer {callback['token']}"
     rom = sess.get("rom") or {}
     data = {"session_id": sess["id"], "emulator": sess["emulator"]}
+    if sess.get("room_id") and sess["room_id"] != sess["id"]:
+        data["room_id"] = str(sess["room_id"])
     if rom.get("id") is not None:
         data["rom_id"] = str(rom["id"])
     if rom.get("name"):

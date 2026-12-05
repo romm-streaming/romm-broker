@@ -874,6 +874,8 @@ class Emulator:
             mid-session.
         supports_disc_swap: Whether the emulator can change the mounted disc
             without restarting.
+        supports_game_swap: Whether a game on it can be swapped for another
+            inside the same room.
         supports_menu: Whether the room can open and close the emulator's
             own menu.
         supports_settings_reset: Whether the room can ask for the emulator's
@@ -982,6 +984,15 @@ class Emulator:
 
     Off by default so the swap route refuses instead of silently doing nothing on
     an emulator that has no tray.
+    """
+    supports_game_swap: bool = False
+    """Whether a game on this emulator can be swapped for another inside the same room.
+
+    The swap-out saves a state with the game running, then stops it the way
+    exit does, so this only counts together with `supports_states`. Off by
+    default: the swap-out route refuses it and RomM disables its picker with a
+    reason. On for RetroArch and PCSX2, whose live save-integrity check is
+    still pending.
     """
     supports_menu: bool = False
     """Whether the room can open and close the emulator's own menu.
