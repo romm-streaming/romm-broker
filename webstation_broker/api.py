@@ -26,7 +26,7 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from . import callback, firmware, imports, memcard, saves, screenshot, selkies, session, settings
-from .emulators import get_emulator, retroarch, retroarch_cores, rom_cache
+from .emulators import arcade_cores, get_emulator, retroarch, retroarch_cores, rom_cache
 from .emulators.base import STATE_HEAD_BYTES, CoreRejectedError, Emulator, reap_orphan
 from .emulators.desktop import leave_desktop
 
@@ -843,7 +843,8 @@ async def _start_session(body: ActivateIn, request: Request) -> dict[str, Any]:
         for each placed import, or None when nothing was restored),
         `save_restore_skipped`, `selkies_tokens_pushed`, the controller's
         landing `url`, `core` (the resolved libretro core, for RetroArch),
-        `core_tier` when the emulator identifies one, and `firmware` (the
+        `core_tier` when the emulator identifies one, `core_rule` (which
+        `arcade_cores` rule picked the core, RetroArch only), and `firmware` (the
         report from `firmware.place`, or None when RomM sent no firmware list
         and `FIRMWARE_FALLBACK_DIRS` is unset, or `FIRMWARE_SYNC_ENABLED` is off).
 
@@ -885,14 +886,31 @@ async def _start_session(body: ActivateIn, request: Request) -> dict[str, Any]:
     # gui_language describes the player, not the rom, so it is set for a launch
     # that carries no rom at all.
     emulator.gui_language = body.gui_language
+    pick: Optional[arcade_cores.CorePick] = None
     if body.rom is not None:
         emulator.platform = body.rom.platform
         emulator.language = body.rom.language
         emulator.core = body.rom.core
         emulator.experimental_cores = body.rom.experimental_cores
+        if body.emulator == "retroarch":
+            # Off the path as sent, before it is resolved, so the cores and
+            # import-spec routes answer the same core for the same path.
+            pick = arcade_cores.pick_core(
+                retroarch.PLATFORMS, body.rom.platform, body.rom.core, body.rom.path
+            )
+            emulator.core = pick.core
+            emulator.core_pick = pick
     # Before resolve_rom_file and long before clear_working_slot: a core
     # that will not launch must leave the working slot as it was.
     _select_core(emulator, "activate")
+    if pick is not None and pick.romset is not None:
+        log.info(
+            "activate: %s core %s for %s (rule %s)",
+            (emulator.platform or "").lower(),
+            pick.core,
+            pick.romset,
+            pick.rule,
+        )
 
     rom_file = None
     rom_path: Optional[Path] = None
@@ -1219,7 +1237,12 @@ async def _start_session(body: ActivateIn, request: Request) -> dict[str, Any]:
     except Exception:
         # Otherwise the session stays marked active with no emulator behind
         # it, and every retry 409s instead of reaching launch again.
-        log.error("session %s: launch failed, retiring the session", sess["id"], exc_info=True)
+        log.error(
+            "session %s: launch failed%s, retiring the session",
+            sess["id"],
+            emulator.boot_context(),
+            exc_info=True,
+        )
         session.retire_session()
         raise
     # Baseline after launch: the exit dump only ships files this session wrote.
@@ -1253,6 +1276,7 @@ async def _start_session(body: ActivateIn, request: Request) -> dict[str, Any]:
         "url": _landing_url(sess["controller_token"]),
         "core": emulator.archive_core(),
         **{key: value for key, value in reported.items() if value},
+        **({"core_rule": pick.rule} if pick is not None else {}),
         "firmware": firmware_report,
     }
 
@@ -2423,6 +2447,7 @@ async def get_import_spec(
     platform: Optional[str] = Query(default=None),
     core: Optional[str] = Query(default=None),
     experimental_cores: bool = Query(default=False),
+    rom: Optional[str] = Query(default=None, max_length=arcade_cores.ROM_PATH_MAX),
 ) -> dict[str, Any]:
     """Tell RomM what an emulator accepts as a declared import, before it builds an archive.
 
@@ -2433,16 +2458,21 @@ async def get_import_spec(
             discovery and activate agree on whether it is offered.
         experimental_cores: RomM's opt-in to a core the broker lists as known
             broken, lifting the same block `rom.experimental_cores` lifts.
+        rom: The ROM path RomM would activate with (RetroArch only). Without
+            `core`, a platform with `core_rules` picks the core from it, the
+            same way activate does. Read as a string; never opened.
 
     Returns:
         The API and manifest versions, the emulator's spec, its state slot
         (None when it takes no states, neither mid-session nor in the
-        archive) and every refusal code.
+        archive) and every refusal code. With `rom`, also `core` (the core
+        activate would use; None only for an unmapped platform) and `rule`.
 
     Raises:
         HTTPException: 403 on a bad secret; 422 for an unknown emulator, a
             `core` that is not a core name (`^[a-z0-9_]+$`, as `RomIn.core`),
-            or a core that emulator will not take or launch.
+            or a core that emulator will not take or launch, and for RetroArch
+            `rom` without `platform`.
     """
     # Checked here rather than with a Query pattern so a bad secret is still
     # answered 403 first, and before `core` is set on the shared instance.
@@ -2453,16 +2483,25 @@ async def get_import_spec(
     if inst is None:
         log.debug("import-spec: unknown emulator: %s", emulator)
         raise _unknown_emulator(emulator)
+    if rom is not None and platform is None and inst.name == "retroarch":
+        log.debug("import-spec: refusing rom without platform")
+        raise HTTPException(status_code=422, detail="rom needs platform")
     inst.platform = platform
     inst.core = core
     inst.experimental_cores = experimental_cores
+    rule: Optional[str] = None
+    if rom is not None and inst.name == "retroarch":
+        pick = arcade_cores.pick_core(retroarch.PLATFORMS, platform, core, rom)
+        inst.core, rule = pick.core, pick.rule
     _select_core(inst, "import-spec")
+    picked = {"core": inst.archive_core(), "rule": rule} if rule is not None else {}
     spec = inst.import_spec()
     return {
         "import_api": 1,
         "manifest_version": 2,
         "emulator": inst.name,
         "platform": platform,
+        **picked,
         **spec.as_dict(),
         # An archive state resumes through save.resume_slot, so RomM needs the
         # slot even from an emulator with no mid-session states.
@@ -2474,19 +2513,31 @@ async def get_import_spec(
 @secret_router.get("/api/retroarch/cores")
 def get_retroarch_cores(
     platform: Optional[str] = Query(default=None),
+    rom: Optional[str] = Query(default=None, max_length=arcade_cores.ROM_PATH_MAX),
 ) -> dict[str, Any]:
     """List the libretro cores an operator may set with `core:`, by tier.
 
+    `default` stays the platform's own core even when a ROM would boot on
+    another: RomM matches core-less legacy states against it.
+
     Args:
         platform: One RomM platform slug, or None for every platform.
+        rom: A ROM path, with `platform`: adds `rom_core` (the core activate
+            picks for it when RomM sends no `core`) and `rule`. Read as a
+            string; never opened.
 
     Returns:
-        For one platform, its `default` core and `cores` rows; for none,
-        `platforms` mapping every slug to the same.
+        For one platform, its `default` core, `cores` rows and `per_rom`
+        (whether the core can differ per ROM); for none, `platforms` mapping
+        every slug to the same.
 
     Raises:
-        HTTPException: 403 on a bad secret; 404 for a platform RetroArch does not serve.
+        HTTPException: 403 on a bad secret; 404 for a platform RetroArch does
+            not serve; 422 for `rom` without `platform`.
     """
+    if rom is not None and platform is None:
+        log.debug("retroarch cores: refusing rom without platform")
+        raise HTTPException(status_code=422, detail="rom needs platform")
     table, cat, tiers = retroarch.PLATFORMS, retroarch_cores.catalog(), retroarch_cores.TIERS
 
     def one(slug: str) -> dict[str, Any]:
@@ -2496,7 +2547,7 @@ def get_retroarch_cores(
         # a name here that those two leave out for the same core.
         for row in rows:
             row["library_name"] = _library_token(row["library_name"], "retroarch cores")
-        return {"default": table[slug]["core"], "cores": rows}
+        return {"default": table[slug]["core"], "cores": rows, "per_rom": "core_rules" in table[slug]}
 
     if platform is None:
         return {"platforms": {slug: one(slug) for slug in sorted(table)}}
@@ -2504,7 +2555,12 @@ def get_retroarch_cores(
     if slug not in table:
         log.debug("retroarch cores: no core for platform %r", platform)
         raise HTTPException(status_code=404, detail=f"RetroArch has no core for platform {platform!r}")
-    return {"platform": slug, **one(slug)}
+    reply = {"platform": slug, **one(slug)}
+    if rom is not None:
+        pick = arcade_cores.pick_core(table, slug, None, rom)
+        reply["rom_core"] = pick.core or table[slug]["core"]
+        reply["rule"] = pick.rule
+    return reply
 
 
 @secret_router.get("/api/session/memory-card")
@@ -2673,12 +2729,13 @@ def check_emulator_alive(reported: Optional[dict[str, Any]]) -> Optional[dict[st
     rom = sess.get("rom") or {}
     log.log(
         logging.WARNING if emulator.exit_code == 0 else logging.ERROR,
-        "emulator watch: session %s: %s exited while the session was open (exit code %s, rom %s); "
+        "emulator watch: session %s: %s exited while the session was open (exit code %s, rom %s)%s; "
         "exit the session from RomM to save and upload what it wrote",
         sess["id"],
         emulator.name,
         emulator.exit_code,
         rom.get("name") or sess.get("rom_file") or "-",
+        emulator.boot_context(),
     )
     return sess
 
