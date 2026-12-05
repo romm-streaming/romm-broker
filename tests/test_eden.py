@@ -149,6 +149,14 @@ def test_rom_pick_skips_the_update_beside_the_base_game(rom_root: Path) -> None:
     assert eden.Eden().resolve_rom_file(game) == base
 
 
+def test_rom_pick_does_not_boot_a_lichii_nup(rom_root: Path) -> None:
+    """A folder holding only a Lichii NUP package has nothing Eden can load."""
+    game = rom_root / "Game"
+    _touch(game / "Game.nup")
+
+    assert eden.Eden().resolve_rom_file(game) is None
+
+
 def test_rom_pick_ignores_a_file_the_loader_cannot_boot(rom_root: Path) -> None:
     """A folder holding nothing bootable resolves to nothing."""
     game = rom_root / "Game"
