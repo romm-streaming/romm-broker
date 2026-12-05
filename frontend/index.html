@@ -40,6 +40,7 @@
             <div id="stream-buttons">
                 <button id="stream-mute-btn" class="control-btn" data-i18n-title="tooltips.toggleSessionAudio"><i class="fas fa-volume-up"></i></button>
                 <button id="touch-opacity-btn" class="control-btn" aria-expanded="false" aria-controls="touch-opacity-popover" data-i18n-title="settings.touchOpacityLabel"><i class="fas fa-circle-half-stroke"></i></button>
+                <button id="remap-btn" class="control-btn hidden" aria-expanded="false" aria-controls="remap-popover" data-i18n-title="remap.title"><i class="fas fa-gamepad"></i></button>
                 <button id="gaming-mode-btn" class="control-btn hidden" data-i18n-title="tooltips.gamingMode">
                     <svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none" width="16" height="16">
                         <circle cx="12" cy="12" r="1.5" fill="currentColor" />
@@ -146,6 +147,22 @@
             <button type="button" id="core-options-reset-cancel" class="btn-secondary" data-i18n="coreOptionsReset.cancel"></button>
             <button type="button" id="core-options-reset-confirm" class="btn-primary" data-i18n="coreOptionsReset.confirm"></button>
         </div>
+    </div>
+
+    <div id="remap-popover" class="hidden" role="dialog" aria-labelledby="remap-title">
+        <h3 id="remap-title" data-i18n="remap.title"></h3>
+        <p id="remap-hint" data-i18n="remap.pick"></p>
+        <p id="remap-unsupported" class="hidden" data-i18n="remap.unsupported"></p>
+        <div id="remap-presets" role="radiogroup" aria-labelledby="remap-title"></div>
+        <div id="remap-diagram" aria-hidden="true">
+            <span class="dot top"></span><span class="dot left"></span><span class="dot right"></span><span class="dot bottom"></span>
+        </div>
+        <div id="remap-custom">
+            <div id="remap-custom-title" data-i18n="remap.custom"></div>
+            <ul id="remap-rows"></ul>
+            <p id="remap-assign" class="hidden" role="status" data-i18n="remap.assign"></p>
+        </div>
+        <button id="remap-reset" type="button" data-i18n="remap.reset"></button>
     </div>
 
     <div id="settings-modal-overlay" class="modal-overlay hidden">

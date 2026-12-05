@@ -623,6 +623,17 @@ class TestBrokerConfig:
 
         assert 'config_save_on_exit = "false"' in cfg
 
+    def test_the_qt_desktop_menu_is_off(self) -> None:
+        """The overlay turns `desktop_menu_enable` off.
+
+        The image's `/etc/retroarch.cfg` turns it on, and in RetroArch 1.22.2
+        Qt6 builds that starts the Qt UI, whose settings dialog segfaults at
+        launch (exit -11).
+        """
+        cfg = retroarch._write_broker_cfg().read_text()
+
+        assert 'desktop_menu_enable = "false"' in cfg
+
     @pytest.mark.parametrize(
         "key",
         [

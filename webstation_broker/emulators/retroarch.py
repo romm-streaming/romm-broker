@@ -1183,6 +1183,8 @@ def _write_broker_cfg() -> Path:
     nothing else. Save thumbnails are off: the frame RomM
     files beside a state comes from the broker's own capture, and the
     framebuffer grab RetroArch would do instead deadlocks GPU-rendered cores.
+    The Qt desktop menu is off, since its settings dialog segfaults RetroArch
+    1.22.2 at launch and the streamed session never shows it.
     The broker data directories are created first, and the file is written
     through a temp file.
 
@@ -1227,6 +1229,10 @@ def _write_broker_cfg() -> Path:
         # A clean quit otherwise writes the merged config, this file's keys
         # included, over the user's retroarch.cfg.
         'config_save_on_exit = "false"\n'
+        # The streamed session never uses the Qt desktop menu, and in
+        # RetroArch 1.22.2 Qt6 builds this key alone starts the Qt UI, whose
+        # settings dialog segfaults on launch.
+        'desktop_menu_enable = "false"\n'
         # The room can open the menu, so its entries that write the user's
         # config or overrides, or swap or end the session's game, are hidden.
         'menu_show_configurations = "false"\n'
@@ -2681,6 +2687,7 @@ class Retroarch(Emulator):
         supports_states: Whether the loaded platform's core can save states.
         state_subtrees: `states`, where savestates land.
         supports_disc_swap: On; discs are swapped through the virtual tray.
+        supports_game_swap: On; only counts on a core that saves states.
         supports_menu: On; the Quick Menu is toggled over stdin.
         supports_settings_reset: On; a reset is applied to `CORE_OPTIONS_CFG`
             at the next launch.
@@ -2704,6 +2711,8 @@ class Retroarch(Emulator):
     """Where RetroArch's stderr is appended."""
     supports_disc_swap = True
     """Discs are swapped through RetroArch's virtual tray."""
+    supports_game_swap = True
+    """A game can be swapped out in the room, on every core that saves states."""
     supports_menu = True
     """The Quick Menu is toggled over stdin with `MENU_TOGGLE`."""
     supports_settings_reset = True
