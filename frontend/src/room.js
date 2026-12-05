@@ -10,6 +10,17 @@ import {
 import { showsMenuButton, toggleEmulatorMenu } from './emulatorMenu.js';
 import { showsResetButton, requestCoreOptionsReset } from './coreOptionsReset.js';
 import { slotsOf } from './gamepadSlots.js';
+import {
+    BUTTONS as REMAP_BUTTONS,
+    CUSTOM as REMAP_CUSTOM,
+    PRESETS as REMAP_PRESETS,
+    STORAGE_PREFIX as REMAP_STORAGE_PREFIX,
+    createController as createRemapController,
+    installRemap,
+    makeMapping,
+    parseMapping,
+    serializeMapping,
+} from './gamepadRemap.js';
 
 // ---------------------------------------------------------------------------
 // WebCodecs track plumbing: capture (MediaStreamTrack -> VideoFrame/AudioData for
@@ -3405,7 +3416,11 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     };
 
+    // Set by the Controls panel further down; told who holds which slot.
+    let onRemapUsers = null;
+
     const updateGamepadIcons = (users) => {
+        if (onRemapUsers) onRemapUsers(users);
         const sourceBox = document.getElementById('gamepad-source-box');
         if (!sourceBox || Object.keys(gamepadIcons).length === 0) return;
 
@@ -3766,6 +3781,190 @@ document.addEventListener('DOMContentLoaded', async () => {
     window.addEventListener('resize', () => {
         if (isResetPopoverOpen()) placeResetPopover();
     });
+
+    // Per player gamepad remap. The mapping lives in this tab (sessionStorage,
+    // per session id) and is applied inside the stream frame before Selkies
+    // reads the pads, so nothing on the host changes.
+    const remapBtn = document.getElementById('remap-btn');
+    const remapPopover = document.getElementById('remap-popover');
+    const remapPresetsEl = document.getElementById('remap-presets');
+    const remapRows = document.getElementById('remap-rows');
+    const remapAssign = document.getElementById('remap-assign');
+    const remapUnsupported = document.getElementById('remap-unsupported');
+    const remapStorageKey = REMAP_STORAGE_PREFIX + COLLAB_DATA.sessionId;
+    const remapController = createRemapController();
+    // Blocked storage only costs remembering the mapping across a reload.
+    try {
+        remapController.setMapping(parseMapping(sessionStorage.getItem(remapStorageKey)));
+    } catch (err) {
+        console.warn('[Remap] Could not read the saved mapping:', err);
+    }
+    let remapHandle = null;
+    const installRemapInFrame = () => {
+        const el = sessionFrame();
+        let win = null;
+        try { win = el ? el.contentWindow : null; } catch (err) { win = null; }
+        if (win) remapHandle = installRemap(win, remapController) || remapHandle;
+    };
+    sessionFrame().addEventListener('load', installRemapInFrame);
+    installRemapInFrame();
+
+    const REMAP_LABEL_KEYS = [
+        'faceBottom', 'faceRight', 'faceLeft', 'faceTop', 'shoulderL', 'shoulderR',
+        'triggerL', 'triggerR', 'select', 'start', 'stickL', 'stickR',
+    ];
+    const REMAP_PRESET_KEYS = {
+        default: 'presetDefault', swapAB: 'presetSwapAB', swapXY: 'presetSwapXY', swapBoth: 'presetSwapBoth',
+    };
+    let remapListening = null;
+    let remapSlotHeld = false;
+
+    const saveRemap = () => {
+        try {
+            sessionStorage.setItem(remapStorageKey, serializeMapping(remapController.mapping));
+        } catch (err) {
+            console.warn('[Remap] Could not save the mapping:', err);
+        }
+    };
+    const renderRemap = () => {
+        const current = remapController.mapping;
+        remapPresetsEl.replaceChildren();
+        Object.keys(REMAP_PRESETS).forEach((name) => {
+            const label = document.createElement('label');
+            const input = document.createElement('input');
+            input.type = 'radio';
+            input.name = 'remap-preset';
+            input.value = name;
+            input.checked = current.preset === name;
+            input.addEventListener('change', () => setRemap(makeMapping(REMAP_PRESETS[name])));
+            label.append(input, document.createTextNode(t('remap.' + REMAP_PRESET_KEYS[name])));
+            remapPresetsEl.appendChild(label);
+        });
+        const custom = document.createElement('label');
+        const customInput = document.createElement('input');
+        customInput.type = 'radio';
+        customInput.name = 'remap-preset';
+        customInput.checked = current.preset === REMAP_CUSTOM;
+        customInput.disabled = true;
+        custom.append(customInput, document.createTextNode(t('remap.custom')));
+        remapPresetsEl.appendChild(custom);
+
+        remapRows.replaceChildren();
+        REMAP_BUTTONS.forEach((target) => {
+            const li = document.createElement('li');
+            const name = document.createElement('span');
+            name.textContent = t('remap.' + REMAP_LABEL_KEYS[target]);
+            const bind = document.createElement('button');
+            bind.type = 'button';
+            bind.dataset.target = target;
+            bind.textContent = t('remap.' + REMAP_LABEL_KEYS[current.map[target]]);
+            bind.classList.toggle('waiting', remapListening && remapListening.target === target);
+            bind.addEventListener('click', () => startRemapCapture(target));
+            li.append(name, bind);
+            remapRows.appendChild(li);
+        });
+    };
+    const setRemap = (mapping) => {
+        stopRemapCapture();
+        remapController.setMapping(mapping);
+        saveRemap();
+        renderRemap();
+    };
+    const standardPads = () => (remapHandle ? remapHandle.raw() : []).filter(p => p && p.mapping === 'standard');
+    const refreshRemapNote = () => {
+        const odd = remapHandle ? remapHandle.raw().some(p => p && p.connected && p.mapping !== 'standard') : false;
+        remapUnsupported.classList.toggle('hidden', !odd);
+    };
+
+    // Press-to-assign: wait for a fresh press on a raw (unmapped) pad.
+    const stopRemapCapture = () => {
+        if (!remapListening) return;
+        clearTimeout(remapListening.timer);
+        clearInterval(remapListening.poll);
+        remapListening = null;
+        remapAssign.classList.add('hidden');
+    };
+    const startRemapCapture = (target) => {
+        stopRemapCapture();
+        const pressed = () => {
+            const set = new Set();
+            standardPads().forEach(p => REMAP_BUTTONS.forEach((i) => {
+                if (p.buttons[i] && p.buttons[i].pressed) set.add(p.index + ':' + i);
+            }));
+            return set;
+        };
+        // Buttons already down when listening starts do not count.
+        const held = pressed();
+        const poll = setInterval(() => {
+            const now = pressed();
+            for (const key of now) {
+                if (held.has(key)) continue;
+                const source = Number(key.split(':')[1]);
+                const map = remapController.mapping.map.slice();
+                map[target] = source;
+                setRemap(makeMapping(map));
+                return;
+            }
+            held.forEach(key => { if (!now.has(key)) held.delete(key); });
+        }, 30);
+        const timer = setTimeout(() => { stopRemapCapture(); renderRemap(); }, 10000);
+        remapListening = { target, poll, timer };
+        remapAssign.classList.remove('hidden');
+        renderRemap();
+    };
+    document.getElementById('remap-reset').addEventListener('click', () => setRemap(makeMapping(REMAP_PRESETS.default)));
+
+    const REMAP_GAP = 8;
+    const placeRemapPopover = () => {
+        const btn = remapBtn.getBoundingClientRect();
+        const width = remapPopover.offsetWidth;
+        const fitsRight = btn.right + REMAP_GAP + width + REMAP_GAP <= window.innerWidth;
+        const left = fitsRight ? btn.right + REMAP_GAP : btn.left - REMAP_GAP - width;
+        remapPopover.style.left = `${Math.max(REMAP_GAP, left)}px`;
+        remapPopover.style.bottom = `${Math.max(REMAP_GAP, window.innerHeight - btn.bottom)}px`;
+    };
+    const isRemapOpen = () => !remapPopover.classList.contains('hidden');
+    const setRemapPopover = (open) => {
+        remapPopover.classList.toggle('hidden', !open);
+        remapBtn.setAttribute('aria-expanded', String(open));
+        if (open) {
+            renderRemap();
+            refreshRemapNote();
+            placeRemapPopover();
+        } else {
+            stopRemapCapture();
+        }
+    };
+    remapBtn.addEventListener('click', () => setRemapPopover(!isRemapOpen()));
+    // Escape cancels a capture in progress first; a second Escape closes the panel.
+    document.addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape' || !isRemapOpen()) return;
+        if (remapListening) {
+            stopRemapCapture();
+            renderRemap();
+        } else {
+            setRemapPopover(false);
+            remapBtn.focus();
+        }
+    });
+    document.addEventListener('pointerdown', (e) => {
+        if (isRemapOpen() && !e.target.closest('#remap-popover, #remap-btn')) setRemapPopover(false);
+    }, true);
+    // A click into the stream moves focus into the frame, which the parent only
+    // sees as a window blur. Close then so the panel never blocks play.
+    window.addEventListener('blur', () => {
+        if (isRemapOpen()) setRemapPopover(false);
+    });
+    window.addEventListener('resize', () => {
+        if (isRemapOpen()) placeRemapPopover();
+    });
+    // Only a player holding a gamepad slot gets the button; the saved mapping stays.
+    onRemapUsers = (users) => {
+        const self = users.find(u => u.publicId === COLLAB_DATA.userPublicId);
+        remapSlotHeld = !!self && slotsOf(self.slot).length > 0;
+        remapBtn.classList.toggle('hidden', !remapSlotHeld);
+        if (!remapSlotHeld && isRemapOpen()) setRemapPopover(false);
+    };
 
     videoStrip.addEventListener('click', (e) => {
         const btn = e.target.closest('.remote-control-btn');
