@@ -1220,6 +1220,8 @@ def _write_broker_cfg() -> Path:
     Save thumbnails are off: the frame RomM files beside a state comes from
     the broker's own capture, and the framebuffer grab RetroArch would do
     instead deadlocks GPU-rendered cores.
+    The Qt desktop menu is off, since its settings dialog segfaults RetroArch
+    1.22.2 at launch and the streamed session never shows it.
     The broker data directories are created first, and the file is written
     through a temp file.
 
@@ -1264,6 +1266,10 @@ def _write_broker_cfg() -> Path:
         # A clean quit otherwise writes the merged config, this file's keys
         # included, over the user's retroarch.cfg.
         'config_save_on_exit = "false"\n'
+        # The streamed session never uses the Qt desktop menu, and in
+        # RetroArch 1.22.2 Qt6 builds this key alone starts the Qt UI, whose
+        # settings dialog segfaults on launch.
+        'desktop_menu_enable = "false"\n'
         # The room can open the menu, so its entries that write the user's
         # config or overrides, or swap or end the session's game, are hidden.
         'menu_show_configurations = "false"\n'
