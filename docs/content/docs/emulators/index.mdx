@@ -90,6 +90,18 @@ Earlier broker versions left it on and could leave keys such as
 don't affect streamed sessions, but if you also run RetroArch on the desktop,
 check your config for them.
 
+The settings layer also pins RetroArch's frame pacing for streamed sessions:
+`video_vsync = "false"`, `vrr_runloop_enable = "true"`, `audio_sync = "true"`,
+`video_refresh_rate = "60"` and `video_frame_delay_auto = "false"`. Selkies
+lowers its capture rate when a client can't keep up (a TV stick warming up,
+for example), and with vsync on RetroArch waits for frames at that lower rate,
+so the game itself runs slow. With these keys RetroArch keeps time by its own
+timer and the audio clock, and the stream only drops frames. They outrank your
+`retroarch.cfg` for broker launches only; RetroArch started from the desktop
+keeps your settings. Set
+[`RETROARCH_STREAM_PACING=0`](/docs/configuration/emulators#retroarch) to leave
+them out.
+
 Save states work, but RetroArch has no direct "save to slot number n"
 command. Instead, the broker steps the slot counter all the way down to -1
 (the floor) and back up to
