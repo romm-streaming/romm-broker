@@ -46,6 +46,9 @@ EXPECTED_VERSION_ENTRIES = {
     "xenia-edge",
 }
 
+# Where init-romm-config renders /defaults/default.conf.
+NGINX_CONFIG = "/etc/nginx/sites-available/default"
+
 
 def test_health(station: Station) -> None:
     with station.client() as c:
@@ -95,6 +98,41 @@ def test_desktop_launchers_resolve(station: Station) -> None:
         if r.returncode != 0:
             missing.append(binary)
     assert not missing, f"launcher binaries missing: {missing}"
+
+
+def test_nginx_paths_exist(station: Station) -> None:
+    """Every root and alias path in the rendered nginx config exists in the image."""
+    conf = station.sh(f"cat {NGINX_CONFIG}")
+    paths = [
+        path.strip().strip("\"'") for path in re.findall(r"^\s*(?:root|alias)\s+([^;]+);", conf, re.MULTILINE)
+    ]
+    assert paths, "no root or alias found in the nginx config"
+    missing = [path for path in paths if station.exec("test", "-e", path, check=False).returncode != 0]
+    assert not missing, f"nginx config points at missing paths: {missing}"
+
+
+def test_nginx_error_pages_have_location(station: Station) -> None:
+    """Every error_page target in the rendered nginx config has a matching exact location block.
+
+    An error_page URI with no matching location falls through to nginx's default root, so upstream
+    errors surface as a 404.
+    """
+    conf = station.sh(f"cat {NGINX_CONFIG}")
+    targets = re.findall(r"^\s*error_page\s+[\d\s]+?\s([^\s;]+)\s*;", conf, re.MULTILINE)
+    assert targets, "no error_page found in the nginx config"
+    unmatched = [
+        target
+        for target in targets
+        if not re.search(rf"^\s*location\s+=\s*{re.escape(target)}\s*\{{", conf, re.MULTILINE)
+    ]
+    assert not unmatched, f"error_page targets without a matching location: {unmatched}"
+
+
+def test_nginx_error_page_not_public(station: Station) -> None:
+    """The 50x page is internal, so a direct request for it gets a 404."""
+    with station.client() as c:
+        r = c.get("/50x.html")
+    assert r.status_code == 404
 
 
 def test_opt_readable_by_abc(station: Station) -> None:
