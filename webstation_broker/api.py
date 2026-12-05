@@ -27,7 +27,7 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from . import callback, firmware, imports, memcard, saves, screenshot, selkies, session, settings
-from .emulators import get_emulator, retroarch, retroarch_cores, rom_cache
+from .emulators import REGISTRY, get_emulator, retroarch, retroarch_cores, rom_cache
 from .emulators.base import STATE_HEAD_BYTES, CoreRejectedError, Emulator, reap_orphan
 from .emulators.desktop import leave_desktop
 
@@ -107,9 +107,8 @@ def _refuse_while_swapping(op: str) -> None:
     Raises:
         HTTPException: 409 when the active session is in the swapping phase.
     """
-    sess = session.SESSION
-    if sess is not None and sess.get("phase") == session.PHASE_SWAPPING:
-        log.info("%s refused: session %s is between two games of a swap", op, sess["id"])
+    if session.is_swapping():
+        log.info("%s refused: session %s is between two games of a swap", op, session.SESSION["id"])
         raise HTTPException(status_code=409, detail="a game swap is in progress")
 
 
@@ -142,6 +141,21 @@ def _game_name(game: Optional[dict[str, Any]]) -> Optional[str]:
     return (game.get("rom") or {}).get("name") or game["emulator_obj"].display_name
 
 
+def _incoming_name(body: "GameIn") -> Optional[str]:
+    """Name the game a swap-in is about to launch, the way `_game_name` names a running one.
+
+    Args:
+        body: The swap-in request.
+
+    Returns:
+        The rom's name, else the requested emulator's display name, else None.
+    """
+    if body.rom is not None and body.rom.name:
+        return body.rom.name
+    cls = REGISTRY.get(body.emulator)
+    return cls.display_name if cls is not None else None
+
+
 async def _tell_room_swap(phase: str, rom_name: Optional[str], game_running: bool) -> None:
     """Broadcast one `game_swap` step to the whole room.
 
@@ -150,7 +164,7 @@ async def _tell_room_swap(phase: str, rom_name: Optional[str], game_running: boo
 
     Args:
         phase: `saving`, `launching`, `ready` or `failed`.
-        rom_name: The game this step is about (see `GAME_SWAP_MESSAGE` in the docs).
+        rom_name: The game this step is about (see `/docs/api/swap#what-the-room-sees`).
         game_running: Whether a game is playing in the room once this step is
             done, i.e. whether the room should be showing a game rather than
             the switching-game overlay.
@@ -199,8 +213,7 @@ async def _swap_timeout(room_id: str, game_seq: int, timeout: float) -> None:
             sess is None
             or sess["id"] != room_id
             or sess.get("game_seq") != game_seq
-            or sess.get("phase") != session.PHASE_SWAPPING
-            or sess.get("game") is not None
+            or not session.is_swapping()
         ):
             return
         if _SESSION_LOCK.acquire(blocking=False):
@@ -988,7 +1001,7 @@ async def _start_session(body: ActivateIn, request: Request) -> dict[str, Any]:
             "activate refused: session %s is already active", session.SESSION.get("id")
         )
         detail = "a session is already active; exit it before activating a new one"
-        if session.SESSION.get("phase") == session.PHASE_SWAPPING:
+        if session.is_swapping():
             detail = "a game swap is in progress in the active session; swap in or exit it"
         raise HTTPException(status_code=409, detail=detail)
     return await _launch_game(body, request, "activate")
@@ -1692,7 +1705,7 @@ def _empty_dump(error: str) -> dict[str, Any]:
 
 
 async def _dump_saves(emulator: Emulator, game: dict[str, Any]) -> dict[str, Any]:
-    """Zip this session's save delta, reporting rather than raising on failure.
+    """Zip this game's save delta, reporting rather than raising on failure.
 
     The dump runs with the emulator already stopped, so an exception escaping
     here would take the whole teardown with it: the session would stay marked
@@ -1766,10 +1779,12 @@ async def _end_game(
     *,
     ending: str = "Session ended",
     state_report: Optional[dict[str, Any]] = None,
+    swapping: bool = False,
 ) -> dict[str, Any]:
     """Save state, stop the room's game, dump its save delta, upload it, and report.
 
-    A `save_slot` of None ends the game without writing a state. Otherwise the
+    A `save_slot` of None ends the game without writing a state (a swap-out
+    passes None, having saved its state with the game still running). Otherwise the
     streamed desktop is captured first and, once the state is confirmed,
     kept on the emulator as the frame RomM fetches beside it. The save dump
     still runs: the game's own save data belongs to the player either way, so an
@@ -1787,8 +1802,9 @@ async def _end_game(
         save_slot: The state slot to save into before stopping, or None to skip the state.
         ending: How the room's chat summary opens, e.g. `Session ended`.
         state_report: The state a swap-out already took with the emulator
-            running. The emulator is then stopped without a second save, and
-            this stands in for the state half of its exit report.
+            running, with `save_slot` None. It stands in for the state half of
+            the exit report.
+        swapping: Leave the room waiting for the next game (a swap-out).
 
     Returns:
         The exit report: `status`, `session_id`, `game_id`, `rom`, the
@@ -1801,12 +1817,10 @@ async def _end_game(
     game = sess["game"]
     emulator = game["emulator_obj"]
     frame = None
-    if save_slot is not None and state_report is None:
+    if save_slot is not None:
         frame = await anyio.to_thread.run_sync(screenshot.capture_frame)
     try:
-        exit_report = await anyio.to_thread.run_sync(
-            emulator.save_and_exit, None if state_report is not None else save_slot
-        )
+        exit_report = await anyio.to_thread.run_sync(emulator.save_and_exit, save_slot)
     except Exception as exc:
         log.error(
             "session %s: the emulator's exit failed, dumping its saves anyway",
@@ -1934,7 +1948,7 @@ async def _end_game(
                 "messageId": f"broker-{now_ms}-detail",
             }
         )
-    session.retire_game()
+    session.retire_game(swapping=swapping)
     duration = time.monotonic() - started
     session.LAST_OUTCOME = {
         "session_id": sess["id"],
@@ -2405,11 +2419,11 @@ async def swap_out(slot: int = Query(default=0, ge=-1, le=10)) -> dict[str, Any]
             )
         emulator.state_screenshot = frame
         report = await _end_game(
-            slot,
+            None,
             ending="Game swapped out",
             state_report={"state_saved": True, "state_slot": emulator.state_slot, "state_file": state_file},
+            swapping=True,
         )
-        sess["phase"] = session.PHASE_SWAPPING
         _arm_swap_timeout()
     report["status"] = "swapped_out"
     report["phase"] = session.PHASE_SWAPPING
@@ -2434,26 +2448,37 @@ async def swap_in(body: GameIn, request: Request) -> dict[str, Any]:
 
     Raises:
         HTTPException: 403 on a bad secret; 409 when no session is active, it
-            is not between two games of a swap, or another session operation is
-            in flight; everything else `_launch_game` raises.
+            is not between two games of a swap, the last game's emulator is
+            still running, or another session operation is in flight;
+            everything else `_launch_game` raises.
     """
     with _session_operation("swap-in"):
         sess = session.SESSION
         if sess is None or not sess.get("active"):
             log.debug("swap-in refused: no active session")
             raise HTTPException(status_code=409, detail="no active session")
-        if sess.get("phase") != session.PHASE_SWAPPING or sess.get("game") is not None:
+        if not session.is_swapping():
             log.info("swap-in refused: session %s is not waiting for a game", sess["id"])
             raise HTTPException(status_code=409, detail="no game swap in progress; swap out first")
-        incoming = body.rom.name if body.rom is not None and body.rom.name else None
+        if _retired_emulator_alive():
+            log.error(
+                "swap-in refused: session %s, the emulator of the swapped-out game outlived its stop",
+                sess["id"],
+            )
+            raise HTTPException(
+                status_code=409, detail="the last game's emulator is still running"
+            )
+        incoming = _incoming_name(body)
         await _tell_room_swap("launching", incoming, False)
+        seq = sess["game_seq"]
         try:
             report = await _launch_game(body, request, "swap-in")
         except Exception:
             # A launch that got as far as new_game moved game_seq on, so the
-            # swap-out's timer no longer matches this room; give it a fresh one.
-            current = session.SESSION
-            if current is sess and current.get("phase") == session.PHASE_SWAPPING:
+            # swap-out's timer no longer matches this room and would never
+            # fire; give it a fresh one. A swap-in refused before that leaves
+            # game_seq and the swap-out's deadline as they were.
+            if session.SESSION is sess and sess["game_seq"] != seq and session.is_swapping():
                 _arm_swap_timeout()
             await _tell_room_swap("failed", incoming, False)
             raise
@@ -2755,32 +2780,53 @@ def _scratch_file(label: str) -> Path:
     return settings.IMPORT_DIR / f".{label}.{secrets.token_hex(8)}.part"
 
 
-def _refuse_while_session_active(action: str) -> None:
-    """Refuse a whole-card operation for as long as a game is running.
+def _retired_emulator_alive() -> bool:
+    """Whether the emulator of the game that last ended is still running.
 
-    The emulator holds the card open for the life of the game, so a card read
-    out from under it is a card caught mid-write, and one written under it is
-    corrupted outright. RomM hydrates before activate and evacuates after exit,
-    so neither direction has to work with something running. Between the two
-    games of a swap nothing is running either, and RomM evacuates the old
-    game's card and lays down the next one's there, so a room in the swapping
-    phase is let through. Only checked with the session lock held, so no launch
-    can turn this answer stale between the check and the card operation it clears.
+    A stop that did not take leaves the old emulator holding its card and
+    display, so nothing that needs it gone may run until it is.
+
+    Returns:
+        True when `session.LAST_EXIT` holds an emulator that is still alive.
+    """
+    retired = session.LAST_EXIT
+    return retired is not None and retired["emulator_obj"].alive()
+
+
+def _refuse_while_game_running(action: str) -> None:
+    """Refuse a whole-card operation while an emulator may still hold the card open.
+
+    A card read out from under a running emulator is caught mid-write, and one
+    written under it is corrupted outright. RomM hydrates before activate and
+    evacuates after exit, and between the two games of a swap it evacuates the
+    old game's card and lays down the next one's, so a room with no game is
+    let through, unless the emulator of the game that just ended outlived its
+    stop. Only checked with the session lock held, so no launch can turn this
+    answer stale between the check and the card operation it clears.
 
     Args:
         action: The verb for the reply, e.g. `capture` or `replace`.
 
     Raises:
-        HTTPException: 409 when a session is active.
+        HTTPException: 409 when a game is running, or the last game's emulator
+            is still alive.
     """
-    sess = session.SESSION
-    if session.current_game() is not None:
-        log.warning(
-            "memory-card: refused to %s while session %s is active", action, sess["id"]
+    game = session.current_game()
+    if game is not None:
+        log.warning("memory-card: refused to %s while game %s is running", action, game["game_id"])
+        raise HTTPException(
+            status_code=409,
+            detail=f"cannot {action} the memory card while a game is running",
+        )
+    if _retired_emulator_alive():
+        log.error(
+            "memory-card: refused to %s, the emulator of game %s outlived its stop",
+            action,
+            session.LAST_EXIT["id"],
         )
         raise HTTPException(
             status_code=409,
-            detail=f"cannot {action} the memory card while a session is active",
+            detail=f"cannot {action} the memory card while the last game's emulator is still running",
         )
 
 
@@ -2929,8 +2975,9 @@ async def get_memory_card(
     Raises:
         HTTPException: 403 on a bad secret; 422 for an unknown emulator; 400
             when it has no memory card; 409 when another card or session
-            operation is in flight, a session is active, or the card could not
-            be captured; 404 with `X-Memory-Card: absent` when the slot is empty.
+            operation is in flight, a game is running, the last game's emulator
+            is still running, or the card could not be captured; 404 with
+            `X-Memory-Card: absent` when the slot is empty.
     """
     card, marker, _ = _memory_card(emulator, platform)
     # The session lock keeps an activate from launching over the capture, the
@@ -2943,7 +2990,7 @@ async def get_memory_card(
             )
             raise HTTPException(status_code=409, detail="a memory card operation is in progress")
         try:
-            _refuse_while_session_active("capture")
+            _refuse_while_game_running("capture")
             result = await anyio.to_thread.run_sync(memcard.build_archive, card, marker)
         finally:
             memcard.LOCK.release()
@@ -2992,8 +3039,9 @@ async def put_memory_card(
         HTTPException: 403 on a bad secret; 422 for an unknown emulator; 400
             when it has no memory card, the body is empty or the archive is
             rejected; 413 when the body exceeds SAVE_FILE_MAX_BYTES; 409 when
-            another card or session operation is in flight or a session is
-            active; 500 when the body cannot be staged on disk.
+            another card or session operation is in flight, a game is running
+            or the last game's emulator is still running; 500 when the body
+            cannot be staged on disk.
     """
     card, marker, arrange = _memory_card(emulator, platform)
 
@@ -3023,7 +3071,7 @@ async def put_memory_card(
                 )
                 raise HTTPException(status_code=409, detail="a memory card operation is in progress")
             try:
-                _refuse_while_session_active("replace")
+                _refuse_while_game_running("replace")
                 content = await anyio.to_thread.run_sync(tmp.read_bytes)
                 result = await anyio.to_thread.run_sync(
                     memcard.replace, card, content, marker, arrange

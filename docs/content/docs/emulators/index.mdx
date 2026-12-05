@@ -33,10 +33,10 @@ and [wiring it into RomM](/docs/container#wiring-it-into-romm).
 
 The "Game swap" column is the status response's `supports_game_swap`:
 whether the running game can be [swapped for another](/docs/api/swap)
-without ending the room. It needs save states, and it's only switched on for
-an emulator once its game-swap save-integrity check passes. RetroArch (on every core that saves states) and PCSX2 are the
-first two; "pending QA" means the flag is on in code but the live check is
-still open.
+without ending the room. It needs save states. It's on for RetroArch (on
+every core that saves states) and PCSX2, and off for everything else.
+"Pending QA" means the flag is on but the live save-integrity check for
+that emulator is still open.
 
 The "Save states" column above is what the broker's status response reports
 as `supports_states`. When it's off, the emulator can't save or load state

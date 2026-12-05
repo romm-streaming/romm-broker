@@ -49,9 +49,8 @@ Shape:
 ```
 
 `id` is the room id RomM assigned and never changes for the room's life.
-`game_id` names one game in it: the room id for the first game, so a session
-that never swaps names its archive and its upload exactly as before, and
-`<room id>-g<n>` for the n-th game swapped in after it.
+`game_id` names one game in it: the first game's `game_id` is the room id,
+and the n-th game swapped in after it is `<room id>-g<n>`.
 
 `token` is each seat's bearer credential; `public_id` is a non-sensitive
 stand-in safe to broadcast to the room in its place (see `broadcast_state`).
@@ -75,8 +74,10 @@ game for the read routes to find the file. Dropped at the next launch.
 LAST_OUTCOME: Optional[dict[str, Any]] = None
 """How the last exit of this broker process ended.
 
-`{"session_id", "ended_at", "duration_s", "state_saved", "dump_error",
-"upload", "archive_path"}`, where `upload` is the exit report's upload mode.
+`{"session_id", "game_id", "ended_at", "duration_s", "state_saved",
+"dump_error", "upload", "archive_path"}`, where `upload` is the exit report's
+upload mode. A swap-out counts as an exit; an exit between two games of a
+swap has no game to record and leaves this as the swap-out wrote it.
 
 Unlike `LAST_EXIT` it survives the next activate, so a save archive that never
 reached RomM stays visible on the status route until another exit replaces it.
@@ -162,9 +163,7 @@ def _game_id(room_id: str, seq: int) -> str:
 def new_game(payload: dict[str, Any], emulator_obj: "Emulator", rom_file: Optional[str]) -> dict[str, Any]:
     """Put a fresh game into the active room, built from a launch payload.
 
-    The previous game's state is about to be cleared off the working slot, and
-    serving it under this game's rom would file it against the wrong game, so
-    `LAST_EXIT` goes before the new game is built.
+    `LAST_EXIT` is dropped first, so the previous game's state is never served under this game's rom.
 
     Args:
         payload: The activate or swap-in request body; `emulator` is required,
@@ -265,17 +264,36 @@ def drop_game() -> None:
         SESSION["phase"] = PHASE_SWAPPING
 
 
-def retire_game() -> None:
+def is_swapping() -> bool:
+    """Whether the active room is between a swap-out and its swap-in.
+
+    Returns:
+        True when a room is active, in the swapping phase and has no game.
+    """
+    return (
+        SESSION is not None
+        and bool(SESSION.get("active"))
+        and SESSION.get("phase") == PHASE_SWAPPING
+        and SESSION.get("game") is None
+    )
+
+
+def retire_game(swapping: bool = False) -> None:
     """End the room's game, keeping what the state routes still have to answer with.
 
     Exit and swap-out capture a state and then stop the emulator, but RomM only
     asks for that state once the teardown has replied, so the emulator is kept
     in `LAST_EXIT` for the read routes. Nothing here can be played, written to
-    or resumed. The room itself is left as it is.
+    or resumed. The room itself stays.
+
+    Args:
+        swapping: Leave the room in the swapping phase, waiting for the next game.
     """
     global LAST_EXIT
     if SESSION is None:
         return
+    if swapping:
+        SESSION["phase"] = PHASE_SWAPPING
     game = SESSION.get("game")
     if game is not None:
         LAST_EXIT = {

@@ -989,9 +989,10 @@ class Emulator:
     """Whether a game on this emulator can be swapped for another inside the same room.
 
     The swap-out saves a state with the game running, then stops it the way
-    exit does, so this only counts together with `supports_states`. Off until
-    the emulator's row in the game-swap save-integrity matrix passes, so the
-    swap-out route refuses it and RomM disables its picker with a reason.
+    exit does, so this only counts together with `supports_states`. Off by
+    default: the swap-out route refuses it and RomM disables its picker with a
+    reason. On for RetroArch and PCSX2, whose live save-integrity check is
+    still pending.
     """
     supports_menu: bool = False
     """Whether the room can open and close the emulator's own menu.

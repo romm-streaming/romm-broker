@@ -69,7 +69,7 @@ swapped in.
 | Answer | Meaning |
 | --- | --- |
 | `200` | Launching in the same room. |
-| `409` | No session, or the room isn't between two games (swap out first), or another session operation is running. |
+| `409` | No session, the room isn't between two games (swap out first), the last game's emulator is still running, or another session operation is running. |
 | other | Anything [activate](/docs/api/activate) refuses with. The room stays waiting, so RomM can try another game or exit. |
 
 ## While a swap is in progress
@@ -80,7 +80,8 @@ Between `swap-out` and `swap-in`:
   `PUT state-file` and a second `swap-out` answer `409`.
 - The memory-card routes are open, since nothing is running: RomM evacuates
   the old game's card and lays down the next one's here, the same as around
-  an exit and an activate.
+  an exit and an activate. If the old game's emulator outlived its stop, they
+  answer `409` instead, and so does `swap-in`.
 - `exit` ends the room. There's no game to save, so it saves nothing.
 - If no game is swapped in within `BROKER_GAME_SWAP_TIMEOUT` seconds (default
   `600`), the broker ends the room by itself.
@@ -103,19 +104,20 @@ Each step is broadcast to everyone in the room on the room websocket:
 
 `rom_name` is the rom's name from RomM, or the emulator's display name, or
 `null` when neither is known. `game_running` says whether a game is playing
-once that step is done, which is whether the room should show its
-"switching game" overlay (`false`) or not (`true`). The message carries no
-paths, ids or error text, since anonymous invite guests receive it too.
+once that step is done, so a room page can tell the two `failed` cases apart
+and know whether to show a game or a "switching game" state. The message
+carries no paths, ids or error text, since anonymous invite guests receive
+it too.
 
 The room's `GET /api/session/context` also carries `phase`, so a page
-loaded mid-swap knows to show the overlay.
+loaded mid-swap can tell that no game is running yet.
 
 ## Game ids
 
 `session_id` is the room's id and never changes. Each game in it gets a
 `game_id`: the room id itself for the first game, then `<room id>-g1`,
 `<room id>-g2` and so on for each game swapped in. A session that never
-swaps therefore names everything exactly as before.
+swaps therefore names its archive after the room id.
 
 The `game_id` names the save archive (`<game_id>-<time>.zip`) and is sent as
 `session_id` in the upload, alongside the outgoing game's `rom_id`; a game
@@ -125,7 +127,7 @@ after the first also sends `room_id`. Exit and swap-out reports and
 ## Which emulators can swap
 
 `supports_game_swap` on the [status](/docs/api/status) route says whether the
-running game can be swapped out. It's only on for emulators whose game-swap
-save-integrity check has passed, and only together with save states. See the
-[support matrix](/docs/emulators). RomM shows its picker disabled, with a
-reason, when it's off.
+running game can be swapped out. It's on for RetroArch (on every core that
+saves states) and PCSX2, with their live save-integrity check still pending,
+and off for every other emulator. See the [support matrix](/docs/emulators).
+RomM shows its picker disabled, with a reason, when it's off.

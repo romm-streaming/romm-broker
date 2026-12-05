@@ -2706,7 +2706,7 @@ class Retroarch(Emulator):
     supports_disc_swap = True
     """Discs are swapped through RetroArch's virtual tray."""
     supports_game_swap = True
-    """A game can be swapped out in the room, on every core that saves states (romm-broker#107)."""
+    """A game can be swapped out in the room, on every core that saves states."""
     supports_menu = True
     """The Quick Menu is toggled over stdin with `MENU_TOGGLE`."""
     supports_settings_reset = True

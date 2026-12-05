@@ -103,8 +103,8 @@ class Desktop(Emulator):
 
     The session outlives the shell process: quitting the desktop from the GUI
     ends it and leaves its apps running, and `/proc` only holds an environment
-    for as long as its process lives. The broker keeps one launcher per session
-    (`sess["emulator_obj"]`), so what `launch` recorded is still here at `stop`.
+    for as long as its process lives. The broker keeps one launcher per game
+    (`sess["game"]["emulator_obj"]`), so what `launch` recorded is still here at `stop`.
     """
     _switched: bool = False
     """Whether `launch` switched selkies to the desktop rather than starting a shell."""
