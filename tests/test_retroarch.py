@@ -791,6 +791,65 @@ class TestCoreOptions:
 
         assert "puae_model" not in path.read_text()
 
+    def test_a_player_value_survives_a_launch_of_its_own_platform(self) -> None:
+        """A melonDS DS option the player set in the Quick Menu is still there after an nds launch."""
+        retroarch.CORE_OPTIONS_CFG.write_text('melonds_console_mode = "dsi"\n')
+
+        path = _write_launch_core_options("nds")
+
+        assert 'melonds_console_mode = "dsi"' in path.read_text()
+
+    def test_a_launch_with_no_options_file_creates_it_with_the_seeds(self) -> None:
+        """An nds launch with no options file yet writes one holding only the mic seed."""
+        path = _write_launch_core_options("nds")
+
+        assert path.read_text() == 'melonds_mic_input = "blow"\n'
+
+    def test_another_core_s_option_survives_a_launch_of_a_different_core(self) -> None:
+        """A VICE option written by a C64 session is still there after an nds launch."""
+        retroarch.CORE_OPTIONS_CFG.write_text('vice_floppy_write_protection = "disabled"\n')
+
+        path = _write_launch_core_options("nds")
+
+        assert 'vice_floppy_write_protection = "disabled"' in path.read_text()
+
+    @pytest.mark.parametrize("platform", ["nds", "nintendo-dsi"])
+    def test_a_fresh_ds_launch_seeds_the_blow_mic(self, platform: str) -> None:
+        """The DS core gets the looped blow sound as its mic, since the stream carries no microphone."""
+        path = _write_launch_core_options(platform)
+
+        assert 'melonds_mic_input = "blow"' in path.read_text()
+
+    @pytest.mark.parametrize("platform", ["nds", "nintendo-dsi"])
+    def test_a_player_mic_choice_wins_over_the_seed(self, platform: str) -> None:
+        """A mic mode the player picked is kept rather than reset to the seed."""
+        retroarch.CORE_OPTIONS_CFG.write_text('melonds_mic_input = "noise"\n')
+
+        path = _write_launch_core_options(platform)
+
+        cfg = path.read_text()
+        assert 'melonds_mic_input = "noise"' in cfg
+        assert "blow" not in cfg
+
+    def test_a_player_change_to_a_pinned_key_is_reset_to_the_pin(self) -> None:
+        """A player's change to a key the launching platform pins is overwritten by the pin."""
+        retroarch.CORE_OPTIONS_CFG.write_text('puae_floppy_write_redirect = "disabled"\n')
+
+        path = _write_launch_core_options("amiga")
+
+        assert 'puae_floppy_write_redirect = "enabled"' in path.read_text()
+
+
+def test_pinned_keys_are_exactly_the_platform_core_options_keys() -> None:
+    """Every broker-owned key comes from some platform's or alternate's core_options, and none is missed."""
+    expected = set()
+    for info in retroarch.PLATFORMS.values():
+        for profile in (info, *info.get("alternates", {}).values()):
+            expected |= set(profile.get("core_options", {}))
+
+    assert retroarch._PINNED_KEYS == expected
+    assert {"puae_model", "puae_floppy_write_redirect", "flycast_per_content_vmus"} <= retroarch._PINNED_KEYS
+
 
 class TestResolveCoreOptions:
     """Merging a platform's hard-pinned core options over its one-time seed defaults."""
@@ -841,6 +900,70 @@ class TestResolveCoreOptions:
         )
 
         assert resolved == {"hatari_floppy_write_protection": "on", "some_option": "on"}
+
+    def test_an_unknown_key_is_kept_with_no_seeds_and_no_pins(self) -> None:
+        """A key the platform neither seeds nor pins is carried over from the file."""
+        retroarch.CORE_OPTIONS_CFG.write_text('melonds_console_mode = "dsi"\n')
+
+        resolved = retroarch._resolve_core_options({}, {})
+
+        assert resolved == {"melonds_console_mode": "dsi"}
+
+    def test_an_unknown_key_is_kept_alongside_a_seed_and_a_pin(self) -> None:
+        """Seeds and pins are added to, not substituted for, the keys already on disk."""
+        retroarch.CORE_OPTIONS_CFG.write_text('melonds_console_mode = "dsi"\n')
+
+        resolved = retroarch._resolve_core_options(
+            {"puae_model": "CDTV"}, {"hatari_floppy_write_protection": "on"}
+        )
+
+        assert resolved == {
+            "melonds_console_mode": "dsi",
+            "hatari_floppy_write_protection": "on",
+            "puae_model": "CDTV",
+        }
+
+    def test_a_pin_overrides_a_player_value_on_disk(self) -> None:
+        """A pinned key takes the pin even when the file holds the player's own value."""
+        retroarch.CORE_OPTIONS_CFG.write_text('puae_floppy_write_redirect = "disabled"\n')
+
+        resolved = retroarch._resolve_core_options({"puae_floppy_write_redirect": "enabled"}, {})
+
+        assert resolved == {"puae_floppy_write_redirect": "enabled"}
+
+    def test_a_broker_owned_key_the_platform_does_not_pin_is_dropped(self) -> None:
+        """Another platform's pin is dropped, while the player's other keys stay."""
+        retroarch.CORE_OPTIONS_CFG.write_text('puae_model = "CDTV"\nmelonds_console_mode = "dsi"\n')
+
+        resolved = retroarch._resolve_core_options({}, {}, frozenset({"puae_model"}))
+
+        assert resolved == {"melonds_console_mode": "dsi"}
+
+    def test_a_broker_owned_key_the_platform_pins_is_kept(self) -> None:
+        """A broker-owned key the launching platform pins comes through with the pin."""
+        retroarch.CORE_OPTIONS_CFG.write_text('puae_model = "A500"\n')
+
+        resolved = retroarch._resolve_core_options(
+            {"puae_model": "CDTV"}, {}, frozenset({"puae_model"})
+        )
+
+        assert resolved == {"puae_model": "CDTV"}
+
+    def test_malformed_lines_are_skipped_and_quotes_stripped(self) -> None:
+        """A line without `=` is ignored; a value is split on the first `=` and unquoted."""
+        retroarch.CORE_OPTIONS_CFG.write_text(
+            '# comment\n\nmelonds_console_mode = "dsi"\nodd_key=a=b\n'
+        )
+
+        resolved = retroarch._resolve_core_options({}, {})
+
+        assert resolved == {"melonds_console_mode": "dsi", "odd_key": "a=b"}
+
+    def test_file_order_is_preserved(self) -> None:
+        """Keys already on disk keep their order, so the rewritten file diffs cleanly."""
+        retroarch.CORE_OPTIONS_CFG.write_text('b_key = "1"\na_key = "2"\n')
+
+        assert list(retroarch._resolve_core_options({}, {})) == ["b_key", "a_key"]
 
 
 def test_extensions_and_save_subtrees_survive_the_load_as_tuples() -> None:

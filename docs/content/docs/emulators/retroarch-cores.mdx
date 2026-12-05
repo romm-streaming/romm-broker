@@ -253,6 +253,36 @@ scope it per game. The broker symlinks that fixed path into `SAVE_DIR`
 (`save_links` in the platform table), which brings it under the same
 per-game archive isolation as everything else.
 
+### Core options a player changes
+
+Every core shares one options file per broker instance,
+`broker-core-options.cfg` under `RETROARCH_DATA_DIR`, and RetroArch saves
+Quick Menu core option changes back into it. The broker keeps that file
+between launches: a core option a player changes in the Quick Menu is still
+set at the next launch, on that platform or after a game on another core.
+Options are kept per broker instance, not per RomM user, so the next player
+on the same instance gets them too.
+
+A few keys are broker-owned and are reset on every launch: on a platform that
+pins them they get the pinned value, and on any other platform they are
+removed, so the core uses its own default. Today these are
+`flycast_per_content_vmus` (`dc`), `puae_floppy_write_redirect` (`amiga`) and
+`puae_model` (`commodore-cdtv`, so a CD32 launch after a CDTV one does not
+boot as a CDTV). A Quick Menu change to one of them lasts only until the
+next launch.
+
+Seeds (`core_option_seeds`, below) are only defaults: they apply while the
+key is missing from the file, and a value a player picks afterwards is kept.
+
+### Nintendo DS microphone
+
+The stream carries no microphone, and melonDS DS defaults its mic input to
+the host microphone, which reads as silence here. On `nds` and
+`nintendo-dsi` the broker seeds `melonds_mic_input` to `blow`, a looped
+blowing sound, so games that ask the player to blow into the mic can be
+played; the core's mic button (hold by default) decides when it reaches the
+game. A player can pick another mode in the Quick Menu and it is kept.
+
 ### VICE and Hatari floppy write protection
 
 Unlike PUAE, neither VICE (`c64`, `c-plus-4`, `vic-20`) nor Hatari
