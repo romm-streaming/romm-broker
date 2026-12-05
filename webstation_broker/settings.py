@@ -238,6 +238,31 @@ broker copies each file to where the launched emulator looks for it. Off, the
 list is ignored and firmware is set up by hand, as before.
 """
 
+
+def _fallback_dirs(raw: str) -> tuple[str, ...]:
+    """Split `FIRMWARE_FALLBACK_DIRS` into its folder templates.
+
+    Args:
+        raw: The raw value, comma separated.
+
+    Returns:
+        Each non-empty template, stripped, in order.
+    """
+    return tuple(part.strip() for part in raw.split(",") if part.strip())
+
+
+FIRMWARE_FALLBACK_DIRS = _fallback_dirs(os.environ.get("FIRMWARE_FALLBACK_DIRS", ""))
+"""Library folders read for firmware when RomM sends no list, from `FIRMWARE_FALLBACK_DIRS` (default none).
+
+A stopgap for a RomM that does not send `firmware` on activate yet. Comma
+separated folders under `ROM_ROOT`, `{platform}` standing for the launched
+rom's platform slug, such as `library/bios/{platform},library/{platform}/bios`.
+The first one that exists is read and its files are placed as if RomM had
+listed them. A request that carries a `firmware` list never uses it. Empty,
+the default, turns it off.
+"""
+
+
 _MAX_SECONDS = 86400.0
 """Upper bound `_positive_seconds` accepts, a day; `inf` would turn every timeout off."""
 

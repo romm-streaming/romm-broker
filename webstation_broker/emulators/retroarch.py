@@ -253,6 +253,19 @@ CORE_OPTIONS_CFG = RA_DATA_DIR / "broker-core-options.cfg"
 instance: each launch keeps every key already in it (the player's Quick Menu
 changes), drops the broker-owned `_PINNED_KEYS` the launching platform does
 not pin, and applies that platform's seeds and pins; see `_resolve_core_options`.
+A pending `CORE_OPTIONS_RESET_MARKER` makes the next launch start it fresh.
+"""
+CORE_OPTIONS_RESET_MARKER = RA_DATA_DIR / "broker-core-options.reset"
+"""The room's request to reset every core option, `broker-core-options.reset` under `RA_DATA_DIR`.
+
+Created by `Retroarch.request_settings_reset`, consumed (always removed) by the
+next `_pin_core_options`, which moves `CORE_OPTIONS_CFG` to `CORE_OPTIONS_BACKUP`
+and writes only the launching platform's seeds and pins.
+"""
+CORE_OPTIONS_BACKUP = RA_DATA_DIR / "broker-core-options.cfg.bak"
+"""The options file a reset replaced, `broker-core-options.cfg.bak` under `RA_DATA_DIR`.
+
+Only the last reset's file is kept; an older backup is replaced.
 """
 RA_LOG_PATH = Path(os.environ.get("RETROARCH_LOG_PATH", "/config/retroarch.log"))
 """Where RetroArch's stderr is appended, from `RETROARCH_LOG_PATH` (default `/config/retroarch.log`)."""
@@ -1088,7 +1101,10 @@ def _read_core_options() -> dict[str, str]:
 
 
 def _resolve_core_options(
-    options: dict[str, str], seeds: dict[str, str], broker_owned: frozenset[str] = frozenset()
+    options: dict[str, str],
+    seeds: dict[str, str],
+    broker_owned: frozenset[str] = frozenset(),
+    fresh: bool = False,
 ) -> dict[str, str]:
     """Merge a platform's pins and seeds into the options already on disk.
 
@@ -1107,11 +1123,15 @@ def _resolve_core_options(
             currently absent from `CORE_OPTIONS_CFG`.
         broker_owned: Keys some platform pins (`_PINNED_KEYS`); dropped from
             the file unless `options` pins them for this launch.
+        fresh: Ignore `CORE_OPTIONS_CFG` entirely, so the result is only the
+            seeds and the pins; every other key falls back to the core's own
+            default. Set by a reset.
 
     Returns:
         The full option map to pass to `_write_core_options`.
     """
-    resolved = {key: value for key, value in _read_core_options().items() if key not in broker_owned}
+    existing = {} if fresh else _read_core_options()
+    resolved = {key: value for key, value in existing.items() if key not in broker_owned}
     for key, default in seeds.items():
         resolved.setdefault(key, default)
     resolved.update(options)
@@ -1148,17 +1168,47 @@ def _pin_core_options(info: Mapping[str, Any]) -> Path:
     broker-owned `_PINNED_KEYS` this profile does not pin; see
     `_resolve_core_options`.
 
+    When `CORE_OPTIONS_RESET_MARKER` exists, the room asked for a reset: the
+    current file is moved to `CORE_OPTIONS_BACKUP` (replacing an older one) and
+    the new file holds only this profile's seeds and pins. A backup that cannot
+    be written is logged and the reset goes ahead anyway, so the player still
+    gets the defaults. The marker is removed after the attempt whatever
+    happened, so a failed launch never resets again on every later one. The
+    reset is applied here and not when it is requested because RetroArch
+    rewrites `CORE_OPTIONS_CFG` itself when the running core unloads
+    (`global_core_options`). Nothing but `CORE_OPTIONS_CFG` is touched: not
+    the user's `retroarch.cfg`, `BROKER_CFG`, overrides, remaps or shaders.
+
     Args:
         info: The launch profile, read for `core_options` and `core_option_seeds`.
 
     Returns:
         The path of the written file, `CORE_OPTIONS_CFG`.
     """
-    return _write_core_options(
-        _resolve_core_options(
-            info.get("core_options", {}), info.get("core_option_seeds", {}), _PINNED_KEYS
-        )
-    )
+    options = info.get("core_options", {})
+    seeds = info.get("core_option_seeds", {})
+    if not CORE_OPTIONS_RESET_MARKER.exists():
+        return _write_core_options(_resolve_core_options(options, seeds, _PINNED_KEYS))
+    try:
+        try:
+            os.replace(CORE_OPTIONS_CFG, CORE_OPTIONS_BACKUP)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            log.error(
+                "retroarch: could not back up %s to %s before the reset: %s",
+                CORE_OPTIONS_CFG,
+                CORE_OPTIONS_BACKUP,
+                exc,
+            )
+        path = _write_core_options(_resolve_core_options(options, seeds, _PINNED_KEYS, fresh=True))
+        log.info("retroarch: core options reset to defaults (backup at %s)", CORE_OPTIONS_BACKUP)
+        return path
+    finally:
+        try:
+            CORE_OPTIONS_RESET_MARKER.unlink(missing_ok=True)
+        except OSError as exc:
+            log.error("retroarch: could not remove %s: %s", CORE_OPTIONS_RESET_MARKER, exc)
 
 
 def _write_broker_cfg() -> Path:
@@ -2672,6 +2722,8 @@ class Retroarch(Emulator):
         state_subtrees: `states`, where savestates land.
         supports_disc_swap: On; discs are swapped through the virtual tray.
         supports_menu: On; the Quick Menu is toggled over stdin.
+        supports_settings_reset: On; a reset is applied to `CORE_OPTIONS_CFG`
+            at the next launch.
         state_slot: `STATE_SLOT`, the one slot the broker works in.
         state_dir: `STATE_DIR`, the broker-managed savestate directory.
         clears_stale_saves: On; activate empties the platform's save subtrees.
@@ -2694,6 +2746,8 @@ class Retroarch(Emulator):
     """Discs are swapped through RetroArch's virtual tray."""
     supports_menu = True
     """The Quick Menu is toggled over stdin with `MENU_TOGGLE`."""
+    supports_settings_reset = True
+    """Core options are reset by `CORE_OPTIONS_RESET_MARKER` at the next launch."""
     state_slot = STATE_SLOT
     """The one slot the broker works in."""
     state_dir = STATE_DIR
@@ -4096,6 +4150,27 @@ class Retroarch(Emulator):
             return self._write_cmd("MENU_TOGGLE")
         finally:
             self._disc_lock.release()
+
+    def request_settings_reset(self) -> None:
+        """Create `CORE_OPTIONS_RESET_MARKER`, so the next launch resets every core option.
+
+        The running game is not touched; `_pin_core_options` applies the reset
+        when the next game starts. Asking twice is the same as asking once.
+
+        Raises:
+            OSError: When the marker cannot be written.
+        """
+        CORE_OPTIONS_RESET_MARKER.parent.mkdir(parents=True, exist_ok=True)
+        CORE_OPTIONS_RESET_MARKER.touch()
+        log.info("retroarch: core options reset requested for the next launch")
+
+    def settings_reset_pending(self) -> bool:
+        """Report whether `CORE_OPTIONS_RESET_MARKER` is waiting for the next launch.
+
+        Returns:
+            True while the marker exists.
+        """
+        return CORE_OPTIONS_RESET_MARKER.exists()
 
     def load_state(self, slot: int) -> bool:
         """Take `_disc_lock` and load `STATE_SLOT`, confirming the state was read.
