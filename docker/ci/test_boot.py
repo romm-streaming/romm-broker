@@ -125,6 +125,11 @@ def test_build_version_file(station: Station) -> None:
     assert re.search(r"romm-broker:\s+\S+", r.stdout), r.stdout
 
 
+def test_selkies_framerate_default(station: Station) -> None:
+    value = station.sh("cat /run/s6/container_environment/SELKIES_FRAMERATE").strip()
+    assert value == "60,30-60", value
+
+
 def test_broker_package_installed(station: Station) -> None:
     out = station.sh("pip show webstation-broker 2>/dev/null | awk '/^Version:/ {print $2}'")
     assert re.fullmatch(r"\d+\.\d+\.\d+", out.strip()), f"unexpected broker version {out!r}"

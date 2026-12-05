@@ -360,6 +360,7 @@ LABEL io.romm-streaming.webstation.broker-ref="${BROKER_RELEASE}"
 
 ENV TITLE="Webstation" \
     SELKIES_RATE_CONTROL_MODE=cbr \
+    SELKIES_FRAMERATE="60,30-60" \
     PIXELFLUX_WAYLAND=true \
     SUBFOLDER="/streaming/" \
     DOOMWADDIR="/config"
