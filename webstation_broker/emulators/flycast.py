@@ -11,12 +11,13 @@ graceful-shutdown path is SDL_QUIT (a window close request), which
 Getting a real SDL_QUIT out of it takes more than an xdotool window-close
 command: `windowclose` is a raw XDestroyWindow, which never reaches SDL's own
 event loop, and `windowquit`'s `_NET_CLOSE_WINDOW` is sent to the root window
-for a window manager to pick up, but this container's compositor (labwc, on
-wlroots) has no handler for that message at all, only for its own internal
-Close action. That action is what actually sends a real WM_DELETE_WINDOW to
-the window (wlroots' `wlr_xwayland_surface_close()`), and the only way to
-reach it externally is the same keybind a player would use: Alt+F4, which
-labwc's default config binds to Close. `stop()` therefore activates the
+for a window manager to pick up, and the session's compositor has no handler
+for that message, only for its own internal Close action. That action is what
+actually sends a real WM_DELETE_WINDOW to the window, and the only way to
+reach it externally is the same keybind a player would use: Alt+F4, which the
+compositor's default keybinds map to Close (selkies' built-in window manager
+does, unless its keybinds are turned off or rebound; so did labwc in older
+images). `stop()` therefore activates the
 window and sends that keypress, exactly the hotkey-injection shape
 dolphin.py/ppsspp.py already use for their own hotkeys, before falling back
 to the base SIGTERM->SIGKILL, the same graceful-trigger-then-escalate shape
@@ -753,7 +754,7 @@ class Flycast(Emulator):
         """Activate the emulator's own window and send it Alt+F4.
 
         The keystroke goes through XTEST (no `key --window`) on purpose:
-        Alt+F4 is a labwc keybind, and the compositor only acts on input that
+        Alt+F4 is a compositor keybind, and the compositor only acts on input that
         reaches the seat, so a synthetic event delivered straight to the
         client window would never fire its Close action and flycast would
         never see SDL_QUIT. XTEST lands on whatever holds focus, so focus is
