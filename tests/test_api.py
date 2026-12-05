@@ -2001,6 +2001,178 @@ class TestMenuToggle:
         assert "supportsMenu" not in ctx
 
 
+class TestCoreOptionsResetRoute:
+    """POST /retroarch/reset-options, the room's button to reset core options."""
+
+    URL = f"{API}/retroarch/reset-options"
+    """The route under test."""
+
+    def _session(self, secret_client: TestClient, broker_dirs: dict[str, Path]) -> str:
+        """Activate a session on the secret-guarded client, then drop the secret.
+
+        Args:
+            secret_client: The client guarded by the broker secret.
+            broker_dirs: The redirected ROM root and archive directories.
+
+        Returns:
+            The controller token.
+        """
+        secret_client.headers["X-Broker-Secret"] = "s3cret"
+        token = _activate(secret_client, broker_dirs).json()["url"].split("token=")[1]
+        del secret_client.headers["X-Broker-Secret"]
+        return token
+
+    def test_the_controller_token_is_accepted(
+        self, secret_client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator]
+    ) -> None:
+        """The controller's own token asks for the reset; the answer is 202 pending."""
+        token = self._session(secret_client, broker_dirs)
+
+        r = secret_client.post(self.URL, params={"token": token})
+
+        assert r.status_code == 202
+        assert r.json() == {"status": "pending"}
+        assert fake_emulator[0].reset_requests == 1
+
+    def test_the_broker_secret_is_accepted(
+        self, secret_client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator]
+    ) -> None:
+        """RomM's secret is accepted the same way it is on the menu route."""
+        self._session(secret_client, broker_dirs)
+
+        r = secret_client.post(self.URL, headers={"X-Broker-Secret": "s3cret"})
+
+        assert r.status_code == 202
+        assert fake_emulator[0].reset_requests == 1
+
+    def test_a_stopped_emulator_still_takes_the_request(
+        self, secret_client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator]
+    ) -> None:
+        """The request only leaves a marker, so the process need not be running."""
+        token = self._session(secret_client, broker_dirs)
+        fake_emulator[0].running = False
+
+        assert secret_client.post(self.URL, params={"token": token}).status_code == 202
+
+    @pytest.mark.parametrize("permission", ["participant", "readonly"])
+    def test_a_viewer_token_is_refused(
+        self,
+        secret_client: TestClient,
+        broker_dirs: dict[str, Path],
+        fake_emulator: list[FakeEmulator],
+        permission: str,
+    ) -> None:
+        """A viewer's seat token, even one with input, cannot reset shared options.
+
+        Args:
+            secret_client: The client guarded by the broker secret.
+            broker_dirs: The redirected ROM root and archive directories.
+            fake_emulator: The fake the session runs.
+            permission: The viewer's seat permission.
+        """
+        self._session(secret_client, broker_dirs)
+        url = secret_client.post(
+            f"{API}/session/join",
+            headers={"X-Broker-Secret": "s3cret"},
+            json={"user": {"id": 7, "username": "bo"}, "permission": permission},
+        ).json()["url"]
+
+        r = secret_client.post(self.URL, params={"token": url.split("token=")[1]})
+
+        assert r.status_code == 403
+        assert fake_emulator[0].reset_requests == 0
+
+    @pytest.mark.parametrize("params", [{}, {"token": "made-up"}])
+    def test_no_credential_is_refused(
+        self,
+        secret_client: TestClient,
+        broker_dirs: dict[str, Path],
+        fake_emulator: list[FakeEmulator],
+        params: dict[str, str],
+    ) -> None:
+        """Neither a controller token nor the secret is a 403.
+
+        Args:
+            secret_client: The client guarded by the broker secret.
+            broker_dirs: The redirected ROM root and archive directories.
+            fake_emulator: The fake the session runs.
+            params: The query the request carries.
+        """
+        self._session(secret_client, broker_dirs)
+
+        assert secret_client.post(self.URL, params=params).status_code == 403
+        assert fake_emulator[0].reset_requests == 0
+
+    def test_an_emulator_without_core_options_is_refused(
+        self, secret_client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator]
+    ) -> None:
+        """An emulator that never opted in is a 400, and nothing is recorded."""
+        token = self._session(secret_client, broker_dirs)
+        fake_emulator[0].supports_settings_reset = False
+
+        r = secret_client.post(self.URL, params={"token": token})
+
+        assert r.status_code == 400
+        assert r.json()["detail"] == "emulator has no core options to reset"
+        assert fake_emulator[0].reset_requests == 0
+
+    def test_no_session_is_a_conflict(self, secret_client: TestClient) -> None:
+        """No session is a 409, once the secret is through."""
+        r = secret_client.post(self.URL, headers={"X-Broker-Secret": "s3cret"})
+
+        assert r.status_code == 409
+
+    def test_a_busy_session_is_a_conflict(
+        self, secret_client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator]
+    ) -> None:
+        """The request waits its turn behind exit and activate like every session operation."""
+        token = self._session(secret_client, broker_dirs)
+        assert api._SESSION_LOCK.acquire(blocking=False)
+        try:
+            r = secret_client.post(self.URL, params={"token": token})
+        finally:
+            api._SESSION_LOCK.release()
+
+        assert r.status_code == 409
+        assert fake_emulator[0].reset_requests == 0
+
+    def test_a_request_that_cannot_be_recorded_is_a_server_error(
+        self, secret_client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator]
+    ) -> None:
+        """A marker write failure is a 500, not a false pending."""
+        token = self._session(secret_client, broker_dirs)
+        fake_emulator[0].reset_fails = True
+
+        assert secret_client.post(self.URL, params={"token": token}).status_code == 500
+
+    def test_context_carries_both_flags(
+        self, secret_client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator]
+    ) -> None:
+        """The room learns whether to show the button and whether a reset is waiting."""
+        token = self._session(secret_client, broker_dirs)
+
+        before = secret_client.get(f"{API}/session/context", params={"token": token}).json()
+        secret_client.post(self.URL, params={"token": token})
+        after = secret_client.get(f"{API}/session/context", params={"token": token}).json()
+
+        assert before["supportsSettingsReset"] is True
+        assert before["settingsResetPending"] is False
+        assert after["settingsResetPending"] is True
+
+    def test_context_flags_are_false_for_an_emulator_without_core_options(
+        self, secret_client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator]
+    ) -> None:
+        """An emulator that never opted in reports neither the button nor a pending reset."""
+        token = self._session(secret_client, broker_dirs)
+        fake_emulator[0].supports_settings_reset = False
+        fake_emulator[0].reset_requests = 1
+
+        ctx = secret_client.get(f"{API}/session/context", params={"token": token}).json()
+
+        assert ctx["supportsSettingsReset"] is False
+        assert ctx["settingsResetPending"] is False
+
+
 class _RoomSocket:
     """A stand-in for a seated member's room socket that records what it is sent.
 
@@ -3863,6 +4035,7 @@ _SECRET_GATED = [
     ("POST", "/session/join"),
     ("POST", "/session/exit"),
     ("POST", "/session/menu"),
+    ("POST", "/retroarch/reset-options"),
     ("POST", "/session/save-state"),
     ("POST", "/session/load-state"),
     ("POST", "/session/swap-disc"),
@@ -3905,6 +4078,7 @@ _OPEN_ROUTES = {
     "/api/session/invite",
     "/api/session/exit",
     "/api/session/menu",
+    "/api/retroarch/reset-options",
     "/api/session/context",
     "/ws/room",
 }

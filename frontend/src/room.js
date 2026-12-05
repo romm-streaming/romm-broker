@@ -8,6 +8,7 @@ import {
     parseTouchOpacity,
 } from './touchOpacity.js';
 import { showsMenuButton, toggleEmulatorMenu } from './emulatorMenu.js';
+import { showsResetButton, requestCoreOptionsReset } from './coreOptionsReset.js';
 import { slotsOf } from './gamepadSlots.js';
 
 // ---------------------------------------------------------------------------
@@ -3698,6 +3699,72 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
     window.addEventListener('resize', () => {
         if (isTouchOpacityOpen()) placeTouchOpacityPopover();
+    });
+
+    // Resets the emulator's core options at the next launch. Controller only,
+    // confirmed inline (no window.confirm) because the options are shared by
+    // everyone who plays on this host.
+    const resetBtn = document.getElementById('core-options-reset-btn');
+    const resetPopover = document.getElementById('core-options-reset-popover');
+    const resetConfirmBtn = document.getElementById('core-options-reset-confirm');
+    const resetCancelBtn = document.getElementById('core-options-reset-cancel');
+    const isResetPopoverOpen = () => !resetPopover.classList.contains('hidden');
+    const placeResetPopover = () => {
+        const btn = resetBtn.getBoundingClientRect();
+        const width = resetPopover.offsetWidth;
+        const fitsRight = btn.right + POPOVER_GAP + width + POPOVER_GAP <= window.innerWidth;
+        const left = fitsRight ? btn.right + POPOVER_GAP : btn.left - POPOVER_GAP - width;
+        resetPopover.style.left = `${Math.max(POPOVER_GAP, left)}px`;
+        resetPopover.style.bottom = `${Math.max(POPOVER_GAP, window.innerHeight - btn.bottom)}px`;
+    };
+    const setResetPopover = (open) => {
+        resetPopover.classList.toggle('hidden', !open);
+        resetBtn.setAttribute('aria-expanded', String(open));
+        if (open) placeResetPopover();
+    };
+    const setResetPending = () => {
+        resetBtn.disabled = true;
+        // applyTranslations runs later at startup and would put the idle
+        // tooltip back over the pending one.
+        resetBtn.removeAttribute('data-i18n-title');
+        resetBtn.title = t('coreOptionsReset.pending');
+        resetBtn.setAttribute('aria-label', t('coreOptionsReset.pending'));
+        resetBtn.classList.add('pending');
+    };
+    resetBtn.setAttribute('aria-label', t('coreOptionsReset.label'));
+    resetBtn.classList.toggle('hidden', !showsResetButton(COLLAB_DATA));
+    if (COLLAB_DATA.settingsResetPending) setResetPending();
+    resetBtn.addEventListener('click', () => setResetPopover(!isResetPopoverOpen()));
+    resetCancelBtn.addEventListener('click', () => {
+        setResetPopover(false);
+        resetBtn.focus();
+    });
+    resetConfirmBtn.addEventListener('click', async () => {
+        resetConfirmBtn.disabled = true;
+        const accepted = await requestCoreOptionsReset(fetch, COLLAB_DATA.userToken);
+        resetConfirmBtn.disabled = false;
+        setResetPopover(false);
+        if (accepted) {
+            setResetPending();
+        } else {
+            alert(t('coreOptionsReset.error'));
+            resetBtn.focus();
+        }
+    });
+    document.addEventListener('pointerdown', (e) => {
+        if (isResetPopoverOpen() && !e.target.closest('#core-options-reset-popover, #core-options-reset-btn')) setResetPopover(false);
+    }, true);
+    window.addEventListener('blur', () => {
+        if (isResetPopoverOpen()) setResetPopover(false);
+    });
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && isResetPopoverOpen()) {
+            setResetPopover(false);
+            resetBtn.focus();
+        }
+    });
+    window.addEventListener('resize', () => {
+        if (isResetPopoverOpen()) placeResetPopover();
     });
 
     videoStrip.addEventListener('click', (e) => {

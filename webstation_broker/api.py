@@ -522,7 +522,9 @@ async def _place_firmware(
     return report
 
 
-async def _check_firmware(entries: Any) -> tuple[list[firmware.Source], list[str]]:
+async def _check_firmware(
+    entries: Any, platform: Optional[str] = None
+) -> tuple[list[firmware.Source], list[str]]:
     """Run `_firmware_sources` off the event loop, never past the shared budget.
 
     Resolving each path touches the library mount, which can hang as a read
@@ -531,18 +533,75 @@ async def _check_firmware(entries: Any) -> tuple[list[firmware.Source], list[str
     then taken off the placement's share of the budget.
 
     Args:
-        entries: The raw `firmware` value from the activate body.
+        entries: The raw `firmware` value from the activate body, or None to
+            read the platform's folder from `settings.FIRMWARE_FALLBACK_DIRS`.
+        platform: The rom's platform slug, for the fallback.
 
     Returns:
         What `_firmware_sources` returns; on a hang, no sources and every
         entry's name listed as refused.
     """
+
+    def check() -> tuple[list[firmware.Source], list[str]]:
+        return _firmware_sources(entries if entries is not None else _fallback_entries(platform))
+
     with anyio.move_on_after(settings.FIRMWARE_PLACE_BUDGET + _FIRMWARE_GRACE_S):
-        return await anyio.to_thread.run_sync(_firmware_sources, entries, abandon_on_cancel=True)
+        return await anyio.to_thread.run_sync(check, abandon_on_cancel=True)
     log.error("activate: checking the firmware list did not finish in time, launching without it")
     if not isinstance(entries, list):
         return [], ["firmware"]
     return [], [_firmware_label(index, raw) for index, raw in enumerate(entries)]
+
+
+_FALLBACK_MAX_FILES = 64
+"""Most files the fallback takes from one folder, so a mistyped template cannot read a whole library."""
+
+
+def _fallback_entries(platform: Optional[str]) -> list[dict[str, Any]]:
+    """The platform's firmware folder in the library, listed as RomM would send it.
+
+    The escape hatch for a RomM that sends no `firmware` list: the first
+    `settings.FIRMWARE_FALLBACK_DIRS` template, `{platform}` filled in, that is
+    a folder inside `ROM_ROOT`. Entries carry no hashes, so `firmware.place`
+    hashes them, and `_firmware_sources` still checks each path. Runs in a
+    worker thread.
+
+    Args:
+        platform: The rom's platform slug, or None.
+
+    Returns:
+        One entry per file, by name, at most `_FALLBACK_MAX_FILES`; none when
+        there is no usable slug or no folder.
+    """
+    if retroarch_cores.safe_dir_name(platform) is None:
+        log.info("activate: no firmware list and no usable platform slug %r to fall back on", platform)
+        return []
+    rom_root = settings.rom_root()
+    for template in settings.FIRMWARE_FALLBACK_DIRS:
+        # An absolute template stands as it is; a relative one is under ROM_ROOT.
+        folder = rom_root / template.replace("{platform}", str(platform))
+        try:
+            if not folder.resolve().is_relative_to(rom_root) or not folder.is_dir():
+                continue
+            with os.scandir(folder) as entries:
+                names = sorted(
+                    entry.name for entry in entries if not entry.name.startswith(".") and entry.is_file()
+                )
+        except OSError as exc:
+            log.warning("activate: cannot read the fallback firmware folder %s: %s", folder, exc)
+            continue
+        if len(names) > _FALLBACK_MAX_FILES:
+            log.warning(
+                "activate: %s holds %d files; only the first %d are taken as firmware",
+                folder,
+                len(names),
+                _FALLBACK_MAX_FILES,
+            )
+            names = names[:_FALLBACK_MAX_FILES]
+        log.info("activate: no firmware list from RomM; using %d file(s) from %s", len(names), folder)
+        return [{"file_name": name, "path": str(folder / name)} for name in names]
+    log.info("activate: no firmware list from RomM and no fallback folder for %s", platform)
+    return []
 
 
 def _firmware_label(index: int, raw: Any) -> str:
@@ -965,7 +1024,7 @@ async def _launch_game(body: GameIn, request: Request, route: str) -> dict[str, 
         landing `url`, `core` (the resolved libretro core, for RetroArch),
         `core_tier` when the emulator identifies one, and `firmware` (the
         report from `firmware.place`, or None when RomM sent no firmware list
-        or `FIRMWARE_SYNC_ENABLED` is off).
+        and `FIRMWARE_FALLBACK_DIRS` is unset, or `FIRMWARE_SYNC_ENABLED` is off).
 
     Raises:
         HTTPException: 422 for an unknown emulator, a core the emulator will not take or launch, a missing
@@ -1058,10 +1117,14 @@ async def _launch_game(body: GameIn, request: Request, route: str) -> dict[str, 
     # One budget covers checking the list and placing it; the save restore
     # in between is not charged to it.
     firmware_budget = settings.FIRMWARE_PLACE_BUDGET
-    if body.firmware is not None and settings.FIRMWARE_SYNC_ENABLED:
+    # Until RomM sends the list, `FIRMWARE_FALLBACK_DIRS` can stand in for it.
+    fallback = body.firmware is None and bool(settings.FIRMWARE_FALLBACK_DIRS) and body.rom is not None
+    if (body.firmware is not None or fallback) and settings.FIRMWARE_SYNC_ENABLED:
         if firmware.places_firmware(emulator):
             checked_at = time.monotonic()
-            firmware_sources, firmware_refused = await _check_firmware(body.firmware)
+            firmware_sources, firmware_refused = await _check_firmware(
+                body.firmware, body.rom.platform if body.rom is not None else None
+            )
             firmware_budget -= time.monotonic() - checked_at
         else:
             # Nothing would be copied, so nothing is read or reported failed.
@@ -2038,6 +2101,51 @@ async def toggle_menu(
         raise HTTPException(status_code=502, detail="emulator did not take the menu toggle")
     log.info("menu toggled on %s", emulator.display_name)
     return {"status": "ok"}
+
+
+@router.post("/api/retroarch/reset-options", status_code=202)
+async def reset_core_options(
+    x_broker_secret: Optional[str] = Header(default=None),
+    token: Optional[str] = Query(default=None),
+) -> dict[str, str]:
+    """Ask for every core option to be reset to its default at the next launch.
+
+    The room's reset button comes through here. The running game is not
+    affected and the emulator does not have to be running: the request only
+    leaves a marker the next launch consumes (`_pin_core_options`). Viewers are
+    refused: the options are shared by everyone who plays on this broker.
+
+    Args:
+        x_broker_secret: The shared secret RomM sends; checked only when no controller token matches.
+        token: The controller token, which lets the room ask without the secret.
+
+    Returns:
+        A dict with `status` `pending`.
+
+    Raises:
+        HTTPException: 403 when neither credential is accepted; 409 when no
+            session is active, the room is between the games of a swap, or
+            another session operation is in flight; 400 when the emulator has
+            no core options to reset; 500 when the request could not be recorded.
+    """
+    _check_controller_or_secret(token, x_broker_secret)
+    with _session_operation("reset-options"):
+        sess = session.SESSION
+        if sess is None or not sess.get("active"):
+            log.debug("reset-options refused: no active session")
+            raise HTTPException(status_code=409, detail="no active session")
+        _refuse_while_swapping("reset-options")
+        emulator: Emulator = sess["game"]["emulator_obj"]
+        if not emulator.supports_settings_reset:
+            log.warning("reset-options refused: %s has no core options to reset", emulator.display_name)
+            raise HTTPException(status_code=400, detail="emulator has no core options to reset")
+        try:
+            await anyio.to_thread.run_sync(emulator.request_settings_reset)
+        except OSError as exc:
+            log.error("reset-options: could not record the reset on %s: %s", emulator.display_name, exc)
+            raise HTTPException(status_code=500, detail="could not record the reset") from exc
+    log.info("reset-options: %s core options reset at the next launch", emulator.display_name)
+    return {"status": "pending"}
 
 
 def _capable_emulator(op: str, capable: Callable[[Emulator], bool], lacks: str) -> Emulator:
@@ -3265,7 +3373,10 @@ async def context(
         `userPermission`, `username`, `gameName`, `controllerName`,
         `multiplayer`, `emulator` (the running emulator's name, None between
         the games of a swap; the room shows its menu button for `retroarch`
-        only), `phase` (`playing` or `swapping`) and the stream `iframeSrc`.
+        only), `phase` (`playing` or `swapping`), `supportsSettingsReset`
+        (whether the emulator has core options the room can reset; False
+        between games), `settingsResetPending` (whether a reset is waiting for
+        the next launch) and the stream `iframeSrc`.
 
     Raises:
         HTTPException: 409 when no session is active, or when an invite arrival
@@ -3310,6 +3421,12 @@ async def context(
         raise HTTPException(status_code=401, detail="invalid token")
 
     log.debug("context: resolved %s as %s (session %s)", role, username, sess["id"])
+    game = sess.get("game")
+    emulator: Optional[Emulator] = game["emulator_obj"] if game else None
+    supports_reset = bool(emulator is not None and emulator.supports_settings_reset)
+    reset_pending = supports_reset and await anyio.to_thread.run_sync(
+        emulator.settings_reset_pending
+    )
     return {
         "sessionId": sess["id"],
         "userRole": role,
@@ -3320,8 +3437,10 @@ async def context(
         "gameName": _game_name(sess.get("game")),
         "controllerName": (sess.get("user") or {}).get("display_name") or "Controller",
         "multiplayer": bool(sess.get("multiplayer")),
-        "emulator": sess["game"]["emulator_obj"].name if sess.get("game") else None,
+        "emulator": emulator.name if emulator is not None else None,
         "phase": sess.get("phase", session.PHASE_PLAYING),
+        "supportsSettingsReset": supports_reset,
+        "settingsResetPending": bool(reset_pending),
         # Relative to the page base; the token rides the fragment, which the
         # selkies client reads and no request line carries.
         "iframeSrc": f"stream/#token={token}",
