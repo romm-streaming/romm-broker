@@ -519,6 +519,8 @@ class FakeEmulator(Emulator):
         swap_ok: What swap_disc answers.
         menu_toggles: How many times toggle_menu was called.
         menu_ok: What toggle_menu answers.
+        reset_requests: How many times request_settings_reset was called.
+        reset_fails: Whether request_settings_reset raises OSError.
         launch_fails: Whether launch raises instead of recording the call.
     """
 
@@ -528,6 +530,7 @@ class FakeEmulator(Emulator):
     supports_states = True
     supports_disc_swap = True
     supports_menu = True
+    supports_settings_reset = True
     state_slot = 3
     launch_fails = False
 
@@ -546,6 +549,8 @@ class FakeEmulator(Emulator):
         self.swap_ok = True
         self.menu_toggles = 0
         self.menu_ok = True
+        self.reset_requests = 0
+        self.reset_fails = False
 
     def alive(self) -> bool:
         """Report whether the fake is still running.
@@ -676,6 +681,24 @@ class FakeEmulator(Emulator):
         """
         self.menu_toggles += 1
         return self.menu_ok
+
+    def request_settings_reset(self) -> None:
+        """Record a reset request.
+
+        Raises:
+            OSError: When reset_fails is set, as a marker write would.
+        """
+        if self.reset_fails:
+            raise OSError("read-only")
+        self.reset_requests += 1
+
+    def settings_reset_pending(self) -> bool:
+        """Report a reset as pending once one was requested.
+
+        Returns:
+            Whether request_settings_reset has been called.
+        """
+        return self.reset_requests > 0
 
 
 @pytest.fixture

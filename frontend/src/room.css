@@ -243,6 +243,55 @@ body {
   color: var(--panel-text);
 }
 
+#core-options-reset-popover {
+  position: fixed;
+  z-index: 1000;
+  width: 280px;
+  max-width: calc(100vw - 16px);
+  padding: 0.75rem 1rem;
+  background-color: var(--panel-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: 8px;
+  box-shadow: 0 5px 15px var(--panel-shadow);
+  color: var(--panel-text);
+}
+
+#core-options-reset-popover p {
+  margin: 0.5rem 0 0.75rem;
+  font-size: 0.85rem;
+  line-height: 1.35;
+}
+
+#core-options-reset-popover .popover-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
+#core-options-reset-popover .popover-actions button {
+  padding: 0.35rem 0.8rem;
+  border-radius: 6px;
+  border: 1px solid var(--panel-border);
+  background: transparent;
+  color: var(--panel-text);
+  cursor: pointer;
+}
+
+#core-options-reset-popover .popover-actions .btn-primary {
+  background-color: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+#core-options-reset-popover .popover-actions button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+#core-options-reset-btn.pending {
+  opacity: 0.5;
+}
+
 #touch-opacity-popover .settings-range {
   display: flex;
   align-items: center;

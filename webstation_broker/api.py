@@ -1832,6 +1832,50 @@ async def toggle_menu(
     return {"status": "ok"}
 
 
+@router.post("/api/retroarch/reset-options", status_code=202)
+async def reset_core_options(
+    x_broker_secret: Optional[str] = Header(default=None),
+    token: Optional[str] = Query(default=None),
+) -> dict[str, str]:
+    """Ask for every core option to be reset to its default at the next launch.
+
+    The room's reset button comes through here. The running game is not
+    affected and the emulator does not have to be running: the request only
+    leaves a marker the next launch consumes (`_pin_core_options`). Viewers are
+    refused: the options are shared by everyone who plays on this broker.
+
+    Args:
+        x_broker_secret: The shared secret RomM sends; checked only when no controller token matches.
+        token: The controller token, which lets the room ask without the secret.
+
+    Returns:
+        A dict with `status` `pending`.
+
+    Raises:
+        HTTPException: 403 when neither credential is accepted; 409 when no
+            session is active or another session operation is in flight; 400
+            when the emulator has no core options to reset; 500 when the
+            request could not be recorded.
+    """
+    _check_controller_or_secret(token, x_broker_secret)
+    with _session_operation("reset-options"):
+        sess = session.SESSION
+        if sess is None or not sess.get("active"):
+            log.debug("reset-options refused: no active session")
+            raise HTTPException(status_code=409, detail="no active session")
+        emulator: Emulator = sess["emulator_obj"]
+        if not emulator.supports_settings_reset:
+            log.warning("reset-options refused: %s has no core options to reset", emulator.display_name)
+            raise HTTPException(status_code=400, detail="emulator has no core options to reset")
+        try:
+            await anyio.to_thread.run_sync(emulator.request_settings_reset)
+        except OSError as exc:
+            log.error("reset-options: could not record the reset on %s: %s", emulator.display_name, exc)
+            raise HTTPException(status_code=500, detail="could not record the reset") from exc
+    log.info("reset-options: %s core options reset at the next launch", emulator.display_name)
+    return {"status": "pending"}
+
+
 def _capable_emulator(op: str, capable: Callable[[Emulator], bool], lacks: str) -> Emulator:
     """Return the running emulator, if it is in a position to take `op`.
 
@@ -2917,7 +2961,9 @@ async def context(
         id, for cross-referencing itself in `state_update` broadcasts),
         `userPermission`, `username`, `gameName`, `controllerName`,
         `multiplayer`, `emulator` (the running emulator's name; the room shows
-        its menu button for `retroarch` only) and the stream `iframeSrc`.
+        its menu button for `retroarch` only), `supportsSettingsReset` (whether
+        the emulator has core options the room can reset), `settingsResetPending`
+        (whether a reset is waiting for the next launch) and the stream `iframeSrc`.
 
     Raises:
         HTTPException: 409 when no session is active, or when an invite arrival
@@ -2962,6 +3008,10 @@ async def context(
         raise HTTPException(status_code=401, detail="invalid token")
 
     log.debug("context: resolved %s as %s (session %s)", role, username, sess["id"])
+    emulator: Emulator = sess["emulator_obj"]
+    reset_pending = emulator.supports_settings_reset and await anyio.to_thread.run_sync(
+        emulator.settings_reset_pending
+    )
     return {
         "sessionId": sess["id"],
         "userRole": role,
@@ -2973,7 +3023,9 @@ async def context(
         or sess["emulator_obj"].display_name,
         "controllerName": (sess.get("user") or {}).get("display_name") or "Controller",
         "multiplayer": bool(sess.get("multiplayer")),
-        "emulator": sess["emulator_obj"].name,
+        "emulator": emulator.name,
+        "supportsSettingsReset": emulator.supports_settings_reset,
+        "settingsResetPending": bool(reset_pending),
         # Relative to the page base; the token rides the fragment, which the
         # selkies client reads and no request line carries.
         "iframeSrc": f"stream/#token={token}",
