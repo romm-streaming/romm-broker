@@ -3950,6 +3950,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     document.addEventListener('pointerdown', (e) => {
         if (isRemapOpen() && !e.target.closest('#remap-popover, #remap-btn')) setRemapPopover(false);
     }, true);
+    // A click into the stream moves focus into the frame, which the parent only
+    // sees as a window blur. Close then so the panel never blocks play.
+    window.addEventListener('blur', () => {
+        if (isRemapOpen()) setRemapPopover(false);
+    });
     window.addEventListener('resize', () => {
         if (isRemapOpen()) placeRemapPopover();
     });
