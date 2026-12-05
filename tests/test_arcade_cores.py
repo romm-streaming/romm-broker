@@ -1,6 +1,7 @@
 """Tests for the per-ROM arcade core pick (romm-broker#125)."""
 
 import copy
+import hashlib
 import importlib.util
 import json
 import logging
@@ -94,6 +95,42 @@ def test_sync_script_refuses_an_empty_dat() -> None:
         _sync_module().parse_sets(b"<datafile></datafile>")
 
 
+def test_sync_check_refuses_a_dat_that_does_not_match_the_recorded_sha256(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """--check fails on a DAT whose sha256 is not the one recorded, before comparing sets."""
+    sync = _sync_module()
+    monkeypatch.setattr(sync, "fetch", lambda url, cap=0: b"<datafile><game name='sf2'/></datafile>")
+    assert sync.check() == 1
+    assert "recorded" in capsys.readouterr().out
+
+
+def test_sync_check_refuses_ref(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """--ref only applies to --write, and --check says so before fetching anything."""
+    sync = _sync_module()
+    monkeypatch.setattr(sync, "fetch", lambda url, cap=0: pytest.fail("fetched"))
+    monkeypatch.setattr("sys.argv", ["sync_fbneo_sets.py", "--check", "--ref", "master"])
+    with pytest.raises(SystemExit) as exc:
+        sync.main()
+    assert exc.value.code == 2 and "--ref only applies to --write" in capsys.readouterr().err
+
+
+def test_sync_check_passes_a_dat_that_matches_the_recorded_sha256(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A DAT with the recorded hash goes on to the set comparison."""
+    sync = _sync_module()
+    dat = b"<datafile><game name='SF2'/><game name='mslug'/></datafile>"
+    source, sets = tmp_path / "source.json", tmp_path / "sets.json"
+    source.write_text(json.dumps({"commit": "a" * 40, "sha256": hashlib.sha256(dat).hexdigest()}))
+    sets.write_text(json.dumps(["mslug", "sf2"]))
+    monkeypatch.setattr(sync, "SOURCE_FILE", source)
+    monkeypatch.setattr(sync, "SETS_FILE", sets)
+    monkeypatch.setattr(sync, "fetch", lambda url, cap=0: dat)
+    assert sync.check() == 0
+    assert "ok: 2 sets" in capsys.readouterr().out
+
+
 # --- romset -----------------------------------------------------------------
 
 
@@ -109,6 +146,9 @@ def test_sync_script_refuses_an_empty_dat() -> None:
         ("   ", None),
         ("/", None),
         ("bad\x00path.zip", None),
+        ("/r/mslug\n.zip", None),
+        ("/r/mslug\x85.zip", None),
+        ("/r/mslug\u2028.zip", None),
         ("/x/" + "a" * 5000 + ".zip", None),
         (None, None),
         (42, None),
@@ -124,44 +164,40 @@ def test_romset_of(rom: Any, romset: Any) -> None:
 
 @pytest.mark.parametrize("pair", PAIRS["pairs"], ids=lambda p: p["rom"] or "<empty>")
 def test_paired_fixture(pair: dict[str, str]) -> None:
-    """AC10: the shared fixture is what pick_core answers (None means the default, fbneo)."""
+    """The shared fixture is what pick_core answers (None means the platform's default core)."""
     pick = _pick(pair["rom"])
-    assert ((pick.core or "fbneo"), pick.rule) == (pair["core"], pair["rule"])
+    core = pick.core or retroarch.PLATFORMS[PAIRS["platform"]]["core"]
+    assert (core, pick.rule) == (pair["core"], pair["rule"])
 
 
 def test_mame_only_set_falls_back_to_mame() -> None:
-    """AC1."""
+    """A set FBNeo does not list boots on the fallback, mame."""
     assert _pick(f"/r/{MAME_ONLY}.zip") == arcade_cores.CorePick("mame", "fallback", MAME_ONLY)
 
 
 def test_listed_set_picks_the_platform_core() -> None:
-    """AC2: a listed set gets the platform's own core, so its profile stays tier default."""
+    """A listed set gets the platform's own core, so its profile stays tier default."""
     assert _pick("/r/mslug.zip") == arcade_cores.CorePick("fbneo", "fbneo_list", "mslug")
 
 
 def test_requested_core_beats_the_rules() -> None:
-    """AC4: a core from RomM (its platform `core` or a `core_overrides` entry) wins over the list."""
+    """A core from RomM (its platform `core` or a `core_overrides` entry) wins over the list."""
     assert _pick("/r/mslug.zip", core="mame") == arcade_cores.CorePick("mame", "requested", "mslug")
     assert _pick(f"/r/{MAME_ONLY}.zip", core="mame2003_plus") == arcade_cores.CorePick(
         "mame2003_plus", "requested", MAME_ONLY
     )
 
 
-def test_rules_are_only_the_four() -> None:
-    """The broker has no override file or fallback setting; RomM config.yml carries per-set choices."""
-    assert arcade_cores.RULES == ("requested", "fbneo_list", "fallback", "platform_default")
-
-
 @pytest.mark.parametrize("platform", ["snes", "cps2", "neogeomvs", "mame", "fbneo", "fba", "nope", None])
 def test_other_platforms_are_untouched(platform: Any) -> None:
-    """AC11: no core_rules, no pick; a requested core passes through."""
+    """No core_rules, no pick; a requested core passes through."""
     assert _pick(f"/r/{MAME_ONLY}.zip", platform=platform) == arcade_cores.CorePick(None, "platform_default")
     assert _pick("/r/x.zip", core="bsnes", platform=platform).rule == "requested"
 
 
 @pytest.mark.parametrize("rom", [None, "", "/"])
 def test_no_romset_keeps_the_platform_default(rom: Any) -> None:
-    """AC11: a missing or unusable arcade path launches as before."""
+    """A missing or unusable arcade path launches as before."""
     assert _pick(rom) == arcade_cores.CorePick(None, "platform_default")
 
 
@@ -179,7 +215,7 @@ def _arcade() -> dict[str, Any]:
 
 
 def test_the_table_carries_core_rules_on_arcade_only() -> None:
-    """R5: only arcade opts in; the cps and neogeo entries are unchanged."""
+    """Only arcade opts in; the cps and neogeo entries are unchanged."""
     with_rules = {slug for slug, info in retroarch.PLATFORMS.items() if "core_rules" in info}
     assert with_rules == {"arcade"}
     assert retroarch.PLATFORMS["arcade"]["alternates"]["mame"]["library_name"] == "MAME"
@@ -193,7 +229,7 @@ def test_the_table_carries_core_rules_on_arcade_only() -> None:
     ("fba", "fbneo", "FinalBurn Neo"),
 ])
 def test_romm_55_arcade_slugs_have_an_entry(slug: str, core: str, library: str) -> None:
-    """AC13: RomM 5.5 split arcade into mame, fbneo and fba; each boots one core, no per-ROM pick."""
+    """RomM 5.5 split arcade into mame, fbneo and fba; each boots one core, no per-ROM pick."""
     info = retroarch.PLATFORMS[slug]
     assert (info["core"], info["library_name"], info["save_ram"]) == (core, library, False)
     assert set(info["extensions"]) == {".zip", ".7z", ".chd"}
@@ -220,7 +256,7 @@ def test_mame_library_name_is_the_core_info_corename() -> None:
         (lambda e: e["core_rules"].pop("fallback"), "needs exactly"),
         (lambda e: e["core_rules"].update(extra=1), "needs exactly"),
         (lambda e: e.update(core_rules=["fbneo"]), "needs exactly"),
-        (lambda e: e["core_rules"].update(listed_core="mame"), "listed_core"),
+        (lambda e: e["core_rules"].update(set_list=["fbneo_sets.json"]), "set list"),
         (lambda e: e["core_rules"].update(set_list="../x.json"), "set list"),
         (lambda e: e["core_rules"].update(set_list="nope.json"), "set list"),
         (lambda e: e["core_rules"].update(fallback="Bad Core"), "not a core name"),
@@ -236,7 +272,7 @@ def test_validate_entry_refuses_bad_core_rules(change: Any, message: str) -> Non
 
 
 def test_an_alternate_may_not_carry_core_rules() -> None:
-    """core_rules belongs to the platform."""
+    """`core_rules` belongs to the platform."""
     with pytest.raises(ValueError, match="unknown key"):
         retroarch._validate_entry(
             "arcade/mame",
@@ -249,7 +285,7 @@ def test_an_alternate_may_not_carry_core_rules() -> None:
 
 
 def test_cores_route_answers_the_rom_core(client: TestClient) -> None:
-    """AC6: with rom, rom_core and rule; default stays fbneo."""
+    """With rom, rom_core and rule; default stays fbneo."""
     url = f"{PREFIX}/api/retroarch/cores"
     body = client.get(url, params={"platform": "arcade", "rom": f"/r/{MAME_ONLY}.zip"}).json()
     assert (body["default"], body["rom_core"], body["rule"], body["per_rom"]) == (
@@ -262,7 +298,7 @@ def test_cores_route_answers_the_rom_core(client: TestClient) -> None:
 
 
 def test_cores_route_without_rom_is_unchanged(client: TestClient) -> None:
-    """AC6: no rom, no rom_core; per_rom says whether a rom would matter."""
+    """No rom, no rom_core; per_rom says whether a rom would matter."""
     url = f"{PREFIX}/api/retroarch/cores"
     body = client.get(url, params={"platform": "arcade"}).json()
     assert "rom_core" not in body and "rule" not in body and body["default"] == "fbneo"
@@ -278,7 +314,7 @@ def test_cores_route_rom_on_a_plain_platform(client: TestClient) -> None:
 
 @pytest.mark.parametrize(("slug", "core"), [("mame", "mame"), ("fbneo", "fbneo"), ("fba", "fbneo")])
 def test_cores_route_serves_the_romm_55_slugs(client: TestClient, slug: str, core: str) -> None:
-    """AC13: no 404; the default is the slug's core and per_rom is false."""
+    """No 404; the default is the slug's core and per_rom is false."""
     body = client.get(f"{PREFIX}/api/retroarch/cores", params={"platform": slug, "rom": "/r/sf2.zip"})
     assert body.status_code == 200, body.text
     data = body.json()
@@ -294,8 +330,23 @@ def test_cores_route_caps_the_rom_length(client: TestClient) -> None:
     assert client.get(f"{PREFIX}/api/retroarch/cores", params=params).status_code == 422
 
 
+def test_rom_without_platform_is_a_422(client: TestClient) -> None:
+    """A rom with no platform has nothing to pick against, on both routes."""
+    r = client.get(f"{PREFIX}/api/retroarch/cores", params={"rom": "/r/mslug.zip"})
+    assert r.status_code == 422 and r.json()["detail"] == "rom needs platform"
+    params = {"emulator": "retroarch", "rom": "/r/mslug.zip"}
+    r = client.get(f"{PREFIX}/api/session/import-spec", params=params)
+    assert r.status_code == 422 and r.json()["detail"] == "rom needs platform"
+
+
+def test_import_spec_refuses_a_requested_core_the_platform_does_not_offer(client: TestClient) -> None:
+    """With rom, a requested core still goes through the normal 422."""
+    params = {"emulator": "retroarch", "platform": "arcade", "rom": "/r/mslug.zip", "core": "snes9x"}
+    assert client.get(f"{PREFIX}/api/session/import-spec", params=params).status_code == 422
+
+
 def test_import_spec_picks_the_rom_core(client: TestClient) -> None:
-    """AC6: core and rule in the reply, from the same pick activate makes."""
+    """Core and rule in the reply, from the same pick activate makes."""
     url = f"{PREFIX}/api/session/import-spec"
     base = {"emulator": "retroarch", "platform": "arcade"}
     body = client.get(url, params={**base, "rom": f"/r/{MAME_ONLY}.zip"}).json()
@@ -317,14 +368,14 @@ def test_import_spec_ignores_rom_for_other_emulators(client: TestClient) -> None
 
 @pytest.mark.parametrize("route", ["/api/retroarch/cores", "/api/session/import-spec"])
 def test_rom_routes_need_the_secret(secret_client: TestClient, route: str) -> None:
-    """AC6: still auth-gated with rom."""
+    """Still auth-gated with rom."""
     params = {"platform": "arcade", "rom": "/r/mslug.zip", "emulator": "retroarch"}
     assert secret_client.get(f"{PREFIX}{route}", params=params).status_code == 403
 
 
-@pytest.mark.parametrize("pair", PAIRS["pairs"][:8], ids=lambda p: p["rom"])
+@pytest.mark.parametrize("pair", [p for p in PAIRS["pairs"] if p["rom"]], ids=lambda p: p["rom"])
 def test_paired_routes_agree_with_pick(client: TestClient, pair: dict[str, str]) -> None:
-    """AC10: cores and import-spec answer the fixture's core for each path."""
+    """Cores and import-spec answer the fixture's core for each path."""
     params = {"platform": "arcade", "rom": pair["rom"]}
     cores = client.get(f"{PREFIX}/api/retroarch/cores", params=params).json()
     spec = client.get(
@@ -361,24 +412,28 @@ def arcade_launch(
     yield launched
 
 
-def _activate(client: TestClient, roms: Path, name: str, **rom: object) -> Any:
-    """Activate retroarch on arcade for `<name>.zip`.
+def _activate(
+    client: TestClient, roms: Path, name: str, platform: str = "arcade", file: str = "", **rom: object
+) -> Any:
+    """Activate retroarch on `platform` for a ROM file named after `name`.
 
     Args:
         client: The app client.
         roms: The ROM root.
-        name: The romset.
+        name: The romset, and the ROM's name.
+        platform: The RomM platform slug.
+        file: The ROM file name; `<name>.zip` when empty.
         **rom: Extra rom fields.
 
     Returns:
         The response.
     """
-    game = roms / f"{name}.zip"
+    game = roms / (file or f"{name}.zip")
     game.write_bytes(b"PK\x05\x06" + b"\x00" * 18)
     body = {
         "session_id": "sess-1", "emulator": "retroarch",
         "user": {"id": 1, "username": "ana", "display_name": "Ana"},
-        "rom": {"id": 5, "name": name, "platform": "arcade", "path": str(game), **rom},
+        "rom": {"id": 5, "name": name, "platform": platform, "path": str(game), **rom},
     }
     return client.post(f"{PREFIX}/api/session/activate", json=body)
 
@@ -386,7 +441,7 @@ def _activate(client: TestClient, roms: Path, name: str, **rom: object) -> Any:
 def test_activate_routes_a_mame_only_set_to_mame(
     client: TestClient, broker_dirs: dict[str, Path], arcade_launch: list, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """AC1/R8: core mame, rule fallback in the reply and the log."""
+    """Core mame, rule fallback in the reply and the log."""
     with caplog.at_level(logging.INFO):
         r = _activate(client, broker_dirs["roms"], MAME_ONLY)
     assert r.status_code == 200, r.text
@@ -401,7 +456,7 @@ def test_activate_routes_a_mame_only_set_to_mame(
 def test_activate_keeps_a_listed_set_on_fbneo_default(
     client: TestClient, broker_dirs: dict[str, Path], arcade_launch: list
 ) -> None:
-    """AC2: tier default, so core-less fbneo states keep matching."""
+    """Tier default, so core-less fbneo states keep matching."""
     body = _activate(client, broker_dirs["roms"], "mslug").json()
     assert (body["core"], body["core_tier"], body["core_rule"]) == ("fbneo", "default", "fbneo_list")
 
@@ -409,18 +464,20 @@ def test_activate_keeps_a_listed_set_on_fbneo_default(
 def test_activate_requested_core_wins(
     client: TestClient, broker_dirs: dict[str, Path], arcade_launch: list
 ) -> None:
-    """AC4 through the route: RomM's core (from config.yml) beats the list."""
+    """Through the route: RomM's core (from config.yml) beats the list."""
     body = _activate(client, broker_dirs["roms"], "mslug", core="mame").json()
     assert (body["core"], body["core_tier"], body["core_rule"]) == ("mame", "vetted", "requested")
 
 
 def test_activate_requested_core_arcade_refuses_is_a_422(
-    client: TestClient, broker_dirs: dict[str, Path], arcade_launch: list
+    client: TestClient, broker_dirs: dict[str, Path], arcade_launch: list, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """AC7: a valid name the platform will not take is the normal refusal, naming the core."""
-    r = _activate(client, broker_dirs["roms"], "mslug", core="snes9x")
+    """A valid name the platform will not take is the normal refusal, naming the core, and logs no pick."""
+    with caplog.at_level(logging.INFO):
+        r = _activate(client, broker_dirs["roms"], "mslug", core="snes9x")
     assert r.status_code == 422 and "snes9x" in r.json()["detail"]
     assert arcade_launch == []
+    assert "arcade core" not in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -441,17 +498,9 @@ def test_activate_on_the_romm_55_slugs(
     requested: Any,
     tier: str,
 ) -> None:
-    """AC7/AC13: a mame/ folder boots mame (or RomM's whole-platform core), fbneo/ and fba/ boot fbneo."""
-    game = broker_dirs["roms"] / "sf2.zip"
-    game.write_bytes(b"PK\x05\x06" + b"\x00" * 18)
-    rom: dict[str, Any] = {"id": 5, "name": "sf2", "platform": slug, "path": str(game)}
-    if requested is not None:
-        rom["core"] = requested
-    r = client.post(f"{PREFIX}/api/session/activate", json={
-        "session_id": "sess-1", "emulator": "retroarch",
-        "user": {"id": 1, "username": "ana", "display_name": "Ana"},
-        "rom": rom,
-    })
+    """A mame/ folder boots mame (or RomM's whole-platform core), fbneo/ and fba/ boot fbneo."""
+    extra = {} if requested is None else {"core": requested}
+    r = _activate(client, broker_dirs["roms"], "sf2", platform=slug, **extra)
     assert r.status_code == 200, r.text
     body = r.json()
     rule = "platform_default" if requested is None else "requested"
@@ -462,14 +511,8 @@ def test_activate_on_the_romm_55_slugs(
 def test_activate_on_a_plain_platform_has_rule_platform_default(
     client: TestClient, broker_dirs: dict[str, Path], arcade_launch: list
 ) -> None:
-    """AC11: snes launches exactly as before; the rule is reported."""
-    game = broker_dirs["roms"] / "Game.sfc"
-    game.write_bytes(b"rom")
-    body = client.post(f"{PREFIX}/api/session/activate", json={
-        "session_id": "sess-1", "emulator": "retroarch",
-        "user": {"id": 1, "username": "ana", "display_name": "Ana"},
-        "rom": {"id": 5, "name": "Game", "platform": "snes", "path": str(game)},
-    }).json()
+    """A snes launch is unchanged; the rule is reported."""
+    body = _activate(client, broker_dirs["roms"], "Game", platform="snes", file="Game.sfc").json()
     assert (body["core"], body["core_rule"]) == ("snes9x", "platform_default")
     assert arcade_launch[0].boot_context() == ""
 
@@ -478,7 +521,7 @@ def test_activate_on_a_plain_platform_has_rule_platform_default(
 
 
 def test_boot_context_names_set_core_and_rule() -> None:
-    """AC9: the words the launch-failure and early-exit lines carry."""
+    """The words the launch-failure and early-exit lines carry."""
     emu = retroarch.Retroarch()
     emu.platform = "arcade"
     emu.core = "mame"
@@ -493,7 +536,7 @@ def test_launch_failure_log_names_the_set(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """AC9: a launch that raises logs set, core and rule."""
+    """A launch that raises logs set, core and rule."""
 
     def boom(self: retroarch.Retroarch, rom: Path, slot: Any) -> None:
         """Fail like a core that will not load."""
@@ -508,7 +551,7 @@ def test_launch_failure_log_names_the_set(
 def test_emulator_watch_names_the_set(
     caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """AC9: a core that exits on its own is reported with set, core and rule."""
+    """A core that exits on its own is reported with set, core and rule."""
     from webstation_broker import api, session
 
     emu = retroarch.Retroarch()

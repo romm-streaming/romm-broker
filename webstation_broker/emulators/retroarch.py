@@ -535,12 +535,11 @@ def _load_platforms() -> dict[str, dict[str, Any]]:
     """
     platforms = json.loads(_PLATFORMS_FILE.read_text())
     for slug, info in platforms.items():
+        _validate_entry(slug, info, alternate=False)
         for core, alt in info.get("alternates", {}).items():
             if not retroarch_cores.CORE_NAME_RE.match(core):
                 raise ValueError(f"{_PLATFORMS_FILE.name}: {slug} alternate {core!r} is not a core name")
             _validate_entry(f"{slug}/{core}", alt, alternate=True)
-        # After the alternates, which a `core_rules` fallback may name.
-        _validate_entry(slug, info, alternate=False)
     return platforms
 
 
@@ -615,7 +614,7 @@ belong to the core that set them, not to the platform.
 subset of what the core supports (plus this list) still passes.
 
 `core_rules` (arcade only, so far) has `arcade_cores.pick_core` choose the
-core per ROM when RomM sends none: `listed_core` for a romset in the
+core per ROM when RomM sends none: the platform's `core` for a romset in the
 `set_list` file beside this table, `fallback` for the rest. See `arcade_cores`.
 
 `untested` marks a platform whose default core nobody has booted a real game

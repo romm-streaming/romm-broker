@@ -7,7 +7,7 @@ and on MAME otherwise, since a set FBNeo does not emulate never boots there.
 1. `requested`: the `core` RomM sent. RomM sends one when its config.yml
    names a core for the platform or, through `core_overrides`, for this set.
 2. `fbneo_list`: the romset is in the platform's shipped set list, so the
-   platform's own core (`listed_core`) runs it.
+   platform's own core runs it.
 3. `fallback`: everything else boots on the table's `fallback`.
 
 A platform without `core_rules`, or a ROM path no romset can be read from,
@@ -30,10 +30,7 @@ from . import retroarch_cores
 
 log = logging.getLogger(__name__)
 
-RULES = ("requested", "fbneo_list", "fallback", "platform_default")
-"""Every rule `pick_core` can answer with, in precedence order."""
-
-CORE_RULES_KEYS = frozenset({"listed_core", "set_list", "fallback"})
+CORE_RULES_KEYS = frozenset({"set_list", "fallback"})
 """The keys a platform entry's `core_rules` must carry, no more and no fewer."""
 
 ROM_PATH_MAX = 4096
@@ -51,7 +48,8 @@ class CorePick:
 
     Attributes:
         core: The core to request, or None for the platform's default.
-        rule: Which rule decided it, one of `RULES`.
+        rule: Which rule decided it: `requested`, `fbneo_list`, `fallback` or
+            `platform_default`.
         romset: The romset read from the ROM path, or None when there was none.
     """
 
@@ -73,11 +71,11 @@ def load_set_list(name: str) -> frozenset[str]:
         ValueError: When the name is not a bare file name, the file is
             missing, or it is not a non-empty JSON list of strings.
     """
+    if not isinstance(name, str) or PurePosixPath(name).name != name or name.startswith("."):
+        raise ValueError(f"set list {name!r} is not a file name beside the platform table")
     cached = _SET_LISTS.get(name)
     if cached is not None:
         return cached
-    if not isinstance(name, str) or PurePosixPath(name).name != name or name.startswith("."):
-        raise ValueError(f"set list {name!r} is not a file name beside the platform table")
     path = _HERE / name
     try:
         raw = json.loads(path.read_text())
@@ -99,16 +97,13 @@ def validate_core_rules(slug: str, info: Mapping[str, Any]) -> None:
 
     Raises:
         ValueError: When `core_rules` is not a dict of exactly
-            `CORE_RULES_KEYS`, `listed_core` is not the entry's `core`, the set
-            list will not load, or `fallback` is neither the entry's core nor
-            one of its alternates.
+            `CORE_RULES_KEYS`, the set list will not load, or `fallback` is
+            neither the entry's core nor one of its alternates.
     """
     rules = info["core_rules"]
     where = f"{slug} core_rules"
     if not isinstance(rules, dict) or set(rules) != CORE_RULES_KEYS:
         raise ValueError(f"{where} needs exactly {sorted(CORE_RULES_KEYS)}")
-    if rules["listed_core"] != info.get("core"):
-        raise ValueError(f"{where}: listed_core must be the platform's core {info.get('core')!r}")
     fallback = rules["fallback"]
     if not isinstance(fallback, str) or not retroarch_cores.CORE_NAME_RE.match(fallback):
         raise ValueError(f"{where}: fallback {fallback!r} is not a core name")
@@ -127,11 +122,13 @@ def romset_of(rom_path: object) -> Optional[str]:
         rom_path: The ROM path as RomM sent it.
 
     Returns:
-        The romset, or None for a missing, empty or unparsable path.
+        The romset, or None for a missing, empty or unparsable path, one over
+        `ROM_PATH_MAX`, or one with a non-printable character such as a line
+        break (it reaches log lines).
     """
-    if not isinstance(rom_path, str) or not rom_path.strip() or "\x00" in rom_path:
+    if not isinstance(rom_path, str) or not rom_path.strip() or len(rom_path) > ROM_PATH_MAX:
         return None
-    if len(rom_path) > ROM_PATH_MAX:
+    if not rom_path.isprintable():
         return None
     name = PurePosixPath(rom_path.strip()).name
     stem = PurePosixPath(name).stem if name not in ("", ".", "..") else ""
@@ -168,5 +165,5 @@ def pick_core(
         log.debug("core pick: %s: no romset in rom path %r, using the platform default", slug, rom_path)
         return CorePick(None, "platform_default")
     if romset in load_set_list(rules["set_list"]):
-        return CorePick(str(rules["listed_core"]), "fbneo_list", romset)
-    return CorePick(str(rules["fallback"]), "fallback", romset)
+        return CorePick(entry["core"], "fbneo_list", romset)
+    return CorePick(rules["fallback"], "fallback", romset)

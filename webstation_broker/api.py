@@ -841,17 +841,17 @@ async def _start_session(body: ActivateIn, request: Request) -> dict[str, Any]:
             )
             emulator.core = pick.core
             emulator.core_pick = pick
-            if pick.romset is not None:
-                log.info(
-                    "activate: %s core %s for %s (rule %s)",
-                    (body.rom.platform or "").lower(),
-                    pick.core,
-                    pick.romset,
-                    pick.rule,
-                )
     # Before resolve_rom_file and long before clear_working_slot: a core
     # that will not launch must leave the working slot as it was.
     _select_core(emulator, "activate")
+    if pick is not None and pick.romset is not None:
+        log.info(
+            "activate: %s core %s for %s (rule %s)",
+            (emulator.platform or "").lower(),
+            pick.core,
+            pick.romset,
+            pick.rule,
+        )
 
     rom_file = None
     rom_path: Optional[Path] = None
@@ -2364,7 +2364,8 @@ async def get_import_spec(
     Raises:
         HTTPException: 403 on a bad secret; 422 for an unknown emulator, a
             `core` that is not a core name (`^[a-z0-9_]+$`, as `RomIn.core`),
-            or a core that emulator will not take or launch.
+            or a core that emulator will not take or launch, and for RetroArch
+            `rom` without `platform`.
     """
     # Checked here rather than with a Query pattern so a bad secret is still
     # answered 403 first, and before `core` is set on the shared instance.
@@ -2375,6 +2376,9 @@ async def get_import_spec(
     if inst is None:
         log.debug("import-spec: unknown emulator: %s", emulator)
         raise _unknown_emulator(emulator)
+    if rom is not None and platform is None and inst.name == "retroarch":
+        log.debug("import-spec: refusing rom without platform")
+        raise HTTPException(status_code=422, detail="rom needs platform")
     inst.platform = platform
     inst.core = core
     inst.experimental_cores = experimental_cores
@@ -2421,8 +2425,12 @@ def get_retroarch_cores(
         every slug to the same.
 
     Raises:
-        HTTPException: 403 on a bad secret; 404 for a platform RetroArch does not serve.
+        HTTPException: 403 on a bad secret; 404 for a platform RetroArch does
+            not serve; 422 for `rom` without `platform`.
     """
+    if rom is not None and platform is None:
+        log.debug("retroarch cores: refusing rom without platform")
+        raise HTTPException(status_code=422, detail="rom needs platform")
     table, cat, tiers = retroarch.PLATFORMS, retroarch_cores.catalog(), retroarch_cores.TIERS
 
     def one(slug: str) -> dict[str, Any]:

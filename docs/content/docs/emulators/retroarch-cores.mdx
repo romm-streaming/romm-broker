@@ -105,7 +105,8 @@ its core first:
 `arcade/` holds unsorted sets, and on RomM 5.5 also the old `cps*`,
 `system16`, `model1` and similar folders, so it picks per ROM from the romset
 name (the ROM file name without its extension, lowercased: `mslug.zip` is
-`mslug`). The broker never opens the file for this. First match wins:
+`mslug`). The broker never opens the file for this, and a path with a
+non-printable character in it (a line break, say) gets the platform default. First match wins:
 
 1. `requested`: a core RomM sends for this game, from its `config.yml`
    (below).
@@ -434,7 +435,8 @@ platform to plain `retroarch`.
   platform RetroArch has no core for answers `404`. Each platform also
   answers `per_rom`, true where the core can differ per ROM (`arcade`). Add
   `rom=<path>` with a platform to get `rom_core`, the core activate would boot
-  that ROM on, and `rule`; `default` stays the platform's own core.
+  that ROM on, and `rule`; `default` stays the platform's own core. `rom`
+  without a platform answers `422`, here and on import-spec.
 - `scripts/sync_core_info.py --tiers [--platform <slug>]` prints each
   core's tier and display name from the command line, for every platform
   or just one.

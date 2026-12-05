@@ -137,12 +137,17 @@ def write(ref: Optional[str]) -> int:
 
 
 def check() -> int:
-    """Compare the bundled list with the DAT at the pinned commit.
+    """Compare the bundled list and the recorded sha256 with the DAT at the pinned commit.
 
     Returns:
         0 when they agree, 1 otherwise.
     """
-    sets = parse_sets(fetch(dat_url(pinned_ref())))
+    dat = fetch(dat_url(pinned_ref()))
+    recorded = json.loads(SOURCE_FILE.read_text())["sha256"]
+    if hashlib.sha256(dat).hexdigest() != recorded:
+        print(f"differs: the DAT at the pinned commit does not hash to the recorded {recorded}")
+        return 1
+    sets = parse_sets(dat)
     bundled = json.loads(SETS_FILE.read_text())
     if sets == bundled:
         print(f"ok: {len(sets)} sets")
@@ -165,6 +170,8 @@ def main() -> int:
     mode.add_argument("--check", action="store_true")
     parser.add_argument("--ref", default=None, help="With --write: a commit SHA, or master for the newest.")
     args = parser.parse_args()
+    if args.check and args.ref is not None:
+        parser.error("--ref only applies to --write; --check uses the pinned commit")
     return write(args.ref) if args.write else check()
 
 

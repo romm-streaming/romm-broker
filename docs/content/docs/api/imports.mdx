@@ -108,6 +108,8 @@ For RetroArch, add `rom=<path>` (the same path activate gets) and the reply
 also carries `core`, the core activate would boot, and `rule`, why. Without
 `core`, a platform that picks its core per ROM (`arcade`) picks it from the
 path, as in [Arcade: FBNeo or MAME per ROM](/docs/emulators/retroarch-cores#arcade-fbneo-or-mame-per-rom).
+`rom` needs `platform` (422 `rom needs platform` without it). Other emulators
+ignore `rom`.
 
 A 404 from this route means the broker predates imports. Never send
 `.import/` members to that broker: it cannot place them, and they would
