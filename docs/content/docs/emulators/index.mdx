@@ -699,10 +699,11 @@ window never appears, the game just keeps running at its own native size
 instead of the launch failing outright. One thing it doesn't remove is the
 window's title bar, since nothing in the container image is able to (the
 xdotool version shipped, 3.2016, has no window-state command, and there's no
-wmctrl either; a labwc window rule could do it, but isn't set up).
-ScummVM's own `window_maximized` setting isn't used either, since labwc, the
-window manager here, leaves the window at its own size regardless, so that
-setting wouldn't fill anything. The broker also pins `gfx_mode=surfacesdl`
+wmctrl either; only a window rule or maximize policy in the session's window
+manager could). ScummVM's own `window_maximized` setting isn't used either,
+since the window manager isn't guaranteed to honor it (labwc, in older images,
+left the window at its own size regardless), so it can't be relied on to fill
+anything. The broker also pins `gfx_mode=surfacesdl`
 instead of ScummVM's OpenGL renderer, because the OpenGL renderer scales
 mouse coordinates through a call (`SDL_GL_GetDrawableSize`) that only means
 anything inside a real OpenGL window. Against the stream's injected absolute
@@ -713,8 +714,8 @@ the broker's simulated key presses have an Xwayland window to talk to.
 None of the above fixes one deeper pointer problem that isn't something this
 launcher alone can solve. While a game is running, it holds what's called a
 pointer lock: ScummVM hides the normal mouse cursor and moves (warps) it
-itself. Xwayland emulates that lock, but the desktop's window manager,
-labwc, drops the *absolute* mouse-position updates the browser sends while a
+itself. Xwayland emulates that lock, but the compositor (labwc in older
+images) drops the *absolute* mouse-position updates the browser sends while a
 lock is active. It still forwards relative movement, though, so the result
 is an in-game cursor that freezes in place while clicks still land where you
 click. To work around this, the container image patches selkies' own input

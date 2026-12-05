@@ -141,7 +141,7 @@ _CONFIG_PATCHES: dict[tuple[str, str], str] = {
     ("Miscellaneous", "Automatically start games after boot"): "true",
     # Game quit (or XMB exit) ends the process, so alive() tracks the game.
     ("Miscellaneous", "Exit RPCS3 when process finishes"): "true",
-    # The labwc session gives no focus guarantees; a focus-loss pause would
+    # The session's window manager gives no focus guarantees; a focus-loss pause would
     # freeze the game invisibly.
     ("Miscellaneous", "Pause emulation on RPCS3 focus loss"): "false",
 }
