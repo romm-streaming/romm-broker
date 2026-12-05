@@ -342,6 +342,17 @@ next launch.
 Seeds (`core_option_seeds`, below) are only defaults: they apply while the
 key is missing from the file, and a value a player picks afterwards is kept.
 
+The room's reset button (`POST /api/retroarch/reset-options`) clears those
+changes. It writes a marker, `broker-core-options.reset` under
+`RETROARCH_DATA_DIR`, and the next launch consumes it: the current file is
+moved to `broker-core-options.cfg.bak` (replacing an older backup) and the new
+file holds only the launching platform's seeds and pins, so every other option
+falls back to the core's own default. The reset waits for the next launch
+because RetroArch writes the file itself when the running core unloads. The
+marker is removed after that launch even if it fails, and nothing else is
+touched: not `retroarch.cfg`, overrides, remaps or shaders. To undo a reset,
+copy the `.bak` file back over `broker-core-options.cfg` while no game is running.
+
 ### Nintendo DS microphone
 
 The stream carries no microphone, and melonDS DS defaults its mic input to

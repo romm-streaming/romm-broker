@@ -23,14 +23,15 @@ actually looks like when a game refuses to launch.
 
 If you've uploaded BIOS files to a platform in RomM, the broker copies them
 into place each time a game from that platform launches. For RetroArch,
-DuckStation and Flycast that covers the BIOS step below, as long as the files
-are in RomM.
+DuckStation, Flycast and PCSX2 that covers the BIOS step below, as long as the
+files are in RomM.
 
 | Emulator | Where the files go | Under what name |
 | --- | --- | --- |
 | RetroArch | `RETROARCH_SYSTEM_DIR`, in the subfolder the running core reads (`dc/` for Dreamcast, for example) | The name the core expects for that file's contents, taken from libretro's core info, whatever you called it on upload. A file the core info doesn't recognise keeps its uploaded name, and so does one uploaded under the running core's own name for it (cores name some BIOS differently; yabasanshiro reads the US Saturn BIOS only as `saturn_bios.bin`). |
 | DuckStation | Its BIOS folder: `bios` under DuckStation's data folder, or the folder `SearchDirectory` names in the `[BIOS]` section of its `settings.ini` | As uploaded. DuckStation tells BIOS images apart by their contents, not their names. |
 | Flycast | `/config/.local/share/flycast` | `dc_boot.bin` and `dc_flash.bin`, recognised by their contents or, when the contents don't name either one, by those names. Other files are skipped. |
+| PCSX2 | Its BIOS folder: `bios` under PCSX2's data folder, or the folder `Bios` names in the `[Folders]` section of `inis/PCSX2.ini` | As uploaded. PCSX2 reads a BIOS by its contents. If `[Filenames] BIOS` in `PCSX2.ini` is empty or names a file that isn't there, the broker sets it to a BIOS in that folder, preferring one from the game's region (from its serial: `SLUS` is USA, `SLES` Europe, `SLPS`/`SLPM` Japan), otherwise the first by name. A BIOS you picked yourself is never changed. |
 
 The broker never overwrites a file it didn't put there:
 
@@ -60,11 +61,15 @@ The broker never overwrites a file it didn't put there:
 A file that can't be copied doesn't stop the launch. The game starts anyway,
 and the emulator's own missing-BIOS message tells you what's wrong.
 
-The other emulators (PCSX2, Dolphin, xemu, Azahar, Eden, RPCS3 and the rest)
+The other emulators (Dolphin, xemu, Azahar, Eden, RPCS3 and the rest)
 either choose their BIOS in their own settings or install firmware from one
 of their menus, so they still need the desktop visit described below. The
 desktop session gets no copies. If your RomM version doesn't send a firmware
-list, nothing changes. To turn the feature off, set
+list, nothing changes unless you set `FIRMWARE_FALLBACK_DIRS`: the broker then
+reads the launched platform's BIOS folder in your library itself (for example
+`FIRMWARE_FALLBACK_DIRS=library/bios/{platform}`, relative to `ROM_ROOT`) and
+places those files by the same rules. A RomM that sends the list always wins
+over the fallback. To turn the feature off, set
 `FIRMWARE_SYNC_ENABLED=false` (see [Broker settings](/docs/configuration)).
 
 ## Getting files into the container
@@ -291,7 +296,9 @@ launch. That means only natively bootable formats work: a game folder, a bare
 
 PCSX2 runs a setup wizard much like DuckStation's. Upload your BIOS files and
 select them, skip the game folder step, and for controller setup pick the
-right SDL devices: SDL 0 for player 1 and SDL 1 for player 2.
+right SDL devices: SDL 0 for player 1 and SDL 1 for player 2. If your PS2 BIOS
+is uploaded to the platform in RomM, the broker copies and selects it for you
+(see [Firmware from your RomM library](#firmware-from-your-romm-library)).
 
 Set your graphics preferences and test a game before moving on.
 

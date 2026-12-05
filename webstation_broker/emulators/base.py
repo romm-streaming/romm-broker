@@ -874,8 +874,12 @@ class Emulator:
             mid-session.
         supports_disc_swap: Whether the emulator can change the mounted disc
             without restarting.
+        supports_game_swap: Whether a game on it can be swapped for another
+            inside the same room.
         supports_menu: Whether the room can open and close the emulator's
             own menu.
+        supports_settings_reset: Whether the room can ask for the emulator's
+            core options to be reset to their defaults at the next launch.
         state_slot: The one slot the broker saves into.
         state_dir: Where that slot's file lives.
         log_path: Where the emulator's stdout and stderr are appended.
@@ -981,11 +985,26 @@ class Emulator:
     Off by default so the swap route refuses instead of silently doing nothing on
     an emulator that has no tray.
     """
+    supports_game_swap: bool = False
+    """Whether a game on this emulator can be swapped for another inside the same room.
+
+    The swap-out saves a state with the game running, then stops it the way
+    exit does, so this only counts together with `supports_states`. Off by
+    default: the swap-out route refuses it and RomM disables its picker with a
+    reason. On for RetroArch and PCSX2, whose live save-integrity check is
+    still pending.
+    """
     supports_menu: bool = False
     """Whether the room can open and close the emulator's own menu.
 
     Off by default so the menu route refuses, and the room hides its button, on
     an emulator with no way to reach its menu but a key the player may not have.
+    """
+    supports_settings_reset: bool = False
+    """Whether the room can ask for the emulator's core options to be reset to their defaults.
+
+    Off by default so the reset route refuses, and the room hides its button, on
+    an emulator with no per-core options of its own to reset.
     """
     state_slot: int = 0
     """The one slot the broker saves into.
@@ -1826,3 +1845,20 @@ class Emulator:
             NotImplementedError: When the emulator has no menu to reach.
         """
         raise NotImplementedError
+
+    def request_settings_reset(self) -> None:
+        """Ask for the emulator's core options to be reset to their defaults at the next launch.
+
+        Only called when `supports_settings_reset`. A no-op on the base.
+
+        Raises:
+            OSError: When the subclass cannot record the request.
+        """
+
+    def settings_reset_pending(self) -> bool:
+        """Report whether a reset asked for by `request_settings_reset` is still waiting for a launch.
+
+        Returns:
+            False on the base, which never has a reset to apply.
+        """
+        return False

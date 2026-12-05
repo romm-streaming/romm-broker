@@ -107,7 +107,7 @@ the working slot is cleared, and a refused import leaves the slot as it was.
 
 Add a `firmware` list with the files uploaded to the rom's platform, and the
 broker copies each one to where the launching emulator looks for it, before
-the emulator starts. RetroArch, DuckStation and Flycast use these files.
+the emulator starts. RetroArch, DuckStation, Flycast and PCSX2 use these files.
 Every other emulator ignores the list. [Firmware from your RomM library](/docs/emulators/setup#firmware-from-your-romm-library)
 explains where each file goes, and why a file already in place is never
 overwritten.
@@ -154,8 +154,10 @@ missing or wrongly typed field: it is listed under `failed` by its
 `file_name`, or as `entry <index>` when it has no string `file_name`. A
 `firmware` value that isn't a list at all is listed as `firmware`. An
 emulator that places no firmware reads none of the list and reports it all
-empty. The report is `null` when the request had no `firmware` list or when
-`FIRMWARE_SYNC_ENABLED` is off.
+empty. The report is `null` when the request had no `firmware` list (and
+`FIRMWARE_FALLBACK_DIRS` is unset) or when `FIRMWARE_SYNC_ENABLED` is off.
+With `FIRMWARE_FALLBACK_DIRS` set, a request without a `firmware` list reads
+the platform's folder from the library instead and reports it the same way.
 
 ## Launch the desktop
 

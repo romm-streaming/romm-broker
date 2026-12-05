@@ -8,6 +8,7 @@ because a disc that fails to boot leaves PCSX2 sitting on an error dialog
 rather than exiting.
 """
 
+import contextlib
 import logging
 import os
 import re
@@ -21,7 +22,7 @@ from pathlib import Path, PurePosixPath
 from threading import Lock, Thread
 from typing import Any, Optional, Union
 
-from .. import imports, memcard
+from .. import firmware, imports, memcard
 from . import pine
 from .base import (
     XDG_RUNTIME_DIR,
@@ -438,6 +439,244 @@ def _patch_ini() -> None:
         raise RuntimeError(
             f"could not apply broker settings to {INI_PATH}: {exc}"
         ) from exc
+
+
+_BIOS_MIN_BYTES = 4 * 1024 * 1024
+"""Smallest file PCSX2 takes for a BIOS image when it searches its BIOS folder."""
+_BIOS_MAX_BYTES = 8 * 1024 * 1024
+"""Largest file PCSX2 takes for a BIOS image when it searches its BIOS folder."""
+_ROMDIR_ENTRY = struct.Struct("<10sHI")
+"""One 16-byte romdir entry in a PS2 BIOS image: name, extended info size, file size."""
+
+_SERIAL_REGIONS = {"U": "A", "E": "E", "P": "J", "K": "H", "A": "H", "C": "C"}
+"""Third letter of a disc serial to the BIOS region letter PCSX2 reads from ROMVER.
+
+`SLUS`/`SCUS` are USA (`A`), `SLES`/`SCES` Europe (`E`), `SLPS`/`SLPM`/`SCPS`
+Japan (`J`), `SLKA`/`SCKA` and `SLAJ`/`SCAJ` Asia (`H`), `SCCS` China (`C`).
+"""
+
+
+def _ini_lines() -> Optional[list[str]]:
+    """Read PCSX2.ini as lines.
+
+    Returns:
+        The lines, an empty list when the file does not exist yet, or None
+        when it exists but cannot be read.
+    """
+    try:
+        return INI_PATH.read_text().splitlines()
+    except FileNotFoundError:
+        return []
+    except (OSError, UnicodeDecodeError) as exc:
+        log.warning("pcsx2: cannot read %s (%s)", INI_PATH, exc)
+        return None
+
+
+def _ini_value(lines: list[str], section: str, key: str) -> Optional[str]:
+    """The value of one key in an ini, as PCSX2 would read it.
+
+    Args:
+        lines: The ini contents, one entry per line.
+        section: The section name, without brackets.
+        key: The key.
+
+    Returns:
+        The value with surrounding whitespace stripped, or None when the key
+        is not in that section.
+    """
+    current = ""
+    value = None
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            current = stripped[1:-1]
+        elif current == section and "=" in stripped:
+            name, _, raw = stripped.partition("=")
+            if name.strip() == key:
+                value = raw.strip()
+    return value
+
+
+def _bios_dir(lines: Optional[list[str]] = None) -> Path:
+    """The folder PCSX2 looks for BIOS images in.
+
+    PCSX2 reads `[Folders] Bios` and resolves a relative value against its
+    data root, with `bios` as the default.
+
+    Args:
+        lines: PCSX2.ini's lines when the caller already read them; read
+            here when None.
+
+    Returns:
+        That folder, or `bios` under DATA_DIR when the ini names none or
+        cannot be read.
+    """
+    if lines is None:
+        lines = _ini_lines() or []
+    folder = _ini_value(lines, "Folders", "Bios")
+    if not folder:
+        return DATA_DIR / "bios"
+    return DATA_DIR / folder
+
+
+def _bios_region(path: Path) -> Optional[str]:
+    """The region letter a PS2 BIOS image carries, read the way PCSX2 reads it.
+
+    PCSX2 walks the image's romdir, the table of 16-byte entries that starts
+    with `RESET`, to the `ROMVER` file, whose fifth character is the region
+    (`J`, `A`, `E`, `H`, `C`, ...). A file with no romdir or no `ROMVER` is
+    not a BIOS to PCSX2.
+
+    Args:
+        path: The candidate file, already known to be 4 to 8 MiB.
+
+    Returns:
+        The region letter, or None when the file is not a BIOS image PCSX2
+        would recognise.
+
+    Raises:
+        OSError: When the file cannot be read.
+    """
+    with path.open("rb") as fh:
+        data = fh.read(_BIOS_MAX_BYTES)
+    size = _ROMDIR_ENTRY.size
+    start = None
+    for pos in range(0, len(data) - size + 1, size):
+        if data[pos : pos + 6] == b"RESET\0":
+            start = pos
+            break
+    if start is None:
+        return None
+    offset = 0
+    for pos in range(start, len(data) - size + 1, size):
+        name, _ext, file_size = _ROMDIR_ENTRY.unpack_from(data, pos)
+        if not name[:1].strip(b"\0") or b"\0" not in name:
+            break
+        if name.split(b"\0", 1)[0] == b"ROMVER":
+            romver = data[offset : offset + 14]
+            return chr(romver[4]) if len(romver) == 14 else None
+        offset += file_size if file_size % 16 == 0 else (file_size + 16) & ~15
+    return None
+
+
+def _game_region(serial: Optional[str]) -> Optional[str]:
+    """The BIOS region a disc serial asks for.
+
+    Args:
+        serial: The game's serial, such as `SLUS-20946`, or None.
+
+    Returns:
+        The region letter `_bios_region` would read off a matching BIOS, or
+        None when the serial is missing or names no known region.
+    """
+    if not serial or len(serial) < 3:
+        return None
+    return _SERIAL_REGIONS.get(serial[2].upper())
+
+
+def _ini_safe_name(name: str) -> bool:
+    """Whether a file name can be written as an ini value and read back unchanged.
+
+    Args:
+        name: The file name.
+
+    Returns:
+        False for a name with a line break, other control characters,
+        surrounding whitespace, or bytes that are not valid text (those decode
+        to unprintable surrogates).
+    """
+    return bool(name) and name == name.strip() and name.isprintable()
+
+
+def _choose_bios(serial: Optional[str]) -> None:
+    """Point `[Filenames] BIOS` at a BIOS in the BIOS folder when none usable is set.
+
+    A key naming a file that is still there is the player's choice and stays.
+    Otherwise the folder's BIOS images (4 to 8 MiB with a `ROMVER`, as PCSX2
+    checks) are read and one of the game's region wins, else the first by
+    name; PCSX2 alone would take its directory listing's first, any region.
+    Every failure is logged and leaves the ini as it was.
+
+    Args:
+        serial: The game's serial, such as `SLUS-20946`, or None.
+    """
+    lines = _ini_lines()
+    if not lines:
+        return
+    folder = _bios_dir(lines)
+    current = _ini_value(lines, "Filenames", "BIOS")
+    try:
+        if current and (folder / current).is_file():
+            return
+        with os.scandir(folder) as entries:
+            names = sorted(entry.name for entry in entries if entry.is_file())
+    except OSError as exc:
+        log.warning("pcsx2: cannot list the BIOS folder %s (%s); BIOS left as set", folder, exc)
+        return
+    images: list[tuple[str, str]] = []
+    for name in names:
+        if not _ini_safe_name(name):
+            continue
+        path = folder / name
+        try:
+            if not _BIOS_MIN_BYTES <= path.stat().st_size <= _BIOS_MAX_BYTES:
+                continue
+            region = _bios_region(path)
+        except OSError as exc:
+            log.warning("pcsx2: cannot read %s (%s); not considered as the BIOS", path, exc)
+            continue
+        if region is not None:
+            images.append((name, region))
+    if not images:
+        log.info("pcsx2: no BIOS image in %s to select", folder)
+        return
+    want = _game_region(serial)
+    chosen = next((name for name, region in images if region == want), images[0][0])
+    _set_ini_value("Filenames", "BIOS", chosen, lines)
+    log.info("pcsx2: selected BIOS %s (game region %s, was %r)", chosen, want or "unknown", current or "")
+
+
+def _set_ini_value(section: str, key: str, value: str, lines: list[str]) -> None:
+    """Set one key in PCSX2.ini, keeping every other line, written through a temp file.
+
+    Args:
+        section: The section name, without brackets.
+        key: The key.
+        value: The new value.
+        lines: The ini's current lines.
+    """
+    entry = f"{key} = {value}"
+    out: list[str] = []
+    current = ""
+    done = False
+    section_at = None
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            current = stripped[1:-1]
+            out.append(line)
+            if current == section and section_at is None:
+                section_at = len(out)
+            continue
+        if current == section and "=" in stripped and stripped.partition("=")[0].strip() == key:
+            if not done:
+                out.append(entry)
+                done = True
+            continue
+        out.append(line)
+    if not done:
+        if section_at is None:
+            out.extend(["", f"[{section}]", entry])
+        else:
+            out.insert(section_at, entry)
+    tmp = INI_PATH.with_suffix(".bios.tmp")
+    try:
+        tmp.write_text("\n".join(out) + "\n")
+        tmp.replace(INI_PATH)
+    except OSError as exc:
+        log.warning("pcsx2: could not set %s in %s (%s); BIOS left as set", key, INI_PATH, exc)
+        with contextlib.suppress(OSError):
+            tmp.unlink()
 
 
 def _patches_zip_problem(path: Path) -> Optional[str]:
@@ -1018,6 +1257,7 @@ class Pcsx2(Emulator):
         memory_card_marker: File whose presence makes PCSX2 treat a directory as a folder card.
         rom_extensions: Bootable disc formats, best first.
         supports_states: True, states are saved and loaded over PINE.
+        supports_game_swap: True, a game can be swapped out in the room.
         state_slot: The slot this instance works in, echoed back as the effective slot.
             Defaults to `STATE_SLOT` and is the only slot any state operation reads.
         state_dir: Where PCSX2 writes `.p2s` files.
@@ -1037,6 +1277,7 @@ class Pcsx2(Emulator):
     memory_card_marker = SLOT1_MARKER
     rom_extensions = ROM_EXTENSIONS
     supports_states = True
+    supports_game_swap = True
     state_slot = STATE_SLOT
     state_dir = SSTATE_DIR
     log_path = PCSX2_LOG_PATH
@@ -1123,6 +1364,11 @@ class Pcsx2(Emulator):
         _ensure_patches_zip()
         self.stop()
         _patch_ini()
+        identity = self.import_identity
+        try:
+            _choose_bios(identity.value if identity is not None else None)
+        except Exception:  # noqa: BLE001 - a BIOS PCSX2 can still find on its own must not stop the launch
+            log.exception("pcsx2: choosing the BIOS failed; PCSX2 picks one itself")
         self._ensure_folder_card()
         self.boot_failed = False  # every launch starts clean
         self._launch_seq += 1
@@ -1349,6 +1595,23 @@ class Pcsx2(Emulator):
         if existing is not None:
             return existing if restamped == existing.name else None
         return SSTATE_DIR / restamped
+
+    def firmware_targets(self, source: "firmware.Source") -> list["firmware.Target"]:
+        """The BIOS folder, under the file's own name.
+
+        PCSX2 reads a BIOS image by its contents, and `launch` points
+        `[Filenames] BIOS` at one when the ini names none that is there, so
+        the uploaded name is kept. Companion files (`.rom1`, `.rom2`, `.nvm`,
+        `.mec`) land beside it under their own names, where PCSX2 looks for
+        them.
+
+        Args:
+            source: The firmware file.
+
+        Returns:
+            One target in the BIOS folder PCSX2.ini names.
+        """
+        return [firmware.Target(_bios_dir(), PurePosixPath(source.name))]
 
     def import_spec(self) -> imports.ImportSpec:
         """Declare what PCSX2 takes: one folder memory card, as kind `save` or `memcard`.

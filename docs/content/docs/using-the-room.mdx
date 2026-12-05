@@ -69,7 +69,7 @@ screen back). Left to right:
   over the mouse and keyboard, or take them back, right from the list. Under it
   is a **Reload Stream** button for the rare case the stream freezes. The host
   also gets a three-line **Emulator menu** button there when the game runs in
-  RetroArch.
+  RetroArch, and a **Reset core options** button (a circular arrow) beside it.
 - **The controller tray** (host only), then **your own tile**, then a tile
   for everyone else in the room.
 - **The invite tile** (host only), described above.
@@ -101,6 +101,35 @@ alone too, in the corner controls that appear when you tap near the bottom
 right. Set it before you go fullscreen, since the bar isn't reachable from
 there.
 
+### Controls (button remap)
+
+If a controller's buttons land in the wrong places for a game, for example
+an Xbox-layout pad on a SNES or Switch game, open **Controls** (the gamepad
+button in the stream controls). It only shows while you hold a gamepad slot,
+and it hides if you lose it.
+
+- Pick a preset: Default, Swap A/B, Swap X/Y or Swap both. Buttons are named
+  by where they sit on the pad ("Bottom (A on Xbox)"), because the letter
+  differs between pads.
+- Or go custom: choose the button to change, then press the physical button
+  that should drive it. Press Esc, or wait 10 seconds, to cancel.
+  Reset puts everything back to Default.
+
+The panel saves each change as you make it. It closes as soon as you go back
+to the game (click or tap the stream, or switch away from the tab), so it
+never blocks play; open it again for the next tweak.
+
+The remap happens in your browser before the stream sees your controller, so
+it takes effect at once with no restart, and it touches nothing on the host.
+It only changes your own controllers, and each player can use a different
+mapping. Because it comes first, hotkey combos such as L3 + R3 follow your
+remap. The D-pad, the Guide button, sticks and the on-screen touch gamepad
+are not remapped, and controllers with a non-standard layout show a note
+instead.
+
+The mapping is kept for the current session and survives a stream reload. A
+new session starts at Default.
+
 ### Emulator menu
 
 RetroArch has its own menu, the Quick Menu, for things like save state
@@ -120,6 +149,31 @@ RetroArch. Other emulators don't have a menu the room can reach. Some
 entries are hidden from the menu while you're streaming, the ones that
 would quit the game, switch to a different one, or change the setup for
 everyone.
+
+### Reset core options
+
+RetroArch keeps the core options you change in its menu (shaders aside, things
+like internal resolution or region) and remembers them between games. The
+**Reset core options** button, beside the Emulator menu button, puts them back
+to their defaults.
+
+Tap it and a small confirmation opens. Press **Reset** to go ahead, or
+**Cancel**, tap elsewhere or press Escape to leave things as they are. The
+button then shows as pending, with the tooltip "Reset pending, applies at next
+launch".
+
+- **When it applies:** at the next game start. The game running now is not
+  affected, because RetroArch rewrites its options itself when the game closes.
+- **Who it affects:** everyone. The options are shared by all players on this
+  host, not kept per person.
+- **What is reset:** core options only. Your RetroArch settings, per-game
+  overrides, remaps and shaders are left alone.
+- **Backup:** the old options are saved as
+  `<RETROARCH_DATA_DIR>/broker-core-options.cfg.bak`, replacing any earlier
+  backup. Copy it back over `broker-core-options.cfg` while no game is running
+  to undo the reset.
+
+The button only shows for the host, and only when the game runs in RetroArch.
 
 ### Gaming mode
 

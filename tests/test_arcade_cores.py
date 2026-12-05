@@ -559,7 +559,8 @@ def test_emulator_watch_names_the_set(
     emu.core = "mame"
     emu.core_pick = arcade_cores.CorePick("mame", "fallback", MAME_ONLY)
     monkeypatch.setattr(emu, "alive", lambda: False)
-    monkeypatch.setattr(session, "SESSION", {"id": "s", "active": True, "emulator_obj": emu, "rom": {}})
+    game = {"emulator_obj": emu, "rom": {}}
+    monkeypatch.setattr(session, "SESSION", {"id": "s", "active": True, "game": game})
     with caplog.at_level(logging.ERROR):
         api.check_emulator_alive(None)
     assert f"(set {MAME_ONLY}, core mame, picked by fallback)" in caplog.text
