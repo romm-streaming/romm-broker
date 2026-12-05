@@ -90,10 +90,61 @@ services:
 | `-e BROKER_SECRET` | Shared secret RomM sends as `X-Broker-Secret`. Without it the broker refuses to start. |
 | `-e EDEN_LEGACY=true` | Optional. Swaps Eden for upstream's legacy build of the same version, for CPUs without AVX2 (pre-Haswell, pre-Ryzen). Downloaded to `/config/.local/share/eden-legacy` on first start: a 70 MB download, about 300 MB once extracted. |
 | `-e XEMU_LEGACY=true` | Optional. Swaps xemu for the build from the xemu maintainer's Ubuntu PPA, for CPUs without AVX2 (pre-Haswell, pre-Ryzen). Downloaded to `/config/.local/share/xemu-legacy` on first start, about 16 MB. |
+| `-e SELKIES_FRAMERATE` | Optional. Capture frame rate as `initial,min-max`. Default `60,30-60`. See [TV and weak clients](#tv-and-weak-clients). |
+| `-e SELKIES_ENCODER` | Optional. Encoder list: the first is the default, the whole list is what clients may choose. Default `h264enc,h265enc,vp8enc,vp9enc,av1enc,jpeg`. See [TV and weak clients](#tv-and-weak-clients). |
+| `-e SELKIES_VIDEO_BITRATE` | Optional. Starting video bitrate in kbps. Default `8000`. See [TV and weak clients](#tv-and-weak-clients). |
 | `--shm-size=1gb` | Recommended for every desktop image. |
 
 Open `https://yourhost:3001/streaming/` once to run each emulator's first time
 setup, then wire the container into RomM as described in the docs.
+
+### TV and weak clients
+
+Selkies captures between 30 and 60 fps by default
+(`SELKIES_FRAMERATE=60,30-60`), starting at 60 unless the client asks for
+another rate in that range. Selkies lowers the capture rate when the browser
+reports that its decoder cannot keep up. In one manual test on a Fire TV 4K Max
+that report read about 10 fps after start-up, and with VSync on RetroArch was
+seen running the game itself at that rate, not just the stream. The 30 fps
+floor limits how far that can go: such a client still gets 30 fps capture by
+default, and with VSync on the game may then run at half speed rather than a
+sixth. The 60 fps ceiling replaces Selkies' own 240, so clients can no longer
+pick a higher rate; set your own range, for example
+`SELKIES_FRAMERATE=60,30-144`, if you need one.
+
+If a TV's decoder does keep up at 60 fps, pin the frame rate there instead.
+This turns off the decode pace backoff, so a client that really cannot decode
+60 fps gets no relief; keep the default for those. These three settings are
+the set that played well on a Fire TV 4K Max in manual testing:
+
+| Variable | Value | Why |
+| --- | --- | --- |
+| `SELKIES_FRAMERATE` | `60,60-60` | Locks capture at 60 fps, so the client's decode pace report cannot lower it. |
+| `SELKIES_ENCODER` | `h264enc,jpeg` | Offers only H.264, which TV hardware decodes well, and jpeg as the fallback. H.264 is already the default; the change is that h265, vp8, vp9 and av1 are removed. |
+| `SELKIES_VIDEO_BITRATE` | `15000` | Starts at 15 Mbps. At 25 Mbps congestion control kept cutting the bitrate on that client and latency climbed from a few ms to over 100 ms. |
+
+In compose:
+
+```yaml
+    environment:
+      - SELKIES_FRAMERATE=60,60-60
+      - SELKIES_ENCODER=h264enc,jpeg
+      - SELKIES_VIDEO_BITRATE=15000
+```
+
+With `docker run`:
+
+```sh
+docker run -d --name webstation \
+  -e SELKIES_FRAMERATE=60,60-60 \
+  -e SELKIES_ENCODER=h264enc,jpeg \
+  -e SELKIES_VIDEO_BITRATE=15000 \
+  ... ghcr.io/romm-streaming/romm-webstation:latest
+```
+
+These are per container settings. The image `ENV` only sets the default, and
+any `-e` or `environment:` value replaces it, so a container for desktop
+browsers and one for the TV can run side by side with different values.
 
 ## How this image is built
 
