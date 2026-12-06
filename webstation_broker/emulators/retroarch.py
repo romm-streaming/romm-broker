@@ -77,7 +77,7 @@ from typing import Any, Callable, Optional, Union
 import httpx
 
 from .. import firmware, imports, settings
-from . import extraction_cache, retroarch_cores, rom_cache, wii_nand
+from . import arcade_cores, extraction_cache, retroarch_cores, rom_cache, wii_nand
 from .base import Emulator, _record_pid, base_launch_env, disc_number, xdg_config_dir
 from .retroarch_cores import safe_dir_name
 
@@ -486,7 +486,10 @@ _PLATFORMS_FILE = Path(__file__).with_name("retroarch_platforms.json")
 
 
 _ENTRY_KEYS = (
-    frozenset({"core", "library_name", "save_ram", "sav_is_srm", "extensions", "alternates", "untested"})
+    frozenset({
+        "core", "library_name", "save_ram", "sav_is_srm", "extensions", "alternates", "untested",
+        "core_rules",
+    })
     | retroarch_cores.CORE_OWNED_FIELDS
 )
 """Every key a platform entry may carry."""
@@ -507,7 +510,8 @@ def _validate_entry(slug: str, info: dict[str, Any], *, alternate: bool) -> None
             `save_ram` that is not a boolean. It decides whether an import may
             place a `.srm`, so a missing one is never read as either answer.
             Also on an `untested` or `sav_is_srm` that is present but not a
-            boolean, and on a `sav_is_srm` set where `save_ram` is not.
+            boolean, on a `sav_is_srm` set where `save_ram` is not, and on a
+            `core_rules` that `arcade_cores.validate_core_rules` refuses.
     """
     unknown = set(info) - (_ALTERNATE_KEYS if alternate else _ENTRY_KEYS)
     if unknown:
@@ -525,6 +529,11 @@ def _validate_entry(slug: str, info: dict[str, Any], *, alternate: bool) -> None
     for key in ("extensions", "save_subtrees", "extra_extensions"):
         if key in info:
             info[key] = tuple(info[key])
+    if "core_rules" in info:
+        try:
+            arcade_cores.validate_core_rules(slug, info)
+        except ValueError as exc:
+            raise ValueError(f"{_PLATFORMS_FILE.name}: {exc}") from exc
 
 
 def _load_platforms() -> dict[str, dict[str, Any]]:
@@ -616,6 +625,10 @@ belong to the core that set them, not to the platform.
 `extra_extensions` lists extensions a core handles that core-info's
 `supported_extensions` omits, so the offline check that `extensions` is a
 subset of what the core supports (plus this list) still passes.
+
+`core_rules` (arcade only, so far) has `arcade_cores.pick_core` choose the
+core per ROM when RomM sends none: the platform's `core` for a romset in the
+`set_list` file beside this table, `fallback` for the rest. See `arcade_cores`.
 
 `untested` marks a platform whose default core nobody has booted a real game
 on yet. It still launches; the cores route reports the default unverified, the
@@ -2785,6 +2798,8 @@ class Retroarch(Emulator):
         same access time that read moves, so a handout landing mid-load reads
         as a false confirmation unless the wait knows to discount it.
         """
+        self.core_pick: Optional[arcade_cores.CorePick] = None
+        """The per-ROM core pick activate made, for `boot_context`; None when it made none."""
         self._resolved: Optional[tuple[Optional[str], Optional[str], retroarch_cores.Profile]] = None
         """The (platform, core) the profile was resolved for, and the profile; see `_profile`."""
         self._observed_lib: Optional[str] = None
@@ -3156,6 +3171,21 @@ class Retroarch(Emulator):
         """
         info = self._profile()
         return True if info is None else bool(info.get("savestate", True))
+
+    def boot_context(self) -> str:
+        """Name the set, core and rule when `arcade_cores` picked the core.
+
+        So a romset that will not boot on the core it was routed to (a 0.78-era
+        set on `mame`) says which set, which core and why, in the same line.
+
+        Returns:
+            ` (set <romset>, core <core>, picked by <rule>)`, or empty when no
+            per-ROM pick was made.
+        """
+        pick = self.core_pick
+        if pick is None or pick.romset is None:
+            return ""
+        return f" (set {pick.romset}, core {self.archive_core() or pick.core}, picked by {pick.rule})"
 
     def archive_core(self) -> Optional[str]:
         """The libretro core booting the loaded platform, or None when unmapped."""
