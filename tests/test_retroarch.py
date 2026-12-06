@@ -728,6 +728,105 @@ class TestBrokerConfig:
         assert 'game_specific_options = "false"' in cfg
 
 
+_PACING_LINES = (
+    'video_vsync = "false"',
+    'vrr_runloop_enable = "true"',
+    'audio_sync = "true"',
+    'video_refresh_rate = "60"',
+    'video_frame_delay_auto = "false"',
+)
+"""The exact stream pacing lines broker.cfg carries unless opted out."""
+
+
+class TestStreamPacing:
+    """The stream pacing keys pinned in broker.cfg, and the `RETROARCH_STREAM_PACING` opt-out."""
+
+    @pytest.fixture(autouse=True)
+    def _dirs(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Point the overlay and the user's config at tmp_path, with pacing at its default.
+
+        Args:
+            tmp_path: The per-test temporary directory.
+            monkeypatch: The pytest monkeypatch fixture.
+        """
+        monkeypatch.setattr(retroarch, "RA_DATA_DIR", tmp_path)
+        monkeypatch.setattr(retroarch, "STATE_DIR", tmp_path / "states")
+        monkeypatch.setattr(retroarch, "SAVE_DIR", tmp_path / "saves")
+        monkeypatch.setattr(retroarch, "BROKER_CFG", tmp_path / "broker.cfg")
+        monkeypatch.setattr(retroarch, "CORE_OPTIONS_CFG", tmp_path / "broker-core-options.cfg")
+        monkeypatch.setattr(retroarch, "RA_CONFIG_PATH", tmp_path / "retroarch.cfg")
+        monkeypatch.setattr(retroarch, "STREAM_PACING", True)
+
+    def test_the_pacing_keys_are_pinned_by_default(self) -> None:
+        """With pacing on, broker.cfg carries all five pacing lines verbatim."""
+        lines = retroarch._write_broker_cfg().read_text().splitlines()
+
+        for line in _PACING_LINES:
+            assert line in lines
+
+    def test_opting_out_drops_only_the_pacing_keys(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """`RETROARCH_STREAM_PACING=0` writes none of the keys and leaves the rest as it was.
+
+        Args:
+            monkeypatch: The pytest monkeypatch fixture.
+        """
+        default = retroarch._write_broker_cfg().read_text().splitlines()
+        monkeypatch.setattr(retroarch, "STREAM_PACING", False)
+
+        cfg = retroarch._write_broker_cfg().read_text()
+
+        for line in _PACING_LINES:
+            assert line.split(" = ")[0] not in cfg
+        assert cfg.splitlines() == [line for line in default if line not in _PACING_LINES]
+
+    @pytest.mark.parametrize(("value", "enabled"), [("1", True), ("", True), ("yes", True), (" 0 ", False)])
+    def test_only_zero_opts_out(self, monkeypatch: pytest.MonkeyPatch, value: str, enabled: bool) -> None:
+        """Only `0` turns the keys off; `1`, empty and anything else keep them.
+
+        Args:
+            monkeypatch: The pytest monkeypatch fixture.
+            value: The `RETROARCH_STREAM_PACING` value.
+            enabled: Whether the keys should stay on.
+        """
+        monkeypatch.setenv("RETROARCH_STREAM_PACING", value)
+
+        assert retroarch._read_stream_pacing() is enabled
+
+    def test_unset_keeps_them_on(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """With `RETROARCH_STREAM_PACING` unset the keys are on.
+
+        Args:
+            monkeypatch: The pytest monkeypatch fixture.
+        """
+        monkeypatch.delenv("RETROARCH_STREAM_PACING", raising=False)
+
+        assert retroarch._read_stream_pacing() is True
+
+    def test_a_conflicting_user_config_does_not_suppress_the_keys(self, tmp_path: Path) -> None:
+        """The keys are written even when the user's config sets them, unlike the gap-only combo.
+
+        The user's file is only read, never written.
+
+        Args:
+            tmp_path: Where the user's retroarch.cfg is written.
+        """
+        user = tmp_path / "retroarch.cfg"
+        user.write_text(
+            'video_vsync = "true"\n'
+            'vrr_runloop_enable = "false"\n'
+            'audio_sync = "false"\n'
+            'video_refresh_rate = "30"\n'
+            'video_frame_delay_auto = "true"\n'
+        )
+        before = user.read_bytes()
+
+        lines = retroarch._write_broker_cfg().read_text().splitlines()
+
+        for line in _PACING_LINES:
+            assert line in lines
+        assert user.read_bytes() == before
+
+
 def _write_launch_core_options(platform: str) -> Path:
     """Write a platform's core options through `_pin_core_options`, as `Retroarch.launch` does.
 

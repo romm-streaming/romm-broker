@@ -111,6 +111,41 @@ The check runs every 15 seconds by default (`BROKER_EMULATOR_WATCH_INTERVAL`).
 It skips a check while an exit, launch or state operation is running, since
 those stop or restart the emulator on purpose.
 
+## The game runs slow or choppy on a TV or streaming stick
+
+[Playing on a TV or streaming stick](/docs/deployment/tv-and-weak-clients)
+explains the cause and has a three-line setup for a TV. If it still isn't
+right, go through these in order, changing one thing at a time:
+
+1. **Is the game slow, or only the picture?** Watch an in-game timer or a
+   moving character next to a real clock. If the game keeps real time, only
+   the stream is choppy: go on to step 3. If the game itself is slow in a
+   standalone emulator (not RetroArch), the broker's pacing settings don't
+   cover it; steps 3 to 6 still help the picture.
+2. **The game itself is slow in RetroArch.** Check that
+   `RETROARCH_STREAM_PACING` isn't set to `0`. Then check RetroArch's own
+   override files (per core, per folder, per game): they load after the
+   broker's settings, so an override that sets `video_vsync`,
+   `vrr_runloop_enable`, `audio_sync`, `video_refresh_rate` or
+   `video_frame_delay_auto` replaces the broker's value.
+3. **The frame rate setting isn't in effect.** Run
+   `docker exec webstation printenv SELKIES_FRAMERATE` (with your own
+   container name). If it prints nothing or not what you set, check the
+   value for typos, that the lines are under the webstation service (not
+   RomM's), and that the container was recreated. A plain `docker restart`
+   keeps the old values; `docker compose up -d` recreates it with the new
+   ones (on Unraid, **Apply** in the template).
+4. **A new bitrate doesn't seem to take.** A bitrate picked in the Selkies
+   side panel is stored in the TV's browser and wins over
+   `SELKIES_VIDEO_BITRATE` from then on. Clear the site's data in the TV's
+   browser to go back to the container's value.
+5. **The picture falls further and further behind.** The bitrate is more
+   than the network link carries, and Selkies keeps cutting the rate. Lower
+   `SELKIES_VIDEO_BITRATE` step by step until the delay stays steady.
+6. **The player can't keep up with `60,60-60`.** The lock takes away its way
+   of asking Selkies for fewer frames. `SELKIES_FRAMERATE=60,30-60` lets it
+   ask for as few as 30.
+
 ## A controller isn't working
 
 Desktop sessions and single-game launches share the exact same controller
