@@ -1,5 +1,42 @@
 # Changelog
 
+## [0.17.0](https://github.com/romm-streaming/romm-broker/compare/v0.16.1...v0.17.0) (2026-12-06)
+
+
+### Features
+
+* **firmware:** PCSX2 BIOS sync and a FIRMWARE_FALLBACK_DIRS escape hatch ([e1f52c3](https://github.com/romm-streaming/romm-broker/commit/e1f52c31f817b8c2811b950891c5c5145294cb85))
+* **lichii:** boot Lichii NUP packages ([11ca83e](https://github.com/romm-streaming/romm-broker/commit/11ca83e0c71d256b4754153441398c1f8feea4c2))
+* **lichii:** boot Lichii NUP packages ([483b170](https://github.com/romm-streaming/romm-broker/commit/483b170f8ba3e2ed5d6e3a2c018e0b6ce5d6a128))
+* **retroarch:** add mame and fbneo platforms and pick the arcade core per ROM ([6fb034e](https://github.com/romm-streaming/romm-broker/commit/6fb034e07bb3e086e3e388dca03d23030c919a82))
+* **retroarch:** pin stream pacing keys in broker.cfg ([77c495b](https://github.com/romm-streaming/romm-broker/commit/77c495bf6517b2759d7243790284da28682f00fd))
+* **retroarch:** pin stream pacing keys in broker.cfg ([d47e38b](https://github.com/romm-streaming/romm-broker/commit/d47e38b859b77aed6464de4c34c76aa77b6362a9))
+* **room:** button to reset RetroArch core options to defaults ([c3ee241](https://github.com/romm-streaming/romm-broker/commit/c3ee241cecf70104bf65b6183739568e8f6dcaee))
+* **room:** per-player gamepad button remap applied before Selkies ([8c6ea39](https://github.com/romm-streaming/romm-broker/commit/8c6ea3924e4720c26ac14cf14bd96c23356bd223))
+* **room:** per-player gamepad button remap applied before Selkies ([dea0b64](https://github.com/romm-streaming/romm-broker/commit/dea0b644c76e9d9ec4bd32a65d4227c53f94979f))
+* **session:** swap games inside a running room ([8e54fa8](https://github.com/romm-streaming/romm-broker/commit/8e54fa84ae535ba523079063cc751a8ab0138247))
+
+
+### Bug Fixes
+
+* **api:** return coded errors when an emulator launch fails ([b157c5e](https://github.com/romm-streaming/romm-broker/commit/b157c5e6a94d2a8bc836a56c42d94da151ff0c6f))
+* **api:** return coded errors when an emulator launch fails ([0b89e38](https://github.com/romm-streaming/romm-broker/commit/0b89e389fd689b756336b20fc093d4e375603940))
+* **duckstation:** launch via duckstation-qt ([#186](https://github.com/romm-streaming/romm-broker/issues/186)) ([0eface3](https://github.com/romm-streaming/romm-broker/commit/0eface3405868401ae183292526d689c345196fb))
+* **emulators:** take display vars and LD_PRELOAD from the selkies session env ([47d2b1c](https://github.com/romm-streaming/romm-broker/commit/47d2b1c18eaa39688548f68e3dba27ce42bea401))
+* **emulators:** take display vars and LD_PRELOAD from the selkies session env ([e40c0de](https://github.com/romm-streaming/romm-broker/commit/e40c0de1f6c1dd132849d7952b1ec5bd95e646ea))
+* **retroarch:** disable the Qt desktop menu in broker.cfg ([bd38de7](https://github.com/romm-streaming/romm-broker/commit/bd38de7dbdd114b59ae52a868abd9f1f9071e45e))
+* **retroarch:** disable the Qt desktop menu in broker.cfg ([8a3cfad](https://github.com/romm-streaming/romm-broker/commit/8a3cfad5a800636b0906ecacb1c55331d15ed99a))
+* **retroarch:** refuse rom without platform and tighten the arcade core pick ([a00a177](https://github.com/romm-streaming/romm-broker/commit/a00a17715c28897dba875ad34d1538852ca165f1))
+* **room:** close the Controls panel when focus leaves for the stream ([f283015](https://github.com/romm-streaming/romm-broker/commit/f2830154b43efafe2ea84851e4a47a2ffe675320))
+* **session:** harden game swap after review ([c876085](https://github.com/romm-streaming/romm-broker/commit/c8760858896a8284239c7886d81a13818cd25ce1))
+
+
+### Documentation
+
+* add a guide for playing on a TV or streaming stick ([2ea9b91](https://github.com/romm-streaming/romm-broker/commit/2ea9b9147b0bc32c99289fa06387b5edf580c8de))
+* **retroarch:** explain how to set the arcade core per ROM ([657f594](https://github.com/romm-streaming/romm-broker/commit/657f5944164ab975d5d372f9ef6ec9fabf190262))
+* **retroarch:** explain how to set the arcade core per ROM ([a87a7d8](https://github.com/romm-streaming/romm-broker/commit/a87a7d8536fc9e0ce5665fba749964a8fdef43f1))
+
 ## [0.16.1](https://github.com/romm-streaming/romm-broker/compare/v0.16.0...v0.16.1) (2026-12-05)
 
 
