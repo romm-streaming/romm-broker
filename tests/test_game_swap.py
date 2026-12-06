@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 
 from webstation_broker import api, callback, emulators, selkies, session, settings
 from webstation_broker.emulators import REGISTRY
-from webstation_broker.emulators.base import Emulator
+from webstation_broker.emulators.base import Emulator, EmulatorNotInstalledError
 from webstation_broker.emulators.pcsx2 import Pcsx2
 from webstation_broker.emulators.retroarch import Retroarch
 
@@ -601,8 +601,9 @@ def test_a_failed_swap_in_still_lets_the_timeout_end_the_room(
     fake_emulator[0].state_file.write_bytes(b"state")
     assert _swap_out(client).status_code == 200
     monkeypatch.setattr(FakeEmulator, "launch_fails", True)
-    with pytest.raises(RuntimeError):
-        client.post(f"{API}/session/swap-in", json=_game(broker_dirs, 6, "GameB"))
+    response = client.post(f"{API}/session/swap-in", json=_game(broker_dirs, 6, "GameB"))
+    assert response.status_code == 500
+    assert response.json()["detail"]["error"] == "emulator_launch_failed"
     assert session.SESSION is not None
     assert _sess()["phase"] == session.PHASE_SWAPPING
 
@@ -782,6 +783,30 @@ def test_swap_in_without_a_session_is_a_409(client: TestClient, broker_dirs: dic
     assert client.post(f"{API}/session/swap-in", json=_game(broker_dirs, 6, "GameB")).status_code == 409
 
 
+def test_a_swap_in_answers_with_the_coded_launch_error(
+    swapping: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Swap-in shares activate's launch error codes, and the room still waits."""
+
+    def launch(self: FakeEmulator, rom_path: Optional[Path], resume_slot: Optional[int]) -> None:
+        raise EmulatorNotInstalledError("fake", "/usr/bin/fake-emu")
+
+    monkeypatch.setattr(FakeEmulator, "launch", launch)
+
+    response = swapping.post(f"{API}/session/swap-in", json=_game(broker_dirs, 6, "GameB"))
+
+    assert response.status_code == 500
+    detail = response.json()["detail"]
+    assert detail["error"] == "emulator_not_installed"
+    assert detail["binary"] == "/usr/bin/fake-emu"
+    assert session.SESSION is not None
+    assert _sess()["phase"] == session.PHASE_SWAPPING
+    assert _sess()["game"] is None
+
+
 def test_a_swap_in_that_fails_to_launch_leaves_the_room_waiting(
     swapping: TestClient,
     broker_dirs: dict[str, Path],
@@ -793,8 +818,9 @@ def test_a_swap_in_that_fails_to_launch_leaves_the_room_waiting(
     before = _room_snapshot()
     monkeypatch.setattr(FakeEmulator, "launch_fails", True)
 
-    with pytest.raises(RuntimeError):
-        swapping.post(f"{API}/session/swap-in", json=_game(broker_dirs, 6, "GameB"))
+    response = swapping.post(f"{API}/session/swap-in", json=_game(broker_dirs, 6, "GameB"))
+    assert response.status_code == 500
+    assert response.json()["detail"]["error"] == "emulator_launch_failed"
 
     assert session.SESSION is not None
     assert _sess()["phase"] == session.PHASE_SWAPPING

@@ -7,10 +7,12 @@ This is the general purpose provider: instead of one class per emulator we
 keep a map from RomM platform slug to libretro core.
 
 RetroArch is the user's own desktop app, so we never touch its config file.
-The launch uses `--appendconfig <broker.cfg>` to layer in only the
-protocol-required settings on top of the user's config: the stdin command
+The launch uses `--appendconfig <broker.cfg>` to layer the broker's settings
+on top of the user's config: the protocol-required ones (the stdin command
 interface, and the broker-managed save directories so the save archive logic
-tracks real files.
+tracks real files), plus the stream pacing keys that keep game speed
+independent of the stream's capture rate. `RETROARCH_STREAM_PACING=0` leaves
+the pacing keys out.
 
 Control plane: RetroArch's stdin command interface (config key
 `stdin_cmd_enable`) reads newline-delimited commands from stdin and writes
@@ -78,7 +80,15 @@ import httpx
 
 from .. import firmware, imports, settings
 from . import arcade_cores, extraction_cache, retroarch_cores, rom_cache, wii_nand
-from .base import Emulator, _record_pid, base_launch_env, disc_number, xdg_config_dir
+from .base import (
+    Emulator,
+    EmulatorNotInstalledError,
+    _record_pid,
+    base_launch_env,
+    disc_number,
+    raise_spawn_error,
+    xdg_config_dir,
+)
 from .retroarch_cores import safe_dir_name
 
 log = logging.getLogger(__name__)
@@ -480,6 +490,40 @@ plugged") and ends up with no pads at all. linuxraw opens the js nodes
 directly, which the interposer does hook, so there is nothing to collide on.
 Set empty to leave the user's own driver alone.
 """
+
+STREAM_PACING_KEYS = (
+    # Presents do not wait on frame callbacks, which fire at the capture rate.
+    'video_vsync = "false"\n'
+    # With vsync off, the timer limiter keeps the runloop at the core's fps.
+    'vrr_runloop_enable = "true"\n'
+    # Audio as the second real-time clock pacing the runloop.
+    'audio_sync = "true"\n'
+    # Pinned so a saved refresh estimate taken at a low capture rate cannot stick.
+    'video_refresh_rate = "60"\n'
+    # Automatic frame delay would tune itself against the capture rate.
+    'video_frame_delay_auto = "false"\n'
+)
+"""The broker.cfg lines that pace RetroArch by its own clock, not the stream's.
+
+Selkies lowers its capture rate for a slow client, and with vsync on RetroArch
+waits for compositor frame callbacks that then arrive at that rate, so the game
+itself runs slow. These keys outrank the user's `retroarch.cfg` (RetroArch's own
+override files, per core, per content dir and per game, still load after them) unless
+`RETROARCH_STREAM_PACING=0` (see `STREAM_PACING`).
+"""
+
+
+def _read_stream_pacing() -> bool:
+    """Read `RETROARCH_STREAM_PACING`: only `0` turns the pacing keys off.
+
+    Returns:
+        False only when the variable is `0`.
+    """
+    return os.environ.get("RETROARCH_STREAM_PACING", "1").strip() != "0"
+
+
+STREAM_PACING = _read_stream_pacing()
+"""Whether broker.cfg carries `STREAM_PACING_KEYS`, from `RETROARCH_STREAM_PACING` (default `1`)."""
 
 _PLATFORMS_FILE = Path(__file__).with_name("retroarch_platforms.json")
 """The RomM platform slug to libretro core table, `retroarch_platforms.json` next to this module."""
@@ -1192,10 +1236,11 @@ def _write_broker_cfg() -> Path:
     """Write the minimal per-launch config, applied *on top of* the user's config.
 
     The stdin interface, the system dir, the broker save dirs and how saves
-    are sorted inside them, and the joypad driver the streamed pads need;
-    nothing else. Save thumbnails are off: the frame RomM
-    files beside a state comes from the broker's own capture, and the
-    framebuffer grab RetroArch would do instead deadlocks GPU-rendered cores.
+    are sorted inside them, the joypad driver the streamed pads need, and the
+    stream pacing keys unless `RETROARCH_STREAM_PACING=0`; nothing else.
+    Save thumbnails are off: the frame RomM files beside a state comes from
+    the broker's own capture, and the framebuffer grab RetroArch would do
+    instead deadlocks GPU-rendered cores.
     The Qt desktop menu is off, since its settings dialog segfaults RetroArch
     1.22.2 at launch and the streamed session never shows it.
     The broker data directories are created first, and the file is written
@@ -1289,6 +1334,9 @@ def _write_broker_cfg() -> Path:
     )
     if JOYPAD_DRIVER:
         cfg += f'input_joypad_driver = "{JOYPAD_DRIVER}"\n'
+    # Unlike the combo below, not only into a gap: the user's vsync is the bug.
+    if STREAM_PACING:
+        cfg += STREAM_PACING_KEYS
     # Only into a gap: an appended key outranks the user's own combo.
     if MENU_COMBO and _user_setting("input_menu_toggle_gamepad_combo") in (None, "", "0"):
         cfg += f'input_menu_toggle_gamepad_combo = "{MENU_COMBO}"\n'
@@ -3279,6 +3327,10 @@ class Retroarch(Emulator):
         Args:
             cmd: The argv to run.
             env: The environment to run it in.
+
+        Raises:
+            EmulatorNotInstalledError: When the binary in `cmd` does not exist.
+            EmulatorNotRunnableError: When the binary exists but cannot be executed.
         """
         log_fh = None
         try:
@@ -3303,6 +3355,9 @@ class Retroarch(Emulator):
                 stderr=log_fh if log_fh else subprocess.DEVNULL,
                 start_new_session=True,
             )
+        except OSError as exc:
+            raise_spawn_error(self.name, cmd[0], exc)
+            raise
         finally:
             if log_fh:
                 log_fh.close()
@@ -3428,8 +3483,9 @@ class Retroarch(Emulator):
             resume_slot: The slot to load once the game is running, or None.
 
         Raises:
-            RuntimeError: When `platform` has no core mapped, or the
-                RetroArch binary (`RETROARCH_BIN`) is not on `PATH`.
+            RuntimeError: When `platform` has no core mapped.
+            EmulatorNotInstalledError: When the RetroArch binary
+                (`RETROARCH_BIN`) is not on `PATH`.
         """
         self.stop()
         info = self._profile()
@@ -3459,7 +3515,8 @@ class Retroarch(Emulator):
         # launch env appends /usr/games, where the packaged binary lives.
         launch_path = env.get("PATH")
         if "/" not in binary and shutil.which(binary, path=launch_path) is None:
-            raise RuntimeError(f"retroarch binary not found in PATH ({launch_path}): {binary}")
+            log.error("retroarch binary not found in PATH (%s): %s", launch_path, binary)
+            raise EmulatorNotInstalledError(self.name, binary)
 
         rom_path = self._msu1_boot_path(rom_path)
         self._rom_base = rom_path.stem

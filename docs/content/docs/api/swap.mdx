@@ -70,7 +70,7 @@ swapped in.
 | --- | --- |
 | `200` | Launching in the same room. |
 | `409` | No session, the room isn't between two games (swap out first), the last game's emulator is still running, or another session operation is running. |
-| other | Anything [activate](/docs/api/activate) refuses with. The room stays waiting, so RomM can try another game or exit. |
+| other | Anything [activate](/docs/api/activate) refuses with, including its launch error codes (`409 emulator_import_pending` among them). The room stays waiting, so RomM can try another game or exit. |
 
 ## While a swap is in progress
 

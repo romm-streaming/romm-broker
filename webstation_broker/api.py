@@ -8,6 +8,7 @@ SUBFOLDER prefix; the RomM-facing ones require `X-Broker-Secret` when
 """
 
 import asyncio
+import errno
 import functools
 import hmac
 import logging
@@ -28,7 +29,16 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from . import callback, firmware, imports, memcard, saves, screenshot, selkies, session, settings
 from .emulators import REGISTRY, arcade_cores, get_emulator, retroarch, retroarch_cores, rom_cache
-from .emulators.base import STATE_HEAD_BYTES, CoreRejectedError, Emulator, reap_orphan
+from .emulators.base import (
+    STATE_HEAD_BYTES,
+    CoreRejectedError,
+    Emulator,
+    EmulatorNotInstalledError,
+    EmulatorNotRunnableError,
+    ImportPendingError,
+    config_roots,
+    reap_orphan,
+)
 from .emulators.desktop import leave_desktop
 
 log = logging.getLogger(__name__)
@@ -982,6 +992,90 @@ def _select_core(emulator: Emulator, route: str) -> None:
         raise HTTPException(status_code=422, detail=exc.detail)
 
 
+_SPACE_HINT = "free some space on that volume"
+_UNWRITABLE_HINTS = {
+    errno.EACCES: "check that the container's PUID/PGID own it",
+    errno.EPERM: "check that the container's PUID/PGID own it",
+    errno.EROFS: "that volume is mounted read-only",
+    errno.ENOSPC: _SPACE_HINT,
+    errno.EDQUOT: _SPACE_HINT,
+}
+"""OSError errnos that mean the emulator's config or data could not be read or written, with what to check."""
+
+_PERMISSION_ERRNOS = frozenset({errno.EACCES, errno.EPERM})
+"""Errnos a read or an exec can raise too, so they only count under a config root."""
+
+
+def _unwritable_cause(exc: Exception) -> Optional[OSError]:
+    """Find a config or data access error in `exc` or the `OSError` it was raised from.
+
+    `RuntimeError(...) from exc` can hide the `OSError` one level down; EACCES/EPERM count
+    only under `config_roots`, since reading a ROM or running a helper tool raises them too.
+
+    Args:
+        exc: What `launch` raised.
+
+    Returns:
+        The `OSError` that names an unwritable config or data path, or None.
+    """
+    for candidate in (exc, exc.__cause__):
+        if not isinstance(candidate, OSError) or candidate.errno not in _UNWRITABLE_HINTS:
+            continue
+        if candidate.errno not in _PERMISSION_ERRNOS:
+            return candidate
+        if isinstance(candidate.filename, str) and any(
+            Path(os.path.normpath(candidate.filename)).is_relative_to(root) for root in config_roots()
+        ):
+            return candidate
+    return None
+
+
+def _launch_error(emulator: str, exc: Exception) -> HTTPException:
+    """Map an exception from `Emulator.launch` to the coded error activate and swap-in raise.
+
+    Args:
+        emulator: The emulator the request named.
+        exc: What `launch` raised.
+
+    Returns:
+        The HTTPException `_launch_game` raises.
+    """
+    detail: dict[str, Any] = {"emulator": emulator}
+    if isinstance(exc, EmulatorNotInstalledError):
+        detail.update(error="emulator_not_installed", binary=exc.binary, message=exc.message)
+        return HTTPException(status_code=500, detail=detail)
+    if isinstance(exc, EmulatorNotRunnableError):
+        detail.update(
+            error="emulator_not_runnable",
+            binary=exc.binary,
+            message=f"{emulator} could not be started ({exc.binary}: {exc.strerror})",
+        )
+        return HTTPException(status_code=500, detail=detail)
+    if isinstance(exc, ImportPendingError):
+        detail.update(
+            error="emulator_import_pending",
+            message=(
+                f"{emulator} has an interrupted profile import on record; "
+                "recover or discard it from the emulator in desktop mode"
+            ),
+        )
+        return HTTPException(status_code=409, detail=detail)
+    cause = _unwritable_cause(exc)
+    if cause is not None:
+        where = f" at {cause.filename}" if cause.filename else ""
+        detail.update(
+            error="emulator_config_unwritable",
+            path=cause.filename,
+            message=(
+                f"{emulator} could not access its config or data{where}: {cause.strerror}; "
+                f"{_UNWRITABLE_HINTS[cause.errno]}"
+            ),
+        )
+        return HTTPException(status_code=500, detail=detail)
+    detail.update(error="emulator_launch_failed", message=f"{emulator} failed to launch; see the broker log")
+    return HTTPException(status_code=500, detail=detail)
+
+
 async def _start_session(body: ActivateIn, request: Request) -> dict[str, Any]:
     """Open a room and launch its first game, with the session lock already held.
 
@@ -1050,6 +1144,9 @@ async def _launch_game(body: GameIn, request: Request, route: str) -> dict[str, 
             rom path or save archive that does not exist. A firmware entry
             outside ROM_ROOT or not named by one file name never refuses the
             launch: it is skipped and listed under the report's `failed`.
+            A failed `Emulator.launch` retires the session (on swap-in it
+            drops the game and the room keeps waiting) and answers with the
+            coded error from `_launch_error`.
     """
     started = time.monotonic()
     # No game is running, so any emulator still running was left behind by an
@@ -1423,7 +1520,7 @@ async def _launch_game(body: GameIn, request: Request, route: str) -> dict[str, 
         boot_file = await anyio.to_thread.run_sync(rom_cache.boot_path, rom_path, rom_file, emulator)
     try:
         await anyio.to_thread.run_sync(emulator.launch, boot_file, resume_slot)
-    except Exception:
+    except Exception as exc:
         if new_room:
             # Otherwise the session stays marked active with no emulator behind
             # it, and every retry 409s instead of reaching launch again.
@@ -1443,7 +1540,7 @@ async def _launch_game(body: GameIn, request: Request, route: str) -> dict[str, 
                 exc_info=True,
             )
             session.drop_game()
-        raise
+        raise _launch_error(body.emulator, exc) from exc
     # Baseline after launch: the exit dump only ships files this game wrote.
     game["save_baseline"] = time.time()
 
