@@ -1,7 +1,6 @@
 """Supermodel ROM resolution, launch command, display size and save isolation."""
 
 import io
-import json
 import os
 import subprocess
 import time
@@ -145,45 +144,38 @@ def test_exit_ships_restored_saves_the_session_did_not_rewrite(
     assert shipped == ({"NVRAM/eca.nv", "Saves/eca.st0"} if wrote is not None else set())
 
 
-def _output(
-    name: str, enabled: bool, width: int, height: int, transform: str = "normal", scale: float = 1.0
-) -> dict:
-    """One output as `wlr-randr --json` prints it, with no refresh on a nested output."""
-    return {
-        "name": name,
-        "enabled": enabled,
-        "transform": transform,
-        "scale": scale,
-        "modes": [
-            {"width": 800, "height": 600, "refresh": 0.0, "current": False},
-            {"width": width, "height": height, "refresh": 0.0, "current": True},
-        ],
-    }
+@pytest.mark.parametrize(
+    "answer,expected",
+    [
+        ("1920 1080\n", "1920,1080"),
+        ("1668 892\n", "1668,892"),
+        ("", None),
+        ("0 1080\n", None),
+        ("1920\n", None),
+        ("Can't open display\n", None),
+    ],
+)
+def test_display_size(monkeypatch: pytest.MonkeyPatch, answer: str, expected: Optional[str]) -> None:
+    """The display geometry xdotool reports, or None for anything but two positive numbers."""
+    run = Mock(return_value=subprocess.CompletedProcess(["xdotool"], 0, answer))
+    monkeypatch.setattr(subprocess, "run", run)
+    assert supermodel._display_size({"DISPLAY": ":0"}) == expected
+    assert run.call_args.args[0] == ["xdotool", "getdisplaygeometry"]
+    assert run.call_args.kwargs["env"] == {"DISPLAY": ":0"}
 
 
 @pytest.mark.parametrize(
-    "outputs,expected",
+    "failure",
     [
-        ([_output("WL-1", True, 1668, 892)], "1668,892"),
-        ([_output("OFF", False, 640, 480), _output("WL-1", True, 1920, 1080)], "1920,1080"),
-        ([_output("HDMI-A-1", True, 2560, 1600, scale=2.0)], "1280,800"),
-        ([_output("HDMI-A-1", True, 1920, 1080, transform="flipped-90")], "1080,1920"),
-        ([_output("OFF", False, 640, 480)], None),
+        FileNotFoundError(),
+        subprocess.TimeoutExpired("xdotool", 3),
+        subprocess.CalledProcessError(1, "xdotool"),
     ],
 )
-def test_display_size(monkeypatch: pytest.MonkeyPatch, outputs: list, expected: Optional[str]) -> None:
-    """The first enabled output's current mode, in logical pixels."""
-    run = Mock(return_value=subprocess.CompletedProcess(["wlr-randr"], 0, json.dumps(outputs)))
-    monkeypatch.setattr(subprocess, "run", run)
-    assert supermodel._display_size({"WAYLAND_DISPLAY": "wayland-0"}) == expected
-    assert run.call_args.args[0] == ["wlr-randr", "--json"]
-
-
-@pytest.mark.parametrize("failure", [FileNotFoundError(), subprocess.TimeoutExpired("wlr-randr", 3)])
 def test_display_query_failure_keeps_ini_resolution(
     monkeypatch: pytest.MonkeyPatch,
     failure: Exception,
 ) -> None:
-    """Without wlr-randr the INI's resolution stands."""
+    """Without an answer from xdotool the INI's resolution stands."""
     monkeypatch.setattr(subprocess, "run", Mock(side_effect=failure))
     assert supermodel._display_size({}) is None
