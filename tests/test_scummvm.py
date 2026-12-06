@@ -19,6 +19,7 @@ import pytest
 
 from webstation_broker import imports
 from webstation_broker.emulators import scummvm
+from webstation_broker.emulators.base import EmulatorNotInstalledError, EmulatorNotRunnableError
 from webstation_broker.emulators.scummvm import Scummvm
 
 from .conftest import import_zip, preflight_import, restore_import
@@ -1120,10 +1121,46 @@ def test_a_folder_with_no_detectable_game_fails_the_launch(
     """With nothing to boot the launch fails rather than starting an empty session."""
     folder = game_folder(dirs["roms"])
     monkeypatch.setattr(scummvm, "register_target", lambda rom_dir, language=None: None)
+    monkeypatch.setattr(scummvm.shutil, "which", lambda binary, path=None: "/usr/bin/scummvm")
     emu = Scummvm()
 
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="no detectable game"):
         emu.launch(emu.resolve_rom_file(folder), None)
+
+
+def test_a_launch_without_scummvm_is_not_installed(
+    dirs: dict[str, Path], spawned: Spawned, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A folder that cannot be registered because ScummVM is missing says so, not "no game"."""
+    folder = game_folder(dirs["roms"])
+    monkeypatch.setattr(scummvm, "register_target", lambda rom_dir, language=None: None)
+    monkeypatch.setenv("SCUMMVM_BIN", "scummvm-missing")
+    emu = Scummvm()
+
+    with pytest.raises(EmulatorNotInstalledError) as caught:
+        emu.launch(emu.resolve_rom_file(folder), None)
+
+    assert caught.value.binary == "scummvm-missing"
+    assert spawned.cmd is None
+
+
+def test_a_launch_with_a_non_executable_scummvm_is_not_runnable(
+    dirs: dict[str, Path], spawned: Spawned, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A ScummVM binary without the exec bit is reported as not runnable, not missing."""
+    folder = game_folder(dirs["roms"])
+    binary = tmp_path / "scummvm"
+    binary.write_text("#!/bin/sh\n")
+    binary.chmod(0o644)
+    monkeypatch.setattr(scummvm, "register_target", lambda rom_dir, language=None: None)
+    monkeypatch.setenv("SCUMMVM_BIN", str(binary))
+    emu = Scummvm()
+
+    with pytest.raises(EmulatorNotRunnableError) as caught:
+        emu.launch(emu.resolve_rom_file(folder), None)
+
+    assert caught.value.binary == str(binary)
+    assert spawned.cmd is None
 
 
 def test_a_launch_pins_the_ini_first(dirs: dict[str, Path], spawned: Spawned) -> None:

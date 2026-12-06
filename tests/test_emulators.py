@@ -361,6 +361,48 @@ def test_a_tty_spawn_gives_the_child_a_terminal_for_stdin(pid_record: Path, tmp_
         base.Emulator.stop(emu)
 
 
+def test_a_spawn_of_a_missing_binary_names_the_emulator_and_binary(tmp_path: Path) -> None:
+    """A binary that is not there raises EmulatorNotInstalledError, still a FileNotFoundError."""
+
+    class _Missing(base.Emulator):
+        """A stand-in emulator whose binary is not installed."""
+
+        name = "missing"
+        """Registry key this stand-in would be registered under."""
+        log_path = tmp_path / "missing.log"
+        """Kept inside the test's own directory rather than /config."""
+
+    emu = _Missing()
+    binary = str(tmp_path / "no-such-emulator")
+    with pytest.raises(base.EmulatorNotInstalledError) as caught:
+        emu._spawn([binary, "-f"], dict(os.environ))
+    assert isinstance(caught.value, FileNotFoundError)
+    assert caught.value.binary == binary
+    assert "missing" in caught.value.message
+    assert emu._proc is None
+
+
+def test_a_spawn_of_a_non_executable_binary_is_not_runnable(tmp_path: Path) -> None:
+    """A binary without the exec bit raises EmulatorNotRunnableError, not a config-write error."""
+
+    class _NoExec(base.Emulator):
+        """A stand-in emulator whose binary lacks the exec bit."""
+
+        name = "noexec"
+        """Registry key this stand-in would be registered under."""
+        log_path = tmp_path / "noexec.log"
+        """Kept inside the test's own directory rather than /config."""
+
+    binary = tmp_path / "emulator"
+    binary.write_text("#!/bin/sh\n")
+    binary.chmod(0o644)
+    emu = _NoExec()
+    with pytest.raises(base.EmulatorNotRunnableError) as caught:
+        emu._spawn([str(binary)], dict(os.environ))
+    assert caught.value.binary == str(binary)
+    assert emu._proc is None
+
+
 def test_a_spawn_cannot_ask_for_both_a_pipe_and_a_terminal(tmp_path: Path) -> None:
     """Asking for both stdin kinds is refused before anything starts."""
 
@@ -714,14 +756,13 @@ def _write_session_env(
 def test_the_launch_env_takes_what_it_lacks_from_the_session(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The session fills gaps without overriding variables, moving displays or adding secrets."""
+    """The session fills gaps without overriding variables or adding secrets."""
     monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
     monkeypatch.delenv("SELKIES_MASTER_TOKEN", raising=False)
     monkeypatch.setenv("TZ", "Etc/UTC")
     session_env = {
         "DBUS_SESSION_BUS_ADDRESS": "unix:path=/bus",
         "TZ": "Other/Zone",
-        "DISPLAY": ":7",
         "SELKIES_MASTER_TOKEN": "tok",
         "NOT_A_STRING": 1,
     }
@@ -731,9 +772,122 @@ def test_the_launch_env_takes_what_it_lacks_from_the_session(
 
     assert env["DBUS_SESSION_BUS_ADDRESS"] == "unix:path=/bus"
     assert env["TZ"] == "Etc/UTC"
-    assert env["DISPLAY"] == ":0"
     assert "SELKIES_MASTER_TOKEN" not in env
     assert "NOT_A_STRING" not in env
+
+
+def test_the_launch_env_takes_the_displays_from_the_session(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The session's own displays win over the fallbacks and whatever the broker inherited."""
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-1")
+    monkeypatch.setenv("DISPLAY", ":1")
+    _write_session_env(monkeypatch, tmp_path, json.dumps({"WAYLAND_DISPLAY": "wayland-5", "DISPLAY": ":7"}))
+
+    env = base.base_launch_env()
+
+    assert env["WAYLAND_DISPLAY"] == "wayland-5"
+    assert env["DISPLAY"] == ":7"
+
+
+@pytest.mark.parametrize("session_env", [{}, {"WAYLAND_DISPLAY": "", "DISPLAY": ""}])
+def test_the_launch_env_falls_back_when_the_session_names_no_displays(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, session_env: dict[str, str]
+) -> None:
+    """A session file without (or with empty) display variables leaves the fallbacks in place.
+
+    Args:
+        monkeypatch: Pytest's attribute patcher, undone when the test ends.
+        tmp_path: The per-test temporary directory.
+        session_env: The session file's contents.
+    """
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-1")
+    monkeypatch.setenv("DISPLAY", ":1")
+    _write_session_env(monkeypatch, tmp_path, json.dumps(session_env))
+
+    env = base.base_launch_env()
+
+    assert env["WAYLAND_DISPLAY"] == "wayland-0"
+    assert env["DISPLAY"] == ":0"
+
+
+def test_the_launch_env_ignores_leftover_session_displays(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Without the session mode API the displays are the fallbacks, whatever the stale file says."""
+    _write_session_env(
+        monkeypatch, tmp_path, json.dumps({"WAYLAND_DISPLAY": "wayland-5", "DISPLAY": ":7"}), available=False
+    )
+
+    env = base.base_launch_env()
+
+    assert env["WAYLAND_DISPLAY"] == "wayland-0"
+    assert env["DISPLAY"] == ":0"
+
+
+_INTERPOSER = "/usr/lib/selkies_input_interposer.so"
+_FAKE_UDEV = "/opt/lib/libudev.so.1.0.0-fake"
+
+
+def test_the_launch_env_keeps_the_session_preload(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The session's preloads reach the app when the broker carries none."""
+    monkeypatch.delenv("LD_PRELOAD", raising=False)
+    _write_session_env(monkeypatch, tmp_path, json.dumps({"LD_PRELOAD": f"{_INTERPOSER}:{_FAKE_UDEV}"}))
+
+    assert base.base_launch_env()["LD_PRELOAD"] == f"{_INTERPOSER}:{_FAKE_UDEV}"
+
+
+def test_the_launch_env_merges_the_session_and_broker_preloads(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The broker's own preload is added after the session's, not in place of it, without repeats."""
+    monkeypatch.setenv("LD_PRELOAD", f"/usr/lib/libbroker.so {_INTERPOSER}")
+    _write_session_env(monkeypatch, tmp_path, json.dumps({"LD_PRELOAD": f"{_INTERPOSER} {_FAKE_UDEV}"}))
+
+    env = base.base_launch_env()
+
+    assert env["LD_PRELOAD"] == f"{_INTERPOSER}:{_FAKE_UDEV}:/usr/lib/libbroker.so"
+
+
+def test_the_launch_env_keeps_the_broker_preload_without_the_session(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Without the session mode API only the broker's own preload is used."""
+    monkeypatch.setenv("LD_PRELOAD", "/usr/lib/libbroker.so")
+    _write_session_env(monkeypatch, tmp_path, json.dumps({"LD_PRELOAD": _INTERPOSER}), available=False)
+
+    assert base.base_launch_env()["LD_PRELOAD"] == "/usr/lib/libbroker.so"
+
+
+def test_the_launch_env_sets_no_empty_preload(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """No preload on either side leaves `LD_PRELOAD` out rather than set empty."""
+    monkeypatch.setenv("LD_PRELOAD", " : ")
+    _write_session_env(monkeypatch, tmp_path, json.dumps({"LD_PRELOAD": ""}))
+
+    assert "LD_PRELOAD" not in base.base_launch_env()
+
+
+def test_the_launch_env_takes_no_secrets_from_the_session(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Secret-shaped variables in the session file are stripped alongside the displays and preload."""
+    for name in ("BROKER_SECRET", "SELKIES_MASTER_TOKEN", "SOME_API_KEY", "DB_PASSWORD"):
+        monkeypatch.delenv(name, raising=False)
+    session_env = {
+        "BROKER_SECRET": "s",
+        "SELKIES_MASTER_TOKEN": "t",
+        "SOME_API_KEY": "k",
+        "DB_PASSWORD": "p",
+        "DISPLAY": ":7",
+        "LD_PRELOAD": _INTERPOSER,
+    }
+    _write_session_env(monkeypatch, tmp_path, json.dumps(session_env))
+
+    env = base.base_launch_env()
+
+    assert not {"BROKER_SECRET", "SELKIES_MASTER_TOKEN", "SOME_API_KEY", "DB_PASSWORD"} & env.keys()
+    assert env["DISPLAY"] == ":7"
+    assert _INTERPOSER in env["LD_PRELOAD"].split(":")
 
 
 def test_the_launch_env_ignores_a_leftover_session_env(
@@ -762,8 +916,8 @@ def test_the_launch_env_survives_an_unusable_session_env(
     assert base.base_launch_env()["WAYLAND_DISPLAY"] == "wayland-0"
 
 
-def test_the_launch_env_points_at_the_session_displays(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The launch env names the session's socket and Xwayland, whatever the broker inherited."""
+def test_the_launch_env_points_at_the_fallback_displays(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without the session API the launch env names the fallback displays, whatever the broker inherited."""
     monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-1")
     monkeypatch.setenv("DISPLAY", ":1")
 

@@ -59,7 +59,7 @@ from typing import BinaryIO, Optional, Union
 
 from .. import imports, settings
 from . import extraction_cache, pine
-from .base import XDG_RUNTIME_DIR, Emulator, base_launch_env, xdg_config_dir
+from .base import XDG_RUNTIME_DIR, Emulator, base_launch_env, raise_spawn_error, xdg_config_dir
 from .extraction_cache import ExtractionCache
 
 log = logging.getLogger(__name__)
@@ -141,7 +141,7 @@ _CONFIG_PATCHES: dict[tuple[str, str], str] = {
     ("Miscellaneous", "Automatically start games after boot"): "true",
     # Game quit (or XMB exit) ends the process, so alive() tracks the game.
     ("Miscellaneous", "Exit RPCS3 when process finishes"): "true",
-    # The labwc session gives no focus guarantees; a focus-loss pause would
+    # The session's window manager gives no focus guarantees; a focus-loss pause would
     # freeze the game invisibly.
     ("Miscellaneous", "Pause emulation on RPCS3 focus loss"): "false",
 }
@@ -393,6 +393,8 @@ def _run_headless(args: list[str], what: str) -> None:
 
     Raises:
         RuntimeError: If the run does not finish within INSTALL_TIMEOUT.
+        EmulatorNotInstalledError: When the RPCS3 binary does not exist.
+        EmulatorNotRunnableError: When the RPCS3 binary cannot be executed.
     """
     cmd = [_rpcs3_bin(), "--headless", *args]
     log.info("rpcs3 %s: %s", what, " ".join(cmd))
@@ -417,6 +419,9 @@ def _run_headless(args: list[str], what: str) -> None:
             stderr=subprocess.STDOUT if log_fh else subprocess.DEVNULL,
             start_new_session=True,
         )
+    except OSError as exc:
+        raise_spawn_error("rpcs3", cmd[0], exc)
+        raise
     finally:
         if log_fh:
             log_fh.close()
