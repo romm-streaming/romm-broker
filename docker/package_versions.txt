@@ -1239,4 +1239,4 @@ shadps4-pkg-extractor                    https://github.com/AzaharPlus/shadPS4Pl
 shadps4-qtlauncher                       shadPS4QtLauncher-2026-11-19-1c35b9b147a8e67474fba6500bdfc309bef6f8e1
 xbased                                   v1.2.12 sha256:cf0373eb4d874c2f4573498fab08d172918dfddb3b6678b9dce83bfb937411fd
 xemu                                     https://github.com/xemu-project/xemu/releases/download/v0.8.140/xemu-0.8.140-x86_64.AppImage
-xenia-edge                               20261206.1
+xenia-edge                               20261206.2
