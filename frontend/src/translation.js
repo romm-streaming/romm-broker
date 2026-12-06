@@ -122,6 +122,15 @@ const en = {
         title: 'Controller is Away',
         message: 'The session is active. Waiting for the controller to resume the stream.',
     },
+    gameSwap: {
+        switchingTitle: 'Switching game',
+        switchingMessage: 'The game is changing. You stay in the room.',
+        switchingNamed: 'The game is changing to {name}. You stay in the room.',
+        failedTitle: 'Game switch failed',
+        failedMessage: 'The new game did not start. The room is waiting for another game.',
+        failedNamed: '{name} did not start. The room is waiting for another game.',
+        keptNotice: 'The game switch failed. The current game is still running.',
+    },
 };
 
 // Spanish
@@ -243,6 +252,15 @@ const es = {
     waiting: {
         title: 'El controlador está ausente',
         message: 'La sesión está activa. Esperando a que el controlador reanude la transmisión.',
+    },
+    gameSwap: {
+        switchingTitle: 'Cambiando de juego',
+        switchingMessage: 'El juego está cambiando. Sigues en la sala.',
+        switchingNamed: 'El juego está cambiando a {name}. Sigues en la sala.',
+        failedTitle: 'Error al cambiar de juego',
+        failedMessage: 'El juego nuevo no se inició. La sala espera otro juego.',
+        failedNamed: '{name} no se inició. La sala espera otro juego.',
+        keptNotice: 'El cambio de juego falló. El juego actual sigue en marcha.',
     },
 };
 
@@ -366,6 +384,15 @@ const zh = {
         title: '控制者已离开',
         message: '会话处于活动状态。正在等待控制者恢复流。',
     },
+    gameSwap: {
+        switchingTitle: '正在切换游戏',
+        switchingMessage: '游戏正在切换。你仍在房间中。',
+        switchingNamed: '游戏正在切换为 {name}。你仍在房间中。',
+        failedTitle: '游戏切换失败',
+        failedMessage: '新游戏未能启动。房间正在等待选择其他游戏。',
+        failedNamed: '{name} 未能启动。房间正在等待选择其他游戏。',
+        keptNotice: '游戏切换失败。当前游戏仍在运行。',
+    },
 };
 
 // Hindi
@@ -487,6 +514,15 @@ const hi = {
     waiting: {
         title: 'नियंत्रक अनुपस्थित है',
         message: 'सत्र सक्रिय है। नियंत्रक द्वारा स्ट्रीम फिर से शुरू करने की प्रतीक्षा की जा रही है।',
+    },
+    gameSwap: {
+        switchingTitle: 'गेम बदला जा रहा है',
+        switchingMessage: 'गेम बदल रहा है। आप रूम में बने रहेंगे।',
+        switchingNamed: 'गेम {name} में बदल रहा है। आप रूम में बने रहेंगे।',
+        failedTitle: 'गेम बदलना विफल रहा',
+        failedMessage: 'नया गेम शुरू नहीं हुआ। रूम किसी दूसरे गेम का इंतज़ार कर रहा है।',
+        failedNamed: '{name} शुरू नहीं हुआ। रूम किसी दूसरे गेम का इंतज़ार कर रहा है।',
+        keptNotice: 'गेम बदलना विफल रहा। मौजूदा गेम अभी चल रहा है।',
     },
 };
 
@@ -610,6 +646,15 @@ const pt = {
         title: 'O controlador está ausente',
         message: 'A sessão está ativa. Aguardando o controlador retomar a transmissão.',
     },
+    gameSwap: {
+        switchingTitle: 'Trocando de jogo',
+        switchingMessage: 'O jogo está sendo trocado. Você continua na sala.',
+        switchingNamed: 'O jogo está sendo trocado para {name}. Você continua na sala.',
+        failedTitle: 'Falha ao trocar de jogo',
+        failedMessage: 'O novo jogo não iniciou. A sala está aguardando outro jogo.',
+        failedNamed: '{name} não iniciou. A sala está aguardando outro jogo.',
+        keptNotice: 'A troca de jogo falhou. O jogo atual continua em execução.',
+    },
 };
 
 // French
@@ -731,6 +776,15 @@ const fr = {
     waiting: {
         title: 'Le contrôleur est absent',
         message: 'La session est active. En attente de la reprise du flux par le contrôleur.',
+    },
+    gameSwap: {
+        switchingTitle: 'Changement de jeu',
+        switchingMessage: 'Le jeu change. Vous restez dans le salon.',
+        switchingNamed: 'Le jeu passe à {name}. Vous restez dans le salon.',
+        failedTitle: 'Échec du changement de jeu',
+        failedMessage: 'Le nouveau jeu n\'a pas démarré. La salle attend un autre jeu.',
+        failedNamed: '{name} n\'a pas démarré. La salle attend un autre jeu.',
+        keptNotice: 'Le changement de jeu a échoué. Le jeu actuel est toujours en cours.',
     },
 };
 
@@ -854,6 +908,15 @@ const ru = {
         title: 'Контроллер отошел',
         message: 'Сеанс активен. Ожидание возобновления трансляции контроллером.',
     },
+    gameSwap: {
+        switchingTitle: 'Смена игры',
+        switchingMessage: 'Игра меняется. Вы остаётесь в комнате.',
+        switchingNamed: 'Игра меняется на {name}. Вы остаётесь в комнате.',
+        failedTitle: 'Не удалось сменить игру',
+        failedMessage: 'Новая игра не запустилась. Комната ждёт другую игру.',
+        failedNamed: '{name} не запустилась. Комната ждёт другую игру.',
+        keptNotice: 'Не удалось сменить игру. Текущая игра продолжает работать.',
+    },
 };
 
 // German
@@ -975,6 +1038,15 @@ const de = {
     waiting: {
         title: 'Controller ist abwesend',
         message: 'Die Sitzung ist aktiv. Warten auf Wiederaufnahme des Streams durch den Controller.',
+    },
+    gameSwap: {
+        switchingTitle: 'Spielwechsel',
+        switchingMessage: 'Das Spiel wird gewechselt. Du bleibst im Raum.',
+        switchingNamed: 'Das Spiel wechselt zu {name}. Du bleibst im Raum.',
+        failedTitle: 'Spielwechsel fehlgeschlagen',
+        failedMessage: 'Das neue Spiel wurde nicht gestartet. Der Raum wartet auf ein anderes Spiel.',
+        failedNamed: '{name} wurde nicht gestartet. Der Raum wartet auf ein anderes Spiel.',
+        keptNotice: 'Der Spielwechsel ist fehlgeschlagen. Das aktuelle Spiel läuft weiter.',
     },
 };
 
@@ -1098,6 +1170,15 @@ const tr = {
         title: 'Kontrolcü Uzakta',
         message: 'Oturum aktif. Kontrolcünün yayını sürdürmesi bekleniyor.',
     },
+    gameSwap: {
+        switchingTitle: 'Oyun değiştiriliyor',
+        switchingMessage: 'Oyun değişiyor. Odada kalıyorsunuz.',
+        switchingNamed: 'Oyun {name} olarak değişiyor. Odada kalıyorsunuz.',
+        failedTitle: 'Oyun değiştirilemedi',
+        failedMessage: 'Yeni oyun başlamadı. Oda başka bir oyunu bekliyor.',
+        failedNamed: '{name} başlamadı. Oda başka bir oyunu bekliyor.',
+        keptNotice: 'Oyun değişikliği başarısız oldu. Mevcut oyun çalışmaya devam ediyor.',
+    },
 };
 
 // Italian
@@ -1219,6 +1300,15 @@ const it = {
     waiting: {
         title: 'Il controllore è assente',
         message: 'La sessione è attiva. In attesa che il controllore riprenda lo stream.',
+    },
+    gameSwap: {
+        switchingTitle: 'Cambio gioco',
+        switchingMessage: 'Il gioco sta cambiando. Resti nella stanza.',
+        switchingNamed: 'Il gioco sta passando a {name}. Resti nella stanza.',
+        failedTitle: 'Cambio gioco non riuscito',
+        failedMessage: 'Il nuovo gioco non si è avviato. La stanza è in attesa di un altro gioco.',
+        failedNamed: '{name} non si è avviato. La stanza è in attesa di un altro gioco.',
+        keptNotice: 'Il cambio gioco non è riuscito. Il gioco attuale è ancora in esecuzione.',
     },
 };
 
@@ -1342,6 +1432,15 @@ const nl = {
         title: 'Controller is afwezig',
         message: 'De sessie is actief. Wachten tot de controller de stream hervat.',
     },
+    gameSwap: {
+        switchingTitle: 'Spel wisselen',
+        switchingMessage: 'Het spel wisselt. Je blijft in de kamer.',
+        switchingNamed: 'Het spel wisselt naar {name}. Je blijft in de kamer.',
+        failedTitle: 'Spel wisselen mislukt',
+        failedMessage: 'Het nieuwe spel is niet gestart. De kamer wacht op een ander spel.',
+        failedNamed: '{name} is niet gestart. De kamer wacht op een ander spel.',
+        keptNotice: 'Het wisselen van spel is mislukt. Het huidige spel draait nog.',
+    },
 };
 
 // Arabic
@@ -1463,6 +1562,15 @@ const ar = {
     waiting: {
         title: 'المتحكم غائب',
         message: 'الجلسة نشطة. في انتظار استئناف البث من قبل المتحكم.',
+    },
+    gameSwap: {
+        switchingTitle: 'جارٍ تغيير اللعبة',
+        switchingMessage: 'يتم تغيير اللعبة. ستبقى في الغرفة.',
+        switchingNamed: 'يتم تغيير اللعبة إلى {name}. ستبقى في الغرفة.',
+        failedTitle: 'فشل تغيير اللعبة',
+        failedMessage: 'لم تبدأ اللعبة الجديدة. الغرفة في انتظار لعبة أخرى.',
+        failedNamed: 'لم تبدأ {name}. الغرفة في انتظار لعبة أخرى.',
+        keptNotice: 'فشل تغيير اللعبة. اللعبة الحالية ما زالت تعمل.',
     },
 };
 
@@ -1586,6 +1694,15 @@ const ko = {
         title: '컨트롤러 부재 중',
         message: '세션이 활성 상태입니다. 컨트롤러가 스트림을 재개하기를 기다리는 중입니다.',
     },
+    gameSwap: {
+        switchingTitle: '게임 전환 중',
+        switchingMessage: '게임이 바뀌는 중입니다. 방에 그대로 있습니다.',
+        switchingNamed: '게임이 {name}(으)로 바뀌는 중입니다. 방에 그대로 있습니다.',
+        failedTitle: '게임 전환 실패',
+        failedMessage: '새 게임이 시작되지 않았습니다. 방은 다른 게임을 기다리는 중입니다.',
+        failedNamed: '{name}이(가) 시작되지 않았습니다. 방은 다른 게임을 기다리는 중입니다.',
+        keptNotice: '게임 전환에 실패했습니다. 현재 게임은 계속 실행 중입니다.',
+    },
 };
 
 // Japanese
@@ -1707,6 +1824,15 @@ const ja = {
     waiting: {
         title: 'コントローラーが離席中',
         message: 'セッションはアクティブです。コントローラーがストリームを再開するのを待機しています。',
+    },
+    gameSwap: {
+        switchingTitle: 'ゲームを切り替え中',
+        switchingMessage: 'ゲームを切り替えています。ルームにはそのままいられます。',
+        switchingNamed: 'ゲームを {name} に切り替えています。ルームにはそのままいられます。',
+        failedTitle: 'ゲームの切り替えに失敗',
+        failedMessage: '新しいゲームが起動しませんでした。ルームは別のゲームを待っています。',
+        failedNamed: '{name} が起動しませんでした。ルームは別のゲームを待っています。',
+        keptNotice: 'ゲームの切り替えに失敗しました。現在のゲームは動作を続けています。',
     },
 };
 
@@ -1830,6 +1956,15 @@ const vi = {
         title: 'Người điều khiển vắng mặt',
         message: 'Phiên đang hoạt động. Đang chờ người điều khiển tiếp tục luồng.',
     },
+    gameSwap: {
+        switchingTitle: 'Đang đổi game',
+        switchingMessage: 'Game đang được đổi. Bạn vẫn ở trong phòng.',
+        switchingNamed: 'Game đang được đổi sang {name}. Bạn vẫn ở trong phòng.',
+        failedTitle: 'Đổi game thất bại',
+        failedMessage: 'Game mới không khởi động được. Phòng đang chờ game khác.',
+        failedNamed: '{name} không khởi động được. Phòng đang chờ game khác.',
+        keptNotice: 'Đổi game thất bại. Game hiện tại vẫn đang chạy.',
+    },
 };
 
 // Thai
@@ -1951,6 +2086,15 @@ const th = {
     waiting: {
         title: 'ผู้ควบคุมไม่อยู่',
         message: 'เซสชันกำลังทำงาน กำลังรอให้ผู้ควบคุมดำเนินการสตรีมต่อ',
+    },
+    gameSwap: {
+        switchingTitle: 'กำลังเปลี่ยนเกม',
+        switchingMessage: 'กำลังเปลี่ยนเกม คุณยังอยู่ในห้อง',
+        switchingNamed: 'กำลังเปลี่ยนเกมเป็น {name} คุณยังอยู่ในห้อง',
+        failedTitle: 'เปลี่ยนเกมไม่สำเร็จ',
+        failedMessage: 'เกมใหม่เริ่มไม่ได้ ห้องกำลังรอเกมอื่น',
+        failedNamed: '{name} เริ่มไม่ได้ ห้องกำลังรอเกมอื่น',
+        keptNotice: 'เปลี่ยนเกมไม่สำเร็จ เกมปัจจุบันยังทำงานอยู่',
     },
 };
 
@@ -2074,6 +2218,15 @@ const fil = {
         title: 'Wala ang Controller',
         message: 'Aktibo ang session. Hinihintay ang controller na ipagpatuloy ang stream.',
     },
+    gameSwap: {
+        switchingTitle: 'Nagpapalit ng laro',
+        switchingMessage: 'Pinapalitan ang laro. Mananatili ka sa room.',
+        switchingNamed: 'Pinapalitan ang laro sa {name}. Mananatili ka sa room.',
+        failedTitle: 'Hindi nagtagumpay ang pagpapalit ng laro',
+        failedMessage: 'Hindi nagsimula ang bagong laro. Naghihintay ang kuwarto ng ibang laro.',
+        failedNamed: 'Hindi nagsimula ang {name}. Naghihintay ang kuwarto ng ibang laro.',
+        keptNotice: 'Hindi nagtagumpay ang pagpapalit ng laro. Tumatakbo pa rin ang kasalukuyang laro.',
+    },
 };
 
 // Danish
@@ -2195,6 +2348,15 @@ const da = {
     waiting: {
         title: 'Controlleren er væk',
         message: 'Sessionen er aktiv. Venter på at controlleren genoptager streamen.',
+    },
+    gameSwap: {
+        switchingTitle: 'Skifter spil',
+        switchingMessage: 'Spillet skiftes. Du bliver i rummet.',
+        switchingNamed: 'Spillet skiftes til {name}. Du bliver i rummet.',
+        failedTitle: 'Spilskifte mislykkedes',
+        failedMessage: 'Det nye spil startede ikke. Rummet venter på et andet spil.',
+        failedNamed: '{name} startede ikke. Rummet venter på et andet spil.',
+        keptNotice: 'Spilskiftet mislykkedes. Det nuværende spil kører stadig.',
     },
 };
 
