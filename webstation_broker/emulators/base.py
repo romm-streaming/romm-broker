@@ -5,6 +5,7 @@ environment apps are launched into, and the on-disk pid record that lets a broke
 process kill an emulator it never spawned.
 """
 
+import errno
 import json
 import logging
 import os
@@ -36,6 +37,74 @@ class CoreRejectedError(ValueError):
         """
         super().__init__(detail)
         self.detail = detail
+
+
+class EmulatorNotInstalledError(FileNotFoundError):
+    """The emulator's binary is not there, so the launch cannot start it.
+
+    Attributes:
+        binary: The binary or path the launch looked for.
+        message: Why, worded for the player.
+    """
+
+    def __init__(self, emulator: str, binary: str, message: Optional[str] = None) -> None:
+        """Build the error.
+
+        Args:
+            emulator: The broker's name for the emulator.
+            binary: The binary or path the launch looked for.
+            message: Why, worded for the player. Defaults to the binary missing from the image.
+        """
+        super().__init__(errno.ENOENT, f"{emulator} binary not found: {binary}", binary)
+        self.binary = binary
+        self.message = message or f"{emulator} is not installed in this webstation image ({binary} not found)"
+
+
+class EmulatorNotRunnableError(OSError):
+    """The emulator's binary is there but the kernel will not run it (no exec bit, noexec mount).
+
+    Attributes:
+        binary: The binary the launch tried to run.
+    """
+
+    def __init__(self, binary: str, err: int) -> None:
+        """Build the error.
+
+        Args:
+            binary: The binary the launch tried to run.
+            err: The errno that refused it, such as EACCES or ENOEXEC.
+        """
+        super().__init__(err, os.strerror(err), binary)
+        self.binary = binary
+
+
+_NOT_RUNNABLE_ERRNOS = frozenset({errno.EACCES, errno.EPERM, errno.ENOEXEC})
+"""Popen errnos that mean the binary is there but the kernel will not run it."""
+
+
+def raise_spawn_error(emulator: str, binary: str, exc: OSError) -> None:
+    """Re-raise an `OSError` from `Popen` as the error the activate body names, when it is one.
+
+    Returns without raising for any other errno, so the caller re-raises `exc` as is.
+
+    Args:
+        emulator: The broker's name for the emulator.
+        binary: The binary `Popen` was asked to run.
+        exc: What `Popen` raised.
+
+    Raises:
+        EmulatorNotInstalledError: For a missing binary. A missing loader or script
+            interpreter reads the same to `Popen`.
+        EmulatorNotRunnableError: For a binary the kernel refuses to run.
+    """
+    if isinstance(exc, FileNotFoundError):
+        raise EmulatorNotInstalledError(emulator, binary) from exc
+    if exc.errno in _NOT_RUNNABLE_ERRNOS:
+        raise EmulatorNotRunnableError(binary, exc.errno) from exc
+
+
+class ImportPendingError(RuntimeError):
+    """An interrupted profile import is on record, so the broker will not launch the emulator."""
 
 
 XDG_RUNTIME_DIR = os.environ.get("XDG_RUNTIME_DIR", "/config/.XDG")
@@ -159,6 +228,20 @@ def _xdg_dir(app: str, var: str, fallback: str) -> Path:
     if xdg and os.path.isabs(xdg):
         return Path(xdg) / app
     return Path(os.environ.get("HOME", "/config")) / fallback / app
+
+
+def config_roots() -> list[Path]:
+    """The roots that app config and data directories resolve under.
+
+    Returns:
+        `$HOME` (default `/config`) and any absolute `XDG_CONFIG_HOME` or `XDG_DATA_HOME`.
+    """
+    roots = [Path(os.environ.get("HOME", "/config"))]
+    for var in ("XDG_CONFIG_HOME", "XDG_DATA_HOME"):
+        value = os.environ.get(var)
+        if value and os.path.isabs(value):
+            roots.append(Path(value))
+    return roots
 
 
 def xdg_config_dir(app: str) -> Path:
@@ -1136,6 +1219,8 @@ class Emulator:
 
         Raises:
             ValueError: When both `stdin_pipe` and `stdin_tty` are set.
+            EmulatorNotInstalledError: When the binary in `cmd` does not exist.
+            EmulatorNotRunnableError: When the binary exists but cannot be executed.
             OSError: When the process started but its pid could not be
                 recorded. The process is killed first: an emulator no record
                 names outlives the next broker restart with nothing able to
@@ -1162,19 +1247,23 @@ class Emulator:
             if stdin_tty:
                 tty_fds = os.openpty()
                 stdin = tty_fds[1]
-            self._proc = subprocess.Popen(
-                cmd,
-                env=env,
-                stdin=stdin,
-                stdout=log_fh if log_fh else subprocess.DEVNULL,
-                stderr=subprocess.STDOUT if log_fh else subprocess.DEVNULL,
-                # The child keeps the pty master open itself. Closing the last
-                # copy of a master hangs its terminal up, and isatty() on a
-                # hung-up terminal is false, so the broker dropping its copy
-                # below would otherwise undo the terminal it just handed over.
-                pass_fds=tty_fds[:1],
-                start_new_session=True,
-            )
+            try:
+                self._proc = subprocess.Popen(
+                    cmd,
+                    env=env,
+                    stdin=stdin,
+                    stdout=log_fh if log_fh else subprocess.DEVNULL,
+                    stderr=subprocess.STDOUT if log_fh else subprocess.DEVNULL,
+                    # The child keeps the pty master open itself. Closing the last
+                    # copy of a master hangs its terminal up, and isatty() on a
+                    # hung-up terminal is false, so the broker dropping its copy
+                    # below would otherwise undo the terminal it just handed over.
+                    pass_fds=tty_fds[:1],
+                    start_new_session=True,
+                )
+            except OSError as exc:
+                raise_spawn_error(self.name, cmd[0], exc)
+                raise
         finally:
             if log_fh:
                 log_fh.close()

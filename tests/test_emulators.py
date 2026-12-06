@@ -361,6 +361,48 @@ def test_a_tty_spawn_gives_the_child_a_terminal_for_stdin(pid_record: Path, tmp_
         base.Emulator.stop(emu)
 
 
+def test_a_spawn_of_a_missing_binary_names_the_emulator_and_binary(tmp_path: Path) -> None:
+    """A binary that is not there raises EmulatorNotInstalledError, still a FileNotFoundError."""
+
+    class _Missing(base.Emulator):
+        """A stand-in emulator whose binary is not installed."""
+
+        name = "missing"
+        """Registry key this stand-in would be registered under."""
+        log_path = tmp_path / "missing.log"
+        """Kept inside the test's own directory rather than /config."""
+
+    emu = _Missing()
+    binary = str(tmp_path / "no-such-emulator")
+    with pytest.raises(base.EmulatorNotInstalledError) as caught:
+        emu._spawn([binary, "-f"], dict(os.environ))
+    assert isinstance(caught.value, FileNotFoundError)
+    assert caught.value.binary == binary
+    assert "missing" in caught.value.message
+    assert emu._proc is None
+
+
+def test_a_spawn_of_a_non_executable_binary_is_not_runnable(tmp_path: Path) -> None:
+    """A binary without the exec bit raises EmulatorNotRunnableError, not a config-write error."""
+
+    class _NoExec(base.Emulator):
+        """A stand-in emulator whose binary lacks the exec bit."""
+
+        name = "noexec"
+        """Registry key this stand-in would be registered under."""
+        log_path = tmp_path / "noexec.log"
+        """Kept inside the test's own directory rather than /config."""
+
+    binary = tmp_path / "emulator"
+    binary.write_text("#!/bin/sh\n")
+    binary.chmod(0o644)
+    emu = _NoExec()
+    with pytest.raises(base.EmulatorNotRunnableError) as caught:
+        emu._spawn([str(binary)], dict(os.environ))
+    assert caught.value.binary == str(binary)
+    assert emu._proc is None
+
+
 def test_a_spawn_cannot_ask_for_both_a_pipe_and_a_terminal(tmp_path: Path) -> None:
     """Asking for both stdin kinds is refused before anything starts."""
 

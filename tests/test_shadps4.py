@@ -1089,9 +1089,10 @@ def test_launch_raises_when_no_binary_is_available(
     rom.write_bytes(b"")
     emu = shadps4.Shadps4()
 
-    with pytest.raises(RuntimeError):
+    with pytest.raises(base.EmulatorNotInstalledError) as caught:
         emu.launch(rom, resume_slot=None)
 
+    assert "download one from the shadPS4 launcher" in caught.value.message
     assert spawned == []
 
 

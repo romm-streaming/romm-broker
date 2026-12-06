@@ -228,13 +228,215 @@ def test_activate_retires_the_session_when_launch_fails(
     """A launch failure retires the session instead of leaving every retry stuck on 409."""
     monkeypatch.setattr(FakeEmulator, "launch_fails", True)
 
-    with pytest.raises(RuntimeError):
-        _activate(client, broker_dirs)
+    response = _activate(client, broker_dirs)
 
+    assert response.status_code == 500
+    assert response.json()["detail"]["error"] == "emulator_launch_failed"
     assert session.SESSION is None
 
     monkeypatch.setattr(FakeEmulator, "launch_fails", False)
     assert _activate(client, broker_dirs).status_code == 200
+
+
+@pytest.fixture
+def config_home(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pin the config roots to `/config`, so the error paths in these tests sit under one.
+
+    Args:
+        monkeypatch: Pytest's attribute patcher, undone when the test ends.
+    """
+    monkeypatch.setenv("HOME", "/config")
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+
+
+def _launch_raising(exc: Exception) -> Callable[..., None]:
+    """Build a FakeEmulator.launch replacement that raises `exc`.
+
+    Args:
+        exc: What the launch raises.
+
+    Returns:
+        The replacement method.
+    """
+
+    def launch(self: FakeEmulator, rom_path: Optional[Path], resume_slot: Optional[int]) -> None:
+        raise exc
+
+    return launch
+
+
+@pytest.mark.parametrize(
+    ("exc", "status", "code"),
+    [
+        (base.EmulatorNotInstalledError("fake", "/usr/bin/fake"), 500, "emulator_not_installed"),
+        (
+            base.EmulatorNotRunnableError("/usr/bin/fake", 13),
+            500,
+            "emulator_not_runnable",
+        ),
+        (base.ImportPendingError("interrupted profile import"), 409, "emulator_import_pending"),
+        (PermissionError(13, "Permission denied", "/config/fake.ini"), 500, "emulator_config_unwritable"),
+        (PermissionError(1, "Not permitted", "/config/fake.ini"), 500, "emulator_config_unwritable"),
+        (PermissionError(1, "Not permitted", "/roms/fake.iso"), 500, "emulator_launch_failed"),
+        (OSError(30, "Read-only file system", "/config/fake"), 500, "emulator_config_unwritable"),
+        (OSError(5, "Input/output error"), 500, "emulator_launch_failed"),
+        (ValueError("bad"), 500, "emulator_launch_failed"),
+    ],
+)
+def test_activate_answers_a_failed_launch_with_a_coded_error(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    config_home: None,
+    monkeypatch: pytest.MonkeyPatch,
+    exc: Exception,
+    status: int,
+    code: str,
+) -> None:
+    """Each known launch failure gets its own status and `error` code, and the session still retires."""
+    monkeypatch.setattr(FakeEmulator, "launch", _launch_raising(exc))
+
+    response = _activate(client, broker_dirs)
+
+    assert response.status_code == status
+    detail = response.json()["detail"]
+    assert detail["error"] == code
+    assert detail["emulator"] == "fake"
+    assert detail["message"]
+    assert session.SESSION is None
+
+
+def test_a_missing_binary_names_the_binary(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    config_home: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The not-installed body names the binary so the player knows which image lacks what."""
+    monkeypatch.setattr(
+        FakeEmulator, "launch", _launch_raising(base.EmulatorNotInstalledError("fake", "/usr/bin/fake-emu"))
+    )
+
+    detail = _activate(client, broker_dirs).json()["detail"]
+
+    assert detail["binary"] == "/usr/bin/fake-emu"
+    assert "/usr/bin/fake-emu" in detail["message"]
+
+
+def test_an_unwritable_config_names_the_path(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    config_home: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The unwritable body names the path that failed and points at PUID/PGID."""
+    monkeypatch.setattr(
+        FakeEmulator, "launch", _launch_raising(PermissionError(13, "Permission denied", "/config/x.ini"))
+    )
+
+    detail = _activate(client, broker_dirs).json()["detail"]
+
+    assert detail["path"] == "/config/x.ini"
+    assert "PUID/PGID" in detail["message"]
+
+
+def test_a_full_disk_is_not_blamed_on_ownership(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    config_home: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ENOSPC asks for space, not a chown."""
+    monkeypatch.setattr(
+        FakeEmulator, "launch", _launch_raising(OSError(28, "No space left on device", "/config/x.ini"))
+    )
+
+    detail = _activate(client, broker_dirs).json()["detail"]
+
+    assert detail["error"] == "emulator_config_unwritable"
+    assert "PUID/PGID" not in detail["message"]
+    assert "space" in detail["message"]
+
+
+def test_a_settings_write_wrapped_in_runtime_error_is_still_unwritable(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    config_home: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Emulators that re-raise the write error as RuntimeError still get the unwritable code."""
+
+    def launch(self: FakeEmulator, rom_path: Optional[Path], resume_slot: Optional[int]) -> None:
+        try:
+            raise PermissionError(13, "Permission denied", "/config/emu.ini")
+        except OSError as exc:
+            raise RuntimeError(f"could not apply broker settings: {exc}") from exc
+
+    monkeypatch.setattr(FakeEmulator, "launch", launch)
+
+    detail = _activate(client, broker_dirs).json()["detail"]
+
+    assert detail["error"] == "emulator_config_unwritable"
+    assert detail["path"] == "/config/emu.ini"
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/roms/switch/game.nsp", "/config/../roms/game.nsp", "7z", None],
+)
+def test_a_permission_error_outside_config_is_not_blamed_on_config(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    config_home: None,
+    monkeypatch: pytest.MonkeyPatch,
+    path: Optional[str],
+) -> None:
+    """EACCES on a ROM read or a helper tool, wrapped or not, stays a plain launch failure."""
+
+    def launch(self: FakeEmulator, rom_path: Optional[Path], resume_slot: Optional[int]) -> None:
+        try:
+            raise PermissionError(13, "Permission denied", path)
+        except OSError as exc:
+            raise RuntimeError(f"could not read: {exc}") from exc
+
+    monkeypatch.setattr(FakeEmulator, "launch", launch)
+
+    detail = _activate(client, broker_dirs).json()["detail"]
+
+    assert detail["error"] == "emulator_launch_failed"
+
+
+@pytest.mark.parametrize(
+    ("xdg_data_home", "code"),
+    [
+        ("/srv/xdg-data", "emulator_config_unwritable"),
+        ("srv/xdg-data", "emulator_launch_failed"),
+    ],
+)
+def test_only_an_absolute_xdg_data_home_is_a_config_root(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    config_home: None,
+    monkeypatch: pytest.MonkeyPatch,
+    xdg_data_home: str,
+    code: str,
+) -> None:
+    """EACCES under an absolute XDG_DATA_HOME is a config error; a relative one is ignored."""
+    monkeypatch.setenv("XDG_DATA_HOME", xdg_data_home)
+    monkeypatch.setattr(
+        FakeEmulator,
+        "launch",
+        _launch_raising(PermissionError(13, "Permission denied", "/srv/xdg-data/fake/data.bin")),
+    )
+
+    assert _activate(client, broker_dirs).json()["detail"]["error"] == code
 
 
 def test_activate_boots_the_rom_cache_copy_and_reports_the_library_path(

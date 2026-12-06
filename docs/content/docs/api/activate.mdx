@@ -241,6 +241,20 @@ Launches the emulator in its own process group, with its output captured to
 its log file, and records its PID. It also mints the controller token and
 pushes the updated token map to selkies (the video/input streaming layer),
 so the stream will accept input from the controller.
+
+If the launch itself fails, the session is retired so the next activate can
+try again, and activate answers with a body whose `error` says why, plus
+`emulator` and a `message` you can show the player. A failed
+[swap-in](/docs/api/swap) answers with the same codes, but the room stays
+waiting instead of being retired:
+
+| Status | `error` | Meaning |
+| --- | --- | --- |
+| `500` | `emulator_not_installed` | The emulator's binary is missing: not in this image, or for shadPS4 no build downloaded yet. `binary` names what was looked for. |
+| `500` | `emulator_not_runnable` | The binary is there but cannot be executed (no exec bit, `noexec` mount). `binary` names it. |
+| `409` | `emulator_import_pending` | The emulator has an interrupted profile import on record (today only Lichii). Recover or discard it from the emulator in desktop mode. |
+| `500` | `emulator_config_unwritable` | The broker could not read or write the emulator's config or data. `path` names the file when known, and `message` says what to check: PUID/PGID ownership, a read-only mount, or a full volume. A permission error outside the config roots (`$HOME`, default `/config`, and an absolute `XDG_CONFIG_HOME` or `XDG_DATA_HOME`), such as on a ROM or a helper tool, is `emulator_launch_failed` instead. |
+| `500` | `emulator_launch_failed` | Anything else. The broker log has the traceback. |
 </Step>
 <Step>
 If you sent `resume_slot`, a background watchdog waits for the game to
