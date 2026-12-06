@@ -940,6 +940,24 @@ def test_a_failed_patches_fetch_still_launches_pcsx2(
     assert not pcsx2.PATCHES_ZIP.exists()
 
 
+def test_launch_hides_the_main_window(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """`-nogui` keeps the game list window from covering the fullscreen game."""
+    spawned: list[list[str]] = []
+    monkeypatch.setattr(pcsx2, "_ensure_patches_zip", lambda: None)
+    monkeypatch.setattr(pcsx2, "_patch_ini", lambda: None)
+    monkeypatch.setattr(pcsx2, "_choose_bios", lambda serial: None)
+    monkeypatch.setattr(pcsx2.Pcsx2, "_ensure_folder_card", lambda self: None)
+    monkeypatch.setattr(pcsx2.Pcsx2, "_spawn", lambda self, cmd, env: spawned.append(cmd))
+    monkeypatch.setattr(pcsx2, "Thread", _swallow_thread)
+
+    pcsx2.Pcsx2().launch(tmp_path / "g.iso", None)
+
+    assert len(spawned) == 1
+    cmd = spawned[0]
+    assert {"-nogui", "-batch", "-fullscreen"} <= set(cmd[: cmd.index("--")])
+    assert cmd[-1] == str(tmp_path / "g.iso")
+
+
 def test_launch_ensures_patches_before_spawning(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
