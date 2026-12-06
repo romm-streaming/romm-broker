@@ -88,6 +88,8 @@ services:
 | `-e PUID` / `-e PGID` | The uid and gid the desktop, emulators and broker run as. |
 | `-e SUBFOLDER` | URL prefix everything is served under. Default `/streaming/`, must match your reverse proxy. |
 | `-e BROKER_SECRET` | Shared secret RomM sends as `X-Broker-Secret`. Without it the broker refuses to start. |
+| `-e BROKER_FRAME_ANCESTORS` | Optional. Which pages may embed the room, as a space-separated Content-Security-Policy `frame-ancestors` list, such as RomM's origin `https://romm.example.com`. Unset or blank, any page can. The stream inside the room follows it as `'self' <value>`. |
+| `-e SELKIES_FRAME_ANCESTORS` | Optional. Which pages may contain the stream page in a frame. Unset or empty, this image sets it to `'self' <BROKER_FRAME_ANCESTORS>`, or to `*` when that is unset too, instead of selkies' own default `'self'`, because the stream is framed by the room, which RomM frames in turn. Set it only to override that. |
 | `-e EDEN_LEGACY=true` | Optional. Swaps Eden for upstream's legacy build of the same version, for CPUs without AVX2 (pre-Haswell, pre-Ryzen). Downloaded to `/config/.local/share/eden-legacy` on first start: a 70 MB download, about 300 MB once extracted. |
 | `-e XEMU_LEGACY=true` | Optional. Swaps xemu for the build from the xemu maintainer's Ubuntu PPA, for CPUs without AVX2 (pre-Haswell, pre-Ryzen). Downloaded to `/config/.local/share/xemu-legacy` on first start, about 16 MB. |
 | `-e SELKIES_FRAMERATE` | Optional. Capture frame rate as `initial,min-max`. Default `60,30-60`. See [TV and weak clients](#tv-and-weak-clients). |

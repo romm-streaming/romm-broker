@@ -10,7 +10,7 @@ import time
 import uuid
 
 import pytest
-from conftest import Station, start_container, stop_container
+from conftest import STARTUP_TIMEOUT, Station, start_container, stop_container, wait_for_health
 
 # selkies 2.3.0 runs the window manager in process, so there is no separate WM
 # to check; pulseaudio is the copy bundled with selkies. selkies-desktop only
@@ -93,3 +93,64 @@ def test_refuses_to_start_without_secret(image: str) -> None:
         assert not st.health_ok(), "broker answered health with no BROKER_SECRET set"
     finally:
         stop_container(st, "container-nosecret.log")
+
+
+def _frame_ancestors(station: Station) -> str:
+    """The frame-ancestors directive on the stream page selkies serves.
+
+    Broker health does not prove selkies is listening yet, so a non-200 is retried briefly.
+    """
+    deadline = time.monotonic() + 30
+    with station.client() as c:
+        r = c.get("/stream/")
+        while r.status_code != 200 and time.monotonic() < deadline:
+            time.sleep(2)
+            r = c.get("/stream/")
+    assert r.status_code == 200, f"stream page: {r.status_code} {r.text[:200]}"
+    policy = r.headers.get("content-security-policy", "")
+    found = [d.strip() for d in policy.split(";") if d.strip().startswith("frame-ancestors")]
+    assert found, f"stream page has no frame-ancestors: {policy!r}"
+    return found[0]
+
+
+def test_stream_page_frameable_by_default(station: Station) -> None:
+    """RomM -> room -> stream: with no room policy any page may frame the stream, like the room."""
+    assert _frame_ancestors(station) == "frame-ancestors *"
+
+
+# (env handed to the container, expected directive on the stream page)
+FRAME_POLICIES = {
+    "broker-ancestors": (
+        {"BROKER_FRAME_ANCESTORS": "https://romm.example"},
+        "frame-ancestors 'self' https://romm.example",
+    ),
+    "blank-broker": (
+        {"BROKER_FRAME_ANCESTORS": "  "},
+        "frame-ancestors *",
+    ),
+    "user-wins": (
+        {
+            "BROKER_FRAME_ANCESTORS": "https://romm.example",
+            "SELKIES_FRAME_ANCESTORS": "https://portal.example",
+        },
+        "frame-ancestors https://portal.example",
+    ),
+}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("case", list(FRAME_POLICIES))
+def test_stream_page_frame_ancestors_follow_env(image: str, case: str) -> None:
+    """The room's BROKER_FRAME_ANCESTORS carries to the stream (blank counts as unset); the user's wins."""
+    env, expected = FRAME_POLICIES[case]
+    st = start_container(
+        image,
+        secret="ci-secret",
+        name=f"webstation-ci-frame-{case}-{uuid.uuid4().hex[:8]}",
+        extra_env=env,
+    )
+    try:
+        wait_for_health(st, STARTUP_TIMEOUT)
+        assert _frame_ancestors(st) == expected
+    finally:
+        stop_container(st, f"container-frame-{case}.log")
