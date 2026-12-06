@@ -11,7 +11,6 @@ states stay on Supermodel's own F5 (save), F6 (slot) and F7 (load); the
 session archive carries whatever states the player made.
 """
 
-import json
 import logging
 import os
 import subprocess
@@ -33,36 +32,31 @@ SUPERMODEL_LOG_PATH = Path(os.environ.get("SUPERMODEL_LOG_PATH", "/config/superm
 
 
 def _display_size(env: dict[str, str]) -> Optional[str]:
-    """Read the first enabled Wayland output's logical size as Supermodel's `-res` value.
+    """Read the desktop's size as Supermodel's `-res` value.
 
     Supermodel renders fullscreen at its configured resolution, 496x384 unless
     set, rather than at the window's size, so the desktop's size is passed in.
+    Xwayland mirrors the Wayland output, so xdotool measures it the way the
+    ScummVM launcher does.
 
     Args:
-        env: The Wayland session environment the emulator is launched into.
+        env: The session environment the emulator is launched into.
 
     Returns:
         `width,height`, or None to keep the INI's resolution.
     """
     try:
         result = subprocess.run(
-            ["wlr-randr", "--json"], env=env, capture_output=True, text=True, check=True, timeout=3
+            ["xdotool", "getdisplaygeometry"], env=env, capture_output=True, text=True, check=True, timeout=3
         )
-        for output in json.loads(result.stdout):
-            if not output.get("enabled"):
-                continue
-            mode = next((m for m in output["modes"] if m["current"]), None)
-            if mode:
-                width, height = mode["width"], mode["height"]
-                if (output.get("transform") or "").endswith(("90", "270")):
-                    width, height = height, width
-                scale = output.get("scale") or 1
-                return f"{round(width / scale)},{round(height / scale)}"
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
+    except (OSError, subprocess.SubprocessError) as exc:
         log.warning("read display size failed: %s", exc)
         return None
-    log.warning("read display size: no enabled output")
-    return None
+    parts = result.stdout.split()
+    if len(parts) != 2 or not all(p.isdigit() and int(p) > 0 for p in parts):
+        log.warning("read display size: unexpected answer %r", result.stdout[:40])
+        return None
+    return f"{parts[0]},{parts[1]}"
 
 
 class Supermodel(Emulator):
@@ -129,7 +123,7 @@ class Supermodel(Emulator):
         """
         self.stop()
         env = base_launch_env()
-        # The container also runs an X display; wlr-randr measures the Wayland output.
+        # Run natively on Wayland; the X display is only asked for its size.
         env["SDL_VIDEODRIVER"] = "wayland"
         # An absolute path can never be read as an option; Supermodel rejects `--`.
         cmd = [SUPERMODEL_BIN, str(rom_path)]
