@@ -99,17 +99,19 @@ SESSION_ENV_FILE = Path(XDG_RUNTIME_DIR) / "selkies-session-env.json"
 """Where selkies writes the environment it starts the session's apps in."""
 
 WAYLAND_DISPLAY = "wayland-0"
-"""The socket under `XDG_RUNTIME_DIR` every app renders into.
+"""The socket under `XDG_RUNTIME_DIR` apps render into when the session names none.
 
-It belongs to selkies where selkies is the window manager, and otherwise to
-labwc, nested in the selkies compositor on `wayland-1`.
+The selkies session environment (see `_session_env`) names the session's
+socket itself and wins when it does; this is the fallback for a selkies
+without the session mode API, or a session file that leaves it out.
 """
 
 X_DISPLAY = ":0"
-"""The session's Xwayland server.
+"""The session's Xwayland server when the session names none.
 
-The container's own `DISPLAY` can name the Xvfb server of the X11 image
-variant, which never starts in Wayland mode.
+Like `WAYLAND_DISPLAY`, a fallback for the session file's own `DISPLAY`. The
+container's own `DISPLAY` is never used: it can name the Xvfb server of the X11
+image variant, which never starts in Wayland mode.
 """
 
 STATE_HEAD_BYTES = 64
@@ -238,22 +240,56 @@ def _session_env() -> dict[str, str]:
     return _scrub({k: v for k, v in env.items() if isinstance(v, str)})
 
 
+def _merge_preload(*values: Optional[str]) -> str:
+    """Join `LD_PRELOAD` values into one, in order, dropping repeats.
+
+    The dynamic linker takes entries separated by colons or whitespace, so
+    either is accepted here; the result is colon-separated.
+
+    Args:
+        *values: `LD_PRELOAD` values, earliest first. None or empty ones are
+            skipped.
+
+    Returns:
+        Every distinct entry, first occurrence kept, or an empty string when
+        there are none.
+    """
+    merged: list[str] = []
+    for value in values:
+        for entry in re.split(r"[:\s]+", value or ""):
+            if entry and entry not in merged:
+                merged.append(entry)
+    return ":".join(merged)
+
+
 def base_launch_env() -> dict[str, str]:
     """Build the environment apps are launched into.
 
     This is the broker's own environment, with what it lacks filled in from the
-    selkies session (see `_session_env`), pointed at the session's displays
-    (`WAYLAND_DISPLAY` and `X_DISPLAY`), and with secret-shaped variables
-    stripped out (see `_SENSITIVE_ENV_VARS`).
+    selkies session (see `_session_env`), pointed at the session's displays,
+    and with secret-shaped variables stripped out (see `_SENSITIVE_ENV_VARS`).
+
+    The displays come from the session file when it names them, else
+    `WAYLAND_DISPLAY` and `X_DISPLAY`; the broker's inherited ones are never
+    used. `LD_PRELOAD` is merged rather than overridden: the session's entries
+    (selkies' input interposer, the fake libudev, v4l2) come first, then any
+    the broker itself carries, so neither side's libraries are dropped.
 
     Returns:
-        A copy of the broker's environment with the display variables and Qt
-        audio backend set, and the emulator binary directories appended to
-        `PATH`.
+        A copy of the broker's environment with the display variables, the
+        merged `LD_PRELOAD` and Qt audio backend set, and the emulator binary
+        directories appended to `PATH`.
     """
-    env = {**_session_env(), **scrubbed_env()}
-    env["WAYLAND_DISPLAY"] = WAYLAND_DISPLAY
-    env["DISPLAY"] = X_DISPLAY
+    session = _session_env()
+    own = scrubbed_env()
+    env = {**session, **own}
+    env["WAYLAND_DISPLAY"] = session.get("WAYLAND_DISPLAY") or WAYLAND_DISPLAY
+    env["DISPLAY"] = session.get("DISPLAY") or X_DISPLAY
+    preload = _merge_preload(session.get("LD_PRELOAD"), own.get("LD_PRELOAD"))
+    if preload:
+        env["LD_PRELOAD"] = preload
+    else:
+        env.pop("LD_PRELOAD", None)
     # The container runs PulseAudio and no PipeWire daemon; Qt 6.12's audio
     # code segfaults on its PipeWire path when left to pick a backend.
     env["QT_AUDIO_BACKEND"] = "pulseaudio"
@@ -874,6 +910,8 @@ class Emulator:
             mid-session.
         supports_disc_swap: Whether the emulator can change the mounted disc
             without restarting.
+        supports_game_swap: Whether a game on it can be swapped for another
+            inside the same room.
         supports_menu: Whether the room can open and close the emulator's
             own menu.
         supports_settings_reset: Whether the room can ask for the emulator's
@@ -982,6 +1020,15 @@ class Emulator:
 
     Off by default so the swap route refuses instead of silently doing nothing on
     an emulator that has no tray.
+    """
+    supports_game_swap: bool = False
+    """Whether a game on this emulator can be swapped for another inside the same room.
+
+    The swap-out saves a state with the game running, then stops it the way
+    exit does, so this only counts together with `supports_states`. Off by
+    default: the swap-out route refuses it and RomM disables its picker with a
+    reason. On for RetroArch and PCSX2, whose live save-integrity check is
+    still pending.
     """
     supports_menu: bool = False
     """Whether the room can open and close the emulator's own menu.
@@ -1532,6 +1579,14 @@ class Emulator:
         Args:
             identity: The restored archive's manifest `session`, or None.
         """
+
+    def boot_context(self) -> str:
+        """Extra words for a launch or early-exit message, naming what booted.
+
+        Returns:
+            Empty by default.
+        """
+        return ""
 
     def archive_core(self) -> Optional[str]:
         """The core or backend actually running the game, or None.

@@ -12,24 +12,31 @@ running, not just when you quit. If you haven't got the container itself
 running yet, see the [docker-compose example](/docs/container#docker-compose)
 and [wiring it into RomM](/docs/container#wiring-it-into-romm).
 
-| `emulator` | System | Save states | Disc swap | Save subtrees shipped in the archive |
-| --- | --- | --- | --- | --- |
-| `retroarch` | anything with a libretro core | yes, unless the platform's core opts out | yes | `states/`, `saves/` under `RETROARCH_DATA_DIR` |
-| `pcsx2` | PlayStation 2 | yes | no | `memcards/`, `sstates/` |
-| `duckstation` | PlayStation | no (a resume state is written at exit) | no | `memcards/`, `savestates/` |
-| `dolphin` | GameCube, Wii | yes | no | `StateSaves/`, `GC/`, `Wii/` |
-| `ppsspp` | PSP | yes | no | `SAVEDATA/`, `PPSSPP_STATE/` under `PSP/` |
-| `cemu` | Wii U | no | no | `usr/save/` under the mlc01 tree |
-| `azahar` | 3DS | no | no | the SD `title/` and `extdata/` trees and the NAND `extdata/` and `sysdata/` trees |
-| `eden` | Switch | no | no | `nand/user/save/` plus the profile store under `nand/system/save/` |
-| `lichii` | Switch, Switch 2 (experimental) | no | no | `nand/user/save/` plus the profile store under `nand/system/save/`, in Lichii's own data folder |
-| `shadps4` | PlayStation 4 | no | no | `home/1000/savedata/` |
-| `rpcs3` | PlayStation 3 | no (a resume state is written at exit) | no | `home/00000001/savedata/` and `savestates/` under `dev_hdd0/` |
-| `xemu` | Xbox | no | no | extracted from the HDD image into a staging directory |
-| `xenia` | Xbox 360 | no | no | `content/` under `XENIA_DATA_DIR` |
-| `scummvm` | LucasArts and Sierra era adventure games | yes, over the Global Main Menu | no | `saves/` under `SCUMMVM_DATA_DIR` |
-| `flycast` | Sega Dreamcast | no (a resume state is written at exit) | no | the flat `$XDG_DATA_HOME/flycast` (VMU saves and the savestate) |
-| `desktop` | the webstation desktop itself | no | no | none |
+| `emulator` | System | Save states | Disc swap | Game swap | Save subtrees shipped in the archive |
+| --- | --- | --- | --- | --- | --- |
+| `retroarch` | anything with a libretro core | yes, unless the platform's core opts out | yes | yes, pending QA | `states/`, `saves/` under `RETROARCH_DATA_DIR` |
+| `pcsx2` | PlayStation 2 | yes | no | yes, pending QA | `memcards/`, `sstates/` |
+| `duckstation` | PlayStation | no (a resume state is written at exit) | no | no | `memcards/`, `savestates/` |
+| `dolphin` | GameCube, Wii | yes | no | no | `StateSaves/`, `GC/`, `Wii/` |
+| `ppsspp` | PSP | yes | no | no | `SAVEDATA/`, `PPSSPP_STATE/` under `PSP/` |
+| `cemu` | Wii U | no | no | no | `usr/save/` under the mlc01 tree |
+| `azahar` | 3DS | no | no | no | the SD `title/` and `extdata/` trees and the NAND `extdata/` and `sysdata/` trees |
+| `eden` | Switch | no | no | no | `nand/user/save/` plus the profile store under `nand/system/save/` |
+| `lichii` | Switch, Switch 2 (experimental) | no | no | no | `nand/user/save/` plus the profile store under `nand/system/save/`, in Lichii's own data folder |
+| `shadps4` | PlayStation 4 | no | no | no | `home/1000/savedata/` |
+| `rpcs3` | PlayStation 3 | no (a resume state is written at exit) | no | no | `home/00000001/savedata/` and `savestates/` under `dev_hdd0/` |
+| `xemu` | Xbox | no | no | no | extracted from the HDD image into a staging directory |
+| `xenia` | Xbox 360 | no | no | no | `content/` under `XENIA_DATA_DIR` |
+| `scummvm` | LucasArts and Sierra era adventure games | yes, over the Global Main Menu | no | no | `saves/` under `SCUMMVM_DATA_DIR` |
+| `flycast` | Sega Dreamcast | no (a resume state is written at exit) | no | no | the flat `$XDG_DATA_HOME/flycast` (VMU saves and the savestate) |
+| `desktop` | the webstation desktop itself | no | no | no | none |
+
+The "Game swap" column is the status response's `supports_game_swap`:
+whether the running game can be [swapped for another](/docs/api/swap)
+without ending the room. It needs save states. It's on for RetroArch (on
+every core that saves states) and PCSX2, and off for everything else.
+"Pending QA" means the flag is on but the live save-integrity check for
+that emulator is still open.
 
 The "Save states" column above is what the broker's status response reports
 as `supports_states`. When it's off, the emulator can't save or load state
@@ -692,10 +699,11 @@ window never appears, the game just keeps running at its own native size
 instead of the launch failing outright. One thing it doesn't remove is the
 window's title bar, since nothing in the container image is able to (the
 xdotool version shipped, 3.2016, has no window-state command, and there's no
-wmctrl either; a labwc window rule could do it, but isn't set up).
-ScummVM's own `window_maximized` setting isn't used either, since labwc, the
-window manager here, leaves the window at its own size regardless, so that
-setting wouldn't fill anything. The broker also pins `gfx_mode=surfacesdl`
+wmctrl either; only a window rule or maximize policy in the session's window
+manager could). ScummVM's own `window_maximized` setting isn't used either,
+since the window manager isn't guaranteed to honor it (labwc, in older images,
+left the window at its own size regardless), so it can't be relied on to fill
+anything. The broker also pins `gfx_mode=surfacesdl`
 instead of ScummVM's OpenGL renderer, because the OpenGL renderer scales
 mouse coordinates through a call (`SDL_GL_GetDrawableSize`) that only means
 anything inside a real OpenGL window. Against the stream's injected absolute
@@ -706,8 +714,8 @@ the broker's simulated key presses have an Xwayland window to talk to.
 None of the above fixes one deeper pointer problem that isn't something this
 launcher alone can solve. While a game is running, it holds what's called a
 pointer lock: ScummVM hides the normal mouse cursor and moves (warps) it
-itself. Xwayland emulates that lock, but the desktop's window manager,
-labwc, drops the *absolute* mouse-position updates the browser sends while a
+itself. Xwayland emulates that lock, but the compositor (labwc in older
+images) drops the *absolute* mouse-position updates the browser sends while a
 lock is active. It still forwards relative movement, though, so the result
 is an in-game cursor that freezes in place while clicks still land where you
 click. To work around this, the container image patches selkies' own input

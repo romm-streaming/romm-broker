@@ -23,7 +23,7 @@ Endpoints fall into five groups:
 
 | Group | Caller | Auth |
 | --- | --- | --- |
-| Lifecycle: activate, join, swap-disc | RomM's backend | `X-Broker-Secret` |
+| Lifecycle: activate, join, swap-disc, swap-out, swap-in | RomM's backend | `X-Broker-Secret` |
 | State and archive transfer: save-state, load-state, state-file, state-screenshot, imports, import-spec, exports, memory card, RetroArch core list | RomM's backend | `X-Broker-Secret` |
 | Host actions: invite, exit | the room UI (invite), RomM (exit) | the controller token as `?token=`; exit also accepts the secret |
 | Room: context, the collab websocket | the room UI | a personal token, or an invite token, in the URL |
@@ -39,6 +39,8 @@ work.
 | --- | --- | --- |
 | `POST` | `/api/session/activate` | [Launch a game](/docs/api/activate) |
 | `POST` | `/api/session/swap-disc` | [Launch a game](/docs/api/activate#swap-discs) |
+| `POST` | `/api/session/swap-out` | [Swap games](/docs/api/swap#swap-out) |
+| `POST` | `/api/session/swap-in` | [Swap games](/docs/api/swap#swap-in) |
 | `POST` | `/api/session/join` | [Users and invites](/docs/api/join) |
 | `POST` | `/api/session/invite` | [Users and invites](/docs/api/join#invite-links) |
 | `GET` | `/api/session/context` | [Users and invites](/docs/api/join#the-room) |
