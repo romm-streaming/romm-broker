@@ -1410,6 +1410,27 @@ iframe {
   pointer-events: none;
 }
 
+#game-swap-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.85);
+  color: #e0e0e0;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+  z-index: 600;
+  backdrop-filter: blur(4px);
+}
+
+#game-swap-overlay.failed h2 {
+  color: var(--romm-danger);
+}
+
+#game-swap-overlay.failed .spinner-large {
+  display: none;
+}
+
 .waiting-message h2 {
   margin-top: 20px;
   font-size: 1.5rem;
