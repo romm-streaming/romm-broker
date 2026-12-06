@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.18.0](https://github.com/romm-streaming/romm-broker/compare/v0.17.0...v0.18.0) (2026-12-06)
+
+
+### Features
+
+* **room:** show a switching-game overlay during in-session game swaps ([fe6b2be](https://github.com/romm-streaming/romm-broker/commit/fe6b2be537017d7050061fda6b306d64a2580552))
+
 ## [0.17.0](https://github.com/romm-streaming/romm-broker/compare/v0.16.1...v0.17.0) (2026-12-06)
 
 
