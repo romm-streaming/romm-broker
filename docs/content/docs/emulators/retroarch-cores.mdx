@@ -124,34 +124,114 @@ version.
 
 #### Choosing the core yourself, in RomM's config.yml
 
-Core choices live in RomM's `config.yml`, in the same `platforms:` block as
-every other [core choice](#choosing-a-core). RomM re-reads the file before
-each launch, so an edit applies to the next launch with no restart.
+You only need this when the automatic pick gets a game wrong, for example a
+set FBNeo lists but your romset was built for MAME, or a library built for an
+older MAME. Core choices live in RomM's `config.yml`, under the `platforms:`
+map of the streaming container that serves arcade, the same place as every
+other [core choice](#choosing-a-core). RomM re-reads the file before each
+launch, so an edit applies to the next launch with no restart.
+
+A full example, in context:
 
 ```yaml
-platforms:
-  mame: retroarch:mame2003_plus   # the whole mame/ folder, e.g. a MAME 0.78 library
-  fbneo: retroarch                # fbneo/ on its default, fbneo
-  arcade:
-    emulator: retroarch
-    core_overrides:               # one set at a time, arcade/ only
-      tekken: mame2003_plus
-      mslug: mame
+streaming:
+  enabled: true
+  containers:
+    - host: https://romm.DOMAIN.com/streaming
+      broker_host: http://10.0.1.56:3000
+      protocol: webstation
+      subfolder: /streaming
+      broker_secret: "change-me"
+      platforms:
+        mame: retroarch:mame2003_plus   # every game in mame/, e.g. a MAME 0.78 library
+        fbneo: retroarch                # every game in fbneo/, on its default (fbneo)
+        arcade:
+          emulator: retroarch           # no core: here, so the per-ROM pick stays on
+          core_overrides:               # one game at a time, keyed by romset name
+            tekken: mame2003_plus       # arcade/tekken.zip boots on mame2003_plus
+            mslug: mame                 # arcade/mslug.zip boots on mame instead of fbneo
 ```
 
-- A whole folder: give the platform a core, as `mame:` does above. Every set
-  in it boots on that core.
-- One set: list it under `core_overrides`, keyed by romset name (matched
-  without case). It beats the platform's `core:` and the broker's pick. Sets
-  not listed still follow the pick above. `core_overrides` needs a RomM build
-  with romm-broker#125's RomM side; an older RomM logs a warning and ignores the key.
-- A `core:` on the whole `arcade` platform beats the pick for every set, so
-  leave it off `arcade` to keep the per-ROM pick.
-- The cores you can name, by tier, are listed by
-  [`GET /api/retroarch/cores?platform=<slug>`](#finding-your-options):
-  `fbneo` and `mame` on `arcade`, plus older MAME cores such as
-  `mame2003_plus` as `untested`. A core the platform does not offer answers
-  the usual 422 at activate, naming it.
+There are three ways to choose, from broadest to narrowest:
+
+| You want | Write | Applies to |
+| --- | --- | --- |
+| One core for a whole folder | `mame: retroarch:mame2003_plus` (or the block form with `core:`) | Every game in that folder |
+| The automatic pick on `arcade/` | `arcade: retroarch`, or a block with no `core:` | Each `arcade/` game, by the rules above |
+| One core for one game | an entry under `core_overrides` in the `arcade:` block | Only that game; the rest keep the pick |
+
+##### Setting the core for one game, step by step
+
+1. **Find the romset name.** It is the ROM's file name without its
+   extension, lowercased. The folder it sits in doesn't matter:
+   `arcade/Tekken.zip`, `arcade/tekken.7z` and `arcade/tekken/tekken.zip` are
+   all `tekken`. Use this name as the key, not the game's title. Case doesn't matter:
+   `Tekken` and `tekken` are the same key.
+2. **Check which core it boots today**, and which cores you can choose.
+   The cores route tells you both:
+
+   ```bash
+   curl -H 'X-Broker-Secret: <shared secret>' \
+     'http://localhost:3000/streaming/api/retroarch/cores?platform=arcade&rom=/romm/library/roms/arcade/tekken.zip'
+   ```
+
+   `rom_core` and `rule` in the reply are the core this game boots on with no
+   override and why (`fbneo_list` or `fallback`). `cores` lists every core
+   you can name on `arcade`, with its tier: `fbneo` (default), `mame`
+   (vetted), and older MAME and FBA cores such as `mame2003_plus`,
+   `mame2010` and `fbalpha2012` as `untested`.
+3. **Add the override.** Under the container's `platforms:` map, make
+   `arcade:` a block (`emulator: retroarch`) and add the game under
+   `core_overrides:` as `<romset>: <core>`. If `arcade:` is still the
+   one-line form (`arcade: retroarch`), turn it into the block form first: a
+   one-line value can't hold `core_overrides`.
+4. **Save `config.yml` and launch the game.** No restart of RomM or the
+   broker is needed.
+5. **Check it took.** The broker logs
+   `activate: arcade core mame2003_plus for tekken (rule requested)`.
+   `requested` means the core came from RomM's `config.yml`; `fbneo_list`
+   or `fallback` means your override didn't reach the broker (see below).
+
+To undo it, delete the line. The next launch goes back to the automatic pick.
+
+##### Rules worth knowing
+
+- **Most specific wins.** For an `arcade/` game: its `core_overrides` entry,
+  then a `core:` on the `arcade` platform, then the broker's pick (FBNeo's list,
+  else `mame`), then `fbneo`.
+- **Don't put a `core:` on `arcade` itself** unless you want every arcade
+  game on one core: it switches the per-ROM pick off for all of them.
+  `core_overrides` entries still beat it.
+- **`core_overrides` belongs on `arcade` only.** The `mame/`, `fbneo/` and
+  `fba/` folders always boot one core per folder; to change it, give that
+  platform a core (`mame: retroarch:mame2003_plus`).
+- **Use a core the platform offers.** A name with anything other than
+  lowercase letters, digits and `_` is skipped with a RomM warning naming the
+  game, and that game keeps the pick. A valid name `arcade` doesn't offer
+  fails the launch with a 422 naming the core.
+- **Untested cores launch, with a warning.** See [Tiers](#tiers).
+- **Saves and states follow the core.** After you move a game to another
+  core, its in-game save carries over, but save states made on the old core
+  don't load on the new one (RomM's picker lists only the new core's
+  states). Switching back brings them back. See
+  [Saves and states when switching cores](#saves-and-states-when-switching-cores).
+- **Several containers serving `arcade`** must have the same
+  `core_overrides`, or RomM won't pool them together.
+- **RomM version.** `core_overrides` needs a RomM build with the RomM side of
+  romm-broker#125, which is still in progress. An older RomM logs
+  `unknown option` and ignores the key, so the game keeps the automatic pick.
+  Until then, the one way to put a single game on another core is to move it
+  to the `mame/` folder (RomM 5.5 or newer) and give `mame` the core you want.
+
+##### When the override doesn't seem to work
+
+| What you see | Why | Fix |
+| --- | --- | --- |
+| Log says `rule fbneo_list` or `rule fallback` | RomM didn't send your core: the key doesn't match the romset, the entry sits under another platform, or this RomM predates `core_overrides` | Check the romset name against step 1, check the entry is under `arcade:` on the container that served the launch, and check RomM's log for a warning |
+| RomM logs a warning naming the game | The core name has a character other than lowercase letters, digits or `_` | Fix the spelling, for example `mame2003_plus`, not `MAME 2003-Plus` |
+| The launch fails with a 422 naming the core | `arcade` doesn't offer that core | Pick one from the cores route in step 2 |
+| The game launches on the new core but shows a black screen or exits | The romset doesn't match that core's MAME version | The exit log line names the set, core and rule; pick the core your romset was built for |
+| Your old save states are gone | They belong to the old core | Remove the override to get them back |
 
 The set list is regenerated with `scripts/sync_fbneo_sets.py --write [--ref <sha>]`
 from a pinned libretro/FBNeo commit, recorded in `fbneo_sets.source.json`.
