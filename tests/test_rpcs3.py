@@ -24,6 +24,7 @@ import pytest
 
 from webstation_broker import imports, saves, settings
 from webstation_broker.emulators import pine, rpcs3
+from webstation_broker.emulators.base import EmulatorNotInstalledError, EmulatorNotRunnableError
 
 from .conftest import import_zip, preflight_import, restore_import
 
@@ -1221,6 +1222,36 @@ def test_a_headless_install_writes_into_the_same_data_root(
     rpcs3._run_headless(["--installpkg", str(tmp_path / "title.pkg")], "pkg install")
 
     assert Path(captured["env"]["XDG_CONFIG_HOME"]) / "rpcs3" == rpcs3.DATA_DIR
+
+
+def test_a_headless_install_without_the_binary_is_not_installed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A PKG install with RPCS3 missing raises EmulatorNotInstalledError, not a bare FileNotFoundError."""
+    monkeypatch.setattr(rpcs3, "RPCS3_LOG_PATH", tmp_path / "rpcs3.log")
+    binary = str(tmp_path / "no-such-rpcs3")
+    monkeypatch.setenv("RPCS3_BIN", binary)
+
+    with pytest.raises(EmulatorNotInstalledError) as caught:
+        rpcs3._run_headless(["--installpkg", str(tmp_path / "title.pkg")], "pkg install")
+
+    assert caught.value.binary == binary
+
+
+def test_a_headless_install_with_a_non_executable_binary_is_not_runnable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A PKG install with RPCS3 lacking the exec bit raises EmulatorNotRunnableError."""
+    monkeypatch.setattr(rpcs3, "RPCS3_LOG_PATH", tmp_path / "rpcs3.log")
+    binary = tmp_path / "AppRun"
+    binary.write_text("#!/bin/sh\n")
+    binary.chmod(0o644)
+    monkeypatch.setenv("RPCS3_BIN", str(binary))
+
+    with pytest.raises(EmulatorNotRunnableError) as caught:
+        rpcs3._run_headless(["--installpkg", str(tmp_path / "title.pkg")], "pkg install")
+
+    assert caught.value.binary == str(binary)
 
 
 def test_launch_always_spawns_the_boot_watchdog(

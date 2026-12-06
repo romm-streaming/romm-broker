@@ -21,7 +21,7 @@ from fastapi.testclient import TestClient
 
 from webstation_broker import imports, saves
 from webstation_broker.emulators import retroarch, retroarch_cores
-from webstation_broker.emulators.base import Emulator
+from webstation_broker.emulators.base import Emulator, EmulatorNotInstalledError, EmulatorNotRunnableError
 
 from .conftest import PREFIX, import_zip, preflight_import, restore_import
 from .test_retroarch_cores import info_zip as info_zip_bytes
@@ -4712,6 +4712,64 @@ def test_a_launch_tells_retroarch_which_config_the_broker_read(
 
     cmd = spawned[0]
     assert cmd[cmd.index("--config") + 1] == str(retroarch.RA_CONFIG_PATH)
+
+
+def test_a_launch_without_retroarch_on_path_is_not_installed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A RetroArch binary missing from the launch PATH raises EmulatorNotInstalledError naming it."""
+    spawned: list[list[str]] = []
+    monkeypatch.setattr(retroarch, "RA_CONFIG_PATH", tmp_path / "ra" / "retroarch.cfg")
+    monkeypatch.setattr(retroarch, "_ensure_core", lambda name, source=None: tmp_path / f"{name}.so")
+    monkeypatch.setattr(retroarch, "_ensure_core_info", lambda *a, **k: None)
+    monkeypatch.setattr(retroarch, "_ensure_core_assets", lambda assets: None)
+    monkeypatch.setattr(retroarch, "_ensure_save_links", lambda links: None)
+    monkeypatch.setattr(retroarch, "_write_core_options", lambda options: tmp_path / "core-options.cfg")
+    monkeypatch.setattr(retroarch, "_write_broker_cfg", lambda *a: tmp_path / "broker.cfg")
+    monkeypatch.setattr(retroarch.shutil, "which", lambda binary, path=None: None)
+    monkeypatch.setattr(retroarch.Retroarch, "stop", lambda self: None)
+    monkeypatch.setattr(retroarch.Retroarch, "_spawn_ra", lambda self, cmd, env: spawned.append(cmd))
+    monkeypatch.setenv("RETROARCH_BIN", "retroarch-missing")
+    emu = retroarch.Retroarch()
+    emu.platform = "snes"
+
+    with pytest.raises(EmulatorNotInstalledError) as caught:
+        emu.launch(tmp_path / "game.sfc", None)
+
+    assert caught.value.binary == "retroarch-missing"
+    assert spawned == []
+
+
+def test_spawn_ra_of_a_missing_binary_is_not_installed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """RetroArch's own spawn turns a missing binary into EmulatorNotInstalledError."""
+    monkeypatch.setattr(retroarch.Retroarch, "log_path", tmp_path / "retroarch.log")
+    emu = retroarch.Retroarch()
+    binary = str(tmp_path / "no-such-retroarch")
+
+    with pytest.raises(EmulatorNotInstalledError) as caught:
+        emu._spawn_ra([binary], dict(os.environ))
+
+    assert caught.value.binary == binary
+    assert emu._proc is None
+
+
+def test_spawn_ra_of_a_non_executable_binary_is_not_runnable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """RetroArch's own spawn turns a binary without the exec bit into EmulatorNotRunnableError."""
+    monkeypatch.setattr(retroarch.Retroarch, "log_path", tmp_path / "retroarch.log")
+    binary = tmp_path / "retroarch"
+    binary.write_text("#!/bin/sh\n")
+    binary.chmod(0o644)
+    emu = retroarch.Retroarch()
+
+    with pytest.raises(EmulatorNotRunnableError) as caught:
+        emu._spawn_ra([str(binary)], dict(os.environ))
+
+    assert caught.value.binary == str(binary)
+    assert emu._proc is None
 
 
 def test_a_launch_links_save_paths_and_pins_core_options(

@@ -80,7 +80,15 @@ import httpx
 
 from .. import firmware, imports, settings
 from . import arcade_cores, extraction_cache, retroarch_cores, rom_cache, wii_nand
-from .base import Emulator, _record_pid, base_launch_env, disc_number, xdg_config_dir
+from .base import (
+    Emulator,
+    EmulatorNotInstalledError,
+    _record_pid,
+    base_launch_env,
+    disc_number,
+    raise_spawn_error,
+    xdg_config_dir,
+)
 from .retroarch_cores import safe_dir_name
 
 log = logging.getLogger(__name__)
@@ -3319,6 +3327,10 @@ class Retroarch(Emulator):
         Args:
             cmd: The argv to run.
             env: The environment to run it in.
+
+        Raises:
+            EmulatorNotInstalledError: When the binary in `cmd` does not exist.
+            EmulatorNotRunnableError: When the binary exists but cannot be executed.
         """
         log_fh = None
         try:
@@ -3343,6 +3355,9 @@ class Retroarch(Emulator):
                 stderr=log_fh if log_fh else subprocess.DEVNULL,
                 start_new_session=True,
             )
+        except OSError as exc:
+            raise_spawn_error(self.name, cmd[0], exc)
+            raise
         finally:
             if log_fh:
                 log_fh.close()
@@ -3468,8 +3483,9 @@ class Retroarch(Emulator):
             resume_slot: The slot to load once the game is running, or None.
 
         Raises:
-            RuntimeError: When `platform` has no core mapped, or the
-                RetroArch binary (`RETROARCH_BIN`) is not on `PATH`.
+            RuntimeError: When `platform` has no core mapped.
+            EmulatorNotInstalledError: When the RetroArch binary
+                (`RETROARCH_BIN`) is not on `PATH`.
         """
         self.stop()
         info = self._profile()
@@ -3499,7 +3515,8 @@ class Retroarch(Emulator):
         # launch env appends /usr/games, where the packaged binary lives.
         launch_path = env.get("PATH")
         if "/" not in binary and shutil.which(binary, path=launch_path) is None:
-            raise RuntimeError(f"retroarch binary not found in PATH ({launch_path}): {binary}")
+            log.error("retroarch binary not found in PATH (%s): %s", launch_path, binary)
+            raise EmulatorNotInstalledError(self.name, binary)
 
         rom_path = self._msu1_boot_path(rom_path)
         self._rom_base = rom_path.stem

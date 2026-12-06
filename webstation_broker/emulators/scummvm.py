@@ -41,9 +41,11 @@ injected absolute pointer the game takes clicks while the cursor stops moving.
 Surface SDL has no such path and is ScummVM's own default.
 """
 
+import errno
 import logging
 import os
 import re
+import shutil
 import subprocess
 import time
 from pathlib import Path, PurePosixPath
@@ -52,7 +54,7 @@ from typing import Any, Optional, Union
 
 from .. import imports, settings
 from . import extraction_cache
-from .base import Emulator, base_launch_env
+from .base import Emulator, EmulatorNotInstalledError, EmulatorNotRunnableError, base_launch_env
 from .extraction_cache import ExtractionCache
 
 log = logging.getLogger(__name__)
@@ -1710,6 +1712,10 @@ class Scummvm(Emulator):
             RuntimeError: When no ROM folder was resolved, an archive could
                 not be extracted, or ScummVM detects no game in it.
             RegisteredElsewhere: When another copy of the game holds its target.
+            EmulatorNotInstalledError: When the game needed registering and the
+                ScummVM binary is not there to do it.
+            EmulatorNotRunnableError: When the game needed registering and the
+                ScummVM binary is there but not executable.
         """
         self.stop()
         rom_dir = rom_path or self._rom_dir
@@ -1743,6 +1749,12 @@ class Scummvm(Emulator):
         language = language or gui_language
         target = target_for_path(rom_dir, language) or register_target(rom_dir, language)
         if target is None:
+            # `--add` swallows a missing binary, which would otherwise read as no game here.
+            binary = scummvm_bin()
+            if shutil.which(binary, path=base_launch_env().get("PATH")) is None:
+                if "/" in binary and os.path.isfile(binary):
+                    raise EmulatorNotRunnableError(binary, errno.EACCES)
+                raise EmulatorNotInstalledError(self.name, binary)
             raise RuntimeError(f"scummvm: no detectable game in {rom_dir}")
         self._target = target
 
