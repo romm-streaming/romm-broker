@@ -164,10 +164,12 @@ resized to the display after launch, SDL sees an ordinary resize and scales its
 output into it, letterboxing to keep the game's aspect on its own, and never
 sets the flag that triggers the grab. The cost is the title bar, which no tool
 in this image can remove (xdotool 3.2016 has no `windowstate`, and there is no
-wmctrl); a labwc window rule in the image would.
+wmctrl); only a window rule or maximize policy in the session's window manager
+would.
 
-`window_maximized` is deliberately not used either: labwc leaves the window at
-its own size regardless, so it fills nothing.
+`window_maximized` is deliberately not used either: the window manager is not
+guaranteed to honour it (labwc, in older images, left the window at its own
+size regardless), so it cannot be relied on to fill anything.
 """
 
 FILL_SCREEN_WAIT = float(os.environ.get("SCUMMVM_FILL_SCREEN_WAIT", "10"))

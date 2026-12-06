@@ -18,7 +18,7 @@ are in seconds.
 | --- | --- | --- |
 | `XDOTOOL_BIN` | `xdotool` | The xdotool used to send hotkeys and window commands to Dolphin, PPSSPP, Flycast, RPCS3 and ScummVM. |
 | `XDG_RUNTIME_DIR` | `/config/.XDG` | Where PCSX2's PINE socket (`pcsx2.sock`) is looked for. |
-| `DESKTOP_BIN` | `selkies-desktop` | What the `desktop` type launches. Unused where selkies runs the desktop itself. |
+| `DESKTOP_BIN` | `selkies-desktop` | What the `desktop` type launches on images whose selkies has no session mode API (before 2.3.0). Unused from selkies 2.3.0 on, where the broker switches selkies' built-in window manager into desktop mode instead. |
 | `DESKTOP_STOP_WAIT` | `15` | SIGTERM grace before SIGKILL for the desktop session, and for every app left open on it. Longer than the base 5 s because it is mostly spent on those apps writing their config and save data on the way out. |
 
 ## PCSX2
