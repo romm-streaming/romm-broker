@@ -543,8 +543,10 @@ def test_launch_failure_log_names_the_set(
         raise RuntimeError("core failed to load content")
 
     monkeypatch.setattr(retroarch.Retroarch, "launch", boom)
-    with caplog.at_level(logging.ERROR), pytest.raises(RuntimeError):
-        _activate(client, broker_dirs["roms"], MAME_ONLY)
+    with caplog.at_level(logging.ERROR):
+        response = _activate(client, broker_dirs["roms"], MAME_ONLY)
+    assert response.status_code == 500
+    assert response.json()["detail"]["error"] == "emulator_launch_failed"
     assert f"launch failed (set {MAME_ONLY}, core mame, picked by fallback)" in caplog.text
 
 

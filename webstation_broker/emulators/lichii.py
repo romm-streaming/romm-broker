@@ -45,7 +45,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Optional, Union
 
 from .. import imports
-from .base import Emulator, base_launch_env, xdg_config_dir, xdg_data_dir
+from .base import Emulator, ImportPendingError, base_launch_env, xdg_config_dir, xdg_data_dir
 
 log = logging.getLogger(__name__)
 
@@ -261,10 +261,6 @@ def _patch_ini() -> None:
     except (OSError, UnicodeDecodeError):
         log.exception("lichii: qt-config.ini patch failed at %s, refusing to launch", INI_PATH)
         raise
-
-
-class ImportPendingError(RuntimeError):
-    """Lichii has an interrupted profile import on record, so the broker will not launch it."""
 
 
 def _mark_import_fresh() -> None:
