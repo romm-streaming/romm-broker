@@ -16,6 +16,17 @@ if [ -z "${SELKIES_MASTER_TOKEN}" ]; then
 fi
 printf "%s" "${SELKIES_MASTER_TOKEN}" > /run/s6/container_environment/SELKIES_MASTER_TOKEN
 
+# the stream is framed by the room, framed by RomM; frame-ancestors checks every
+# ancestor, so follow the room's policy (unset or empty here: s6-envdir drops empty)
+if [ -z "${SELKIES_FRAME_ANCESTORS}" ]; then
+  if [ -n "${BROKER_FRAME_ANCESTORS//[[:space:]]/}" ]; then
+    SELKIES_FRAME_ANCESTORS="'self' ${BROKER_FRAME_ANCESTORS}"
+  else
+    SELKIES_FRAME_ANCESTORS="*"
+  fi
+fi
+printf "%s" "${SELKIES_FRAME_ANCESTORS}" > /run/s6/container_environment/SELKIES_FRAME_ANCESTORS
+
 # handle subfolder pathing
 SFOLDER="${SUBFOLDER:-/streaming/}"
 SFOLDER="/${SFOLDER#/}"
