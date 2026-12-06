@@ -120,8 +120,11 @@ _SD_ROOTS = ("Nintendo", "sdmc")
 _HOMEBREW_ROOTS = (("JKSV",), ("Checkpoint",), ("switch", "JKSV"), ("switch", "Checkpoint"))
 """Where the homebrew save managers put a backup; none of them records the space or profile."""
 
-ROM_EXTENSIONS = (".xci", ".nsp", ".nca", ".nro")
-"""Formats Lichii's loader boots directly, best first; a folder holding several picks by this order."""
+ROM_EXTENSIONS = (".nup", ".xci", ".nsp", ".nca", ".nro")
+"""Formats Lichii's loader boots directly, best first; a folder holding several picks by this order.
+
+A `.nup` leads: a Lichii NUP package is the base game with its newest update already merged.
+"""
 _ROM_SEARCH_GLOBS = ("*", "*/*")
 """Glob patterns a ROM folder is searched with, one level of wrapper folder deep."""
 _ADDON_RE = re.compile(r"(?:^|[^a-z0-9])(?:update|upd|dlc|patch)(?:[^a-z0-9]|$)", re.IGNORECASE)
@@ -152,7 +155,8 @@ def _pick_rom_file(candidates: Iterable[Path], base: Path) -> Optional[Path]:
     """Pick the best bootable file among `candidates`.
 
     Hidden files, non-files and anything resolving outside `ROM_ROOT` are
-    skipped. Ranking prefers base games over updates and DLC, then the
+    skipped. Ranking prefers base games over updates and DLC (a `.nup` is
+    never an add-on, since it carries its update merged in), then the
     `ROM_EXTENSIONS` order, then the shallowest path, then the lowercased name.
 
     Args:
@@ -179,7 +183,10 @@ def _pick_rom_file(candidates: Iterable[Path], base: Path) -> Optional[Path]:
             continue
         if not real.is_relative_to(ROM_ROOT):
             continue
-        is_addon = 1 if _ADDON_RE.search(str(rel)) else 0
+        if ext == ".nup":
+            is_addon = 0
+        else:
+            is_addon = 1 if _ADDON_RE.search(str(rel)) else 0
         ranked.append(
             (is_addon, ROM_EXTENSIONS.index(ext), len(rel.parts), p.name.lower(), real)
         )
