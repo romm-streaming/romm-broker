@@ -328,6 +328,26 @@ def test_an_interrupted_import_spells_out_the_recovery_step(
     assert "\u2014" not in message
 
 
+def test_an_interrupted_import_also_shows_the_delete_command(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    config_home: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After the Lichii steps, the message names the files to delete by hand and warns about the journal."""
+    state_dir = Path("/config/.local/share/lichii.migration")
+    pending = base.ImportPendingError("interrupted import", state_dir=state_dir)
+    monkeypatch.setattr(FakeEmulator, "launch", _launch_raising(pending))
+
+    message = _activate(client, broker_dirs).json()["detail"]["message"]
+
+    command = f"rm -f {state_dir / 'pending'} {state_dir / 'journal'}"
+    assert command in message
+    assert message.index("Retry") < message.index(command)
+    assert "discards the recovery journal" in message
+
+
 def test_a_missing_binary_names_the_binary(
     client: TestClient,
     broker_dirs: dict[str, Path],

@@ -169,6 +169,19 @@ prompt again; pick **Start fresh** (or **Import**). Then launch the game from
 RomM again. Lichii has no way to discard a pending import without recovering
 it first, and **Close** only postpones the question.
 
+If you never had an older profile you care about, you can delete the import
+record instead and skip the desktop:
+
+```bash
+docker exec <container> rm -f \
+  /config/.local/share/lichii.migration/pending \
+  /config/.local/share/lichii.migration/journal
+```
+
+This throws away the journal Lichii recovers half-moved files from, so only
+do it if you do not need that profile. The next game launch records
+**Start fresh** on its own.
+
 Which emulator runs a platform's games is set per platform in RomM's
 `config.yml`, the same as for every other emulator; players don't pick it.
 
