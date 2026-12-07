@@ -279,7 +279,7 @@ together.
 | --- | --- | --- |
 | `FLYCAST_BIN` | `/opt/flycast/AppRun` | Flycast binary. |
 | `FLYCAST_LOG_PATH` | `/config/flycast.log` | Where Flycast's stdout/stderr is captured. |
-| `FLYCAST_STOP_WAIT` | `20` | How long the Alt+F4 close request gets before escalating to a SIGTERM that Flycast has no handler for, and which skips the save entirely. |
+| `FLYCAST_STOP_WAIT` | `20` | How long the window close request gets before escalating to a SIGTERM that Flycast has no handler for, and which skips the save entirely. |
 | `FLYCAST_STATE_WAIT` | `30.0` | How long the save state written at shutdown has to land on disk. |
 | `FLYCAST_STATE_STABLE` | `1.5` | How long a state's size and mtime must both hold still before it counts as written. |
 
