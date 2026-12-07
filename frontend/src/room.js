@@ -10,6 +10,7 @@ import {
 import { showsMenuButton, toggleEmulatorMenu } from './emulatorMenu.js';
 import { showsResetButton, requestCoreOptionsReset } from './coreOptionsReset.js';
 import { slotsOf } from './gamepadSlots.js';
+import { seatTokenRejected, shouldProbeToken } from './seatToken.js';
 import { createSwapGeneration, renderSwapView, swapViewForMessage, swapViewForPhase } from './gameSwap.js';
 import {
     BUTTONS as REMAP_BUTTONS,
@@ -1386,6 +1387,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     let ws;
     let reconnectTimer = null;
     let reconnectAttempts = 0;
+    let socketOpened = false;
     let sessionEnded = false;
     const MAX_RECONNECT_ATTEMPTS = 8;
     let username = localStorage.getItem('collab_username');
@@ -2520,6 +2522,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     };
 
     const connectWebSocket = () => {
+        socketOpened = false;
         const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
         // Base-relative so the SUBFOLDER prefix carries through.
         const basePath = new URL('.', window.location.href).pathname;
@@ -2546,6 +2549,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             ws.onopen = () => {
                 console.log('[WS] Collaboration WebSocket connected.');
                 reconnectAttempts = 0;
+                socketOpened = true;
                 adoptSocketWorker();
                 // A swap may have finished while the socket was closed.
                 refreshGameContext();
@@ -2770,9 +2774,26 @@ document.addEventListener('DOMContentLoaded', async () => {
                     handleControllerDisconnect();
                     return;
                 }
-                reconnectAttempts += 1;
-                const delay = Math.min(1000 * 2 ** (reconnectAttempts - 1), 10000);
-                reconnectTimer = setTimeout(connectWebSocket, delay);
+                const scheduleReconnect = () => {
+                    reconnectAttempts += 1;
+                    const delay = Math.min(1000 * 2 ** (reconnectAttempts - 1), 10000);
+                    reconnectTimer = setTimeout(connectWebSocket, delay);
+                };
+                // A handshake 403 surfaces as 1006, same as a blip. The seat token is per
+                // boot, so one the broker no longer knows can never open again.
+                if (shouldProbeToken(socketOpened, event.code, sessionEnded)) {
+                    seatTokenRejected(COLLAB_DATA.userToken).then((rejected) => {
+                        if (sessionEnded) return;
+                        if (rejected) {
+                            document.getElementById('disconnection-detail').textContent = t('disconnect.relaunch');
+                            handleControllerDisconnect();
+                        } else {
+                            scheduleReconnect();
+                        }
+                    });
+                    return;
+                }
+                scheduleReconnect();
             };
             ws.onerror = (err) => console.error('[WS] WebSocket error:', err);
         }

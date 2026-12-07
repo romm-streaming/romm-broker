@@ -117,6 +117,7 @@ const en = {
     disconnect: {
         title: 'Disconnected',
         message: 'The session has ended.',
+        relaunch: 'This session has ended. Relaunch the game from RomM.',
     },
     waiting: {
         title: 'Controller is Away',
