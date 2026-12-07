@@ -787,6 +787,57 @@ def test_a_state_route_with_no_session_is_a_conflict(client: TestClient) -> None
     assert client.post(f"{API}/session/save-state", json={"slot": 1}).status_code == 409
 
 
+@pytest.mark.parametrize("path", ["state-file", "state-screenshot"])
+def test_a_state_read_with_no_live_or_retired_session_is_not_found(
+    client: TestClient, path: str
+) -> None:
+    """A fresh broker has nothing to read, which is a 404 rather than a conflict.
+
+    RomM treats 404 as the normal "nothing here" answer and logs anything else,
+    so a 409 here made every pull after a broker restart look like an error.
+    """
+    assert session.current_game() is None
+    assert session.LAST_EXIT is None
+
+    response = client.get(f"{API}/session/{path}", params={"slot": 10})
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "no session to read a state from"}
+
+
+@pytest.mark.parametrize("path", ["state-file", "state-screenshot"])
+def test_a_state_read_with_no_session_still_stands_off_a_held_lock(
+    client: TestClient, path: str
+) -> None:
+    """Lock contention stays a 409 even when there is no session to read from."""
+    assert api._SESSION_LOCK.acquire(blocking=False)
+    try:
+        response = client.get(f"{API}/session/{path}", params={"slot": 10})
+    finally:
+        api._SESSION_LOCK.release()
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "another session operation is in progress"
+
+
+@pytest.mark.parametrize("path", ["state-file", "state-screenshot"])
+@pytest.mark.parametrize(("presented", "expected"), [(None, 403), ("wrong", 403), ("s3cret", 404)])
+def test_a_state_read_with_no_session_checks_the_secret_first(
+    secret_client: TestClient, path: str, presented: Optional[str], expected: int
+) -> None:
+    """A missing or bad secret is a 403 before the missing session is looked at.
+
+    With the right secret the same request gets the "nothing to read" 404.
+    """
+    headers = {} if presented is None else {"X-Broker-Secret": presented}
+
+    response = secret_client.get(f"{API}/session/{path}", params={"slot": 10}, headers=headers)
+
+    assert response.status_code == expected
+    if expected == 404:
+        assert response.json() == {"detail": "no session to read a state from"}
+
+
 def test_a_state_route_refuses_a_slot_outside_the_accepted_range(
     client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator]
 ) -> None:
@@ -2884,6 +2935,7 @@ def test_an_oversized_card_push_is_refused_without_keeping_the_body(
         ("post", "session/load-state", {"json": {"slot": 0}}),
         ("post", "session/exit", {}),
         ("get", "session/state-file", {}),
+        ("get", "session/state-screenshot", {}),
         ("put", "session/state-file", {"params": {"filename": "GAME.03.p2s"}, "content": b"x"}),
     ],
 )

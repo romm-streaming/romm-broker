@@ -65,7 +65,9 @@ explorer at `<SUBFOLDER>/docs`.
 ## Conventions
 
 - **Status codes carry meaning.** `409` is "there is no session" (or "there
-  already is one" on activate). `400` is "the running emulator cannot do
+  already is one" on activate). The state-file and state-screenshot reads
+  are the exception: with no live or exited session to read from they answer
+  `404`, the same as an empty slot. `400` is "the running emulator cannot do
   that", for example a state route on an emulator without save states. `413`
   is a body over a configured ceiling. `422` is a payload the broker could not
   act on.
