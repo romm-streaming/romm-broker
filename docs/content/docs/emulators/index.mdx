@@ -557,8 +557,10 @@ has to exist first.
 
 Flycast has no control socket and doesn't respond to SIGTERM either, so the
 only way to shut it down cleanly is a graceful window-close request: the
-broker switches focus to Flycast's own window and sends Alt+F4, the same
-shortcut a player would use. That reaches Flycast's own quit handling, and
+broker sends Flycast's own window the same close request a window manager's
+close button sends (WM_DELETE_WINDOW), so it works whether or not the
+desktop's keyboard shortcuts are turned off. Alt+F4 is only a fallback for
+when that request can't be sent. That reaches Flycast's own quit handling, and
 it's the only moment a save state gets written
 ([`FLYCAST_STOP_WAIT`](/docs/configuration/emulators#flycast) gives it that
 window of time before the broker escalates to a SIGTERM, which skips the

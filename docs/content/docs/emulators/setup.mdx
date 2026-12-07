@@ -451,8 +451,8 @@ A RetroArch core also covers Dreamcast (`dc` defaults to it) for anyone who
 prefers RetroArch's shared save-state menu and hotkeys. Standalone Flycast
 has no control socket (a direct channel for the broker to send it commands)
 and no SIGTERM handler (the standard shutdown signal), so the only way the
-broker can ask it to shut down cleanly is by sending an Alt+F4 keypress into
-its window. That's also the only moment it writes a save state. That means,
+broker can ask it to shut down cleanly is by asking its window to close, the
+way a window manager's close button does. That's also the only moment it writes a save state. That means,
 like DuckStation, there's no mid-session save or load: a launch resumes from
 whatever state was written on the previous clean exit, and the current
 session's state gets written once, on exit. Use standalone Flycast for its

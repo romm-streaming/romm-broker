@@ -336,7 +336,7 @@ def test_a_resume_state_that_cannot_be_stat_ed_is_not_loaded_and_is_logged(
     assert "could not check the resume state" in caplog.text
 
 
-# ── _window (title match confirmed by owning pid) ──────────────────────────
+# ── _window (class, then title, match confirmed by owning pid) ─────────────
 
 
 class _FakeProc:
@@ -367,13 +367,91 @@ def test_window_is_none_when_nothing_is_running() -> None:
     assert emu._window() is None
 
 
-def test_window_is_none_when_the_title_search_fails(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A failed title search yields no window."""
+def test_window_is_none_when_both_searches_fail(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """When the class and title searches both fail, no window is returned."""
     emu = flycast.Flycast()
-    emu._proc = _FakeProc()
-    monkeypatch.setattr(flycast.Flycast, "_xdotool", lambda self, *a: None)
+    emu._proc = _FakeProc(pid=4242)
+    calls = []
 
-    assert emu._window() is None
+    def fake_xdotool(self: flycast.Flycast, *args: str) -> Optional[str]:
+        calls.append(args)
+        return None
+
+    monkeypatch.setattr(flycast.Flycast, "_xdotool", fake_xdotool)
+
+    with caplog.at_level("WARNING"):
+        assert emu._window() is None
+
+    assert calls == [("search", "--class", "flycast"), ("search", "--name", "^Flycast")]
+    assert "no flycast window found for pid 4242" in caplog.text
+
+
+def test_window_searches_by_class_first_and_skips_the_title_search_on_a_hit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pid-confirmed WM_CLASS hit is returned without running the title search."""
+    emu = flycast.Flycast()
+    emu._proc = _FakeProc(pid=4242)
+    calls = []
+
+    def fake_xdotool(self: flycast.Flycast, *args: str) -> Optional[str]:
+        calls.append(args)
+        if args == ("search", "--class", "flycast"):
+            return "0x600007\n"
+        if args == ("getwindowpid", "0x600007"):
+            return "4242\n"
+        raise AssertionError(f"unexpected xdotool call: {args}")
+
+    monkeypatch.setattr(flycast.Flycast, "_xdotool", fake_xdotool)
+
+    assert emu._window() == "0x600007"
+    assert ("search", "--name", "^Flycast") not in calls
+
+
+def test_window_falls_back_to_the_title_search_when_the_class_search_finds_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An empty class search falls back to the title search, still pid-confirmed."""
+    emu = flycast.Flycast()
+    emu._proc = _FakeProc(pid=4242)
+
+    def fake_xdotool(self: flycast.Flycast, *args: str) -> Optional[str]:
+        if args == ("search", "--class", "flycast"):
+            return None
+        if args == ("search", "--name", "^Flycast"):
+            return "333\n"
+        if args == ("getwindowpid", "333"):
+            return "4242\n"
+        raise AssertionError(f"unexpected xdotool call: {args}")
+
+    monkeypatch.setattr(flycast.Flycast, "_xdotool", fake_xdotool)
+
+    assert emu._window() == "333"
+
+
+def test_window_falls_back_to_the_title_search_when_no_class_hit_matches_the_pid(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Class hits owned by other pids do not stop the title search from running."""
+    emu = flycast.Flycast()
+    emu._proc = _FakeProc(pid=4242)
+
+    def fake_xdotool(self: flycast.Flycast, *args: str) -> Optional[str]:
+        if args == ("search", "--class", "flycast"):
+            return "111\n"
+        if args == ("getwindowpid", "111"):
+            return "9999\n"
+        if args == ("search", "--name", "^Flycast"):
+            return "222\n"
+        if args == ("getwindowpid", "222"):
+            return "4242\n"
+        raise AssertionError(f"unexpected xdotool call: {args}")
+
+    monkeypatch.setattr(flycast.Flycast, "_xdotool", fake_xdotool)
+
+    assert emu._window() == "222"
 
 
 def test_window_returns_the_id_whose_pid_matches_the_launched_process(
@@ -399,10 +477,10 @@ def test_window_returns_the_id_whose_pid_matches_the_launched_process(
     assert emu._window() == "222"
 
 
-def test_window_ignores_a_title_match_owned_by_a_different_pid(
+def test_window_ignores_a_match_owned_by_a_different_pid(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A title match owned by a different pid is skipped, not returned."""
+    """A class or title match owned by a different pid is skipped, not returned."""
     emu = flycast.Flycast()
     emu._proc = _FakeProc(pid=4242)
 
@@ -421,19 +499,20 @@ def test_window_ignores_a_title_match_owned_by_a_different_pid(
     assert "no flycast window found for pid 4242" in caplog.text
 
 
-# ── stop (Alt+F4 close request, then SIGTERM escalation) ───────────────────
+# ── stop (WM_DELETE_WINDOW or Alt+F4 close request, then SIGTERM escalation) ───────────────────
 
 
-def test_stop_activates_the_window_and_sends_alt_f4_then_waits_for_exit(
+def test_stop_falls_back_to_alt_f4_when_wm_delete_cannot_be_sent(
     monkeypatch: pytest.MonkeyPatch, pid_record: Path
 ) -> None:
-    """A successful Alt+F4 close request waits for exit without escalating."""
+    """When the helper fails, Alt+F4 is sent and a clean exit still skips escalation."""
     escalated = []
     monkeypatch.setattr(base.Emulator, "stop", lambda self: escalated.append(True))
     emu = flycast.Flycast()
     proc = _FakeProc()
     emu._proc = proc
     monkeypatch.setattr(emu, "_window", lambda: "12345")
+    monkeypatch.setattr(emu, "_send_wm_delete", lambda win_id: False)
     calls = []
 
     def fake_xdotool(self: flycast.Flycast, *args: str) -> Optional[str]:
@@ -463,6 +542,7 @@ def test_stop_sends_alt_f4_once_the_emulator_window_is_confirmed_focused(
     emu = flycast.Flycast()
     emu._proc = _FakeProc()
     monkeypatch.setattr(emu, "_window", lambda: "12345")
+    monkeypatch.setattr(emu, "_send_wm_delete", lambda win_id: False)
     calls = []
 
     def fake_xdotool(self: flycast.Flycast, *args: str) -> Optional[str]:
@@ -485,6 +565,7 @@ def test_stop_skips_alt_f4_when_another_window_holds_the_focus(
     emu = flycast.Flycast()
     emu._proc = _FakeProc()
     monkeypatch.setattr(emu, "_window", lambda: "12345")
+    monkeypatch.setattr(emu, "_send_wm_delete", lambda win_id: False)
     calls = []
 
     def fake_xdotool(self: flycast.Flycast, *args: str) -> Optional[str]:
@@ -521,6 +602,7 @@ def test_stop_falls_back_to_sigterm_when_the_activate_fails(monkeypatch: pytest.
     emu = flycast.Flycast()
     emu._proc = _FakeProc()
     monkeypatch.setattr(emu, "_window", lambda: "12345")
+    monkeypatch.setattr(emu, "_send_wm_delete", lambda win_id: False)
     calls = []
 
     def fake_xdotool(self: flycast.Flycast, *args: str) -> Optional[str]:
@@ -544,11 +626,110 @@ def test_stop_falls_back_to_sigterm_when_the_process_never_exits(monkeypatch: py
     proc.wait_exc = subprocess.TimeoutExpired(cmd="flycast", timeout=emu.term_timeout)
     emu._proc = proc
     monkeypatch.setattr(emu, "_window", lambda: "12345")
+    monkeypatch.setattr(emu, "_send_wm_delete", lambda win_id: False)
     monkeypatch.setattr(flycast.Flycast, "_xdotool", lambda self, *a: "")
 
     emu.stop()
 
     assert escalated == [True]
+
+
+def test_stop_sends_wm_delete_and_skips_alt_f4_when_it_is_sent(
+    monkeypatch: pytest.MonkeyPatch, pid_record: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A sent WM_DELETE_WINDOW is the whole close request: no activate, no Alt+F4, no escalation."""
+    escalated = []
+    monkeypatch.setattr(base.Emulator, "stop", lambda self: escalated.append(True))
+    emu = flycast.Flycast()
+    proc = _FakeProc()
+    emu._proc = proc
+    monkeypatch.setattr(emu, "_window", lambda: "0x600007")
+    sent = []
+    monkeypatch.setattr(emu, "_send_wm_delete", lambda win_id: sent.append(win_id) or True)
+    xdotool_calls = []
+    monkeypatch.setattr(flycast.Flycast, "_xdotool", lambda self, *a: xdotool_calls.append(a) or "")
+
+    with caplog.at_level("INFO"):
+        emu.stop()
+
+    assert sent == ["0x600007"]
+    assert xdotool_calls == []
+    assert proc.wait_calls == [emu.term_timeout]
+    assert escalated == []
+    assert emu._proc is None
+    assert "exited gracefully after a close request" in caplog.text
+
+
+def test_stop_escalates_when_neither_close_request_can_be_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed helper plus a failed Alt+F4 goes straight to SIGTERM without waiting."""
+    escalated = []
+    monkeypatch.setattr(base.Emulator, "stop", lambda self: escalated.append(True))
+    emu = flycast.Flycast()
+    proc = _FakeProc()
+    emu._proc = proc
+    monkeypatch.setattr(emu, "_window", lambda: "12345")
+    monkeypatch.setattr(emu, "_send_wm_delete", lambda win_id: False)
+    monkeypatch.setattr(flycast.Flycast, "_xdotool", lambda self, *a: None)
+
+    emu.stop()
+
+    assert proc.wait_calls == []
+    assert escalated == [True]
+
+
+class _FakeRun:
+    """Stands in for subprocess.run, recording the call and returning a fixed result."""
+
+    def __init__(self, returncode: int = 0, stderr: str = "", exc: Optional[BaseException] = None) -> None:
+        self.returncode = returncode
+        self.stderr = stderr
+        self.exc = exc
+        self.calls: list[tuple[list[str], dict]] = []
+
+    def __call__(self, cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        self.calls.append((cmd, kwargs))
+        if self.exc is not None:
+            raise self.exc
+        return subprocess.CompletedProcess(cmd, self.returncode, "", self.stderr)
+
+
+def test_send_wm_delete_runs_the_helper_isolated_with_the_session_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The helper runs as its own isolated python process, against the session display."""
+    fake = _FakeRun()
+    monkeypatch.setattr(flycast.subprocess, "run", fake)
+    monkeypatch.setattr(flycast, "base_launch_env", lambda: {"DISPLAY": ":0"})
+
+    assert flycast.Flycast()._send_wm_delete("0x600007") is True
+
+    cmd, kwargs = fake.calls[0]
+    assert cmd == [flycast.sys.executable, "-I", str(flycast._X11_CLOSE), "0x600007"]
+    assert flycast._X11_CLOSE.name == "x11_close.py"
+    assert flycast._X11_CLOSE.is_file()
+    assert kwargs["env"] == {"DISPLAY": ":0"}
+    assert kwargs["timeout"] == 10
+
+
+@pytest.mark.parametrize(
+    "fake",
+    [
+        _FakeRun(returncode=1, stderr="cannot open the X display"),
+        _FakeRun(exc=OSError("no python")),
+        _FakeRun(exc=subprocess.TimeoutExpired(cmd="x11_close", timeout=10)),
+    ],
+    ids=["nonzero-exit", "oserror", "timeout"],
+)
+def test_send_wm_delete_reports_failure(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, fake: _FakeRun
+) -> None:
+    """A helper that fails, cannot start or hangs reports False with a warning, never raises."""
+    monkeypatch.setattr(flycast.subprocess, "run", fake)
+
+    with caplog.at_level("WARNING"):
+        assert flycast.Flycast()._send_wm_delete("0x600007") is False
+
+    assert "WM_DELETE_WINDOW to 0x600007 failed" in caplog.text
 
 
 def test_stop_is_a_no_op_when_nothing_is_running() -> None:
