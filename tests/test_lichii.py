@@ -528,6 +528,16 @@ def test_an_interrupted_import_refuses_the_launch(
     assert any("refusing to launch" in r.getMessage() for r in caplog.records)
 
 
+def test_an_interrupted_import_names_its_record_directory(import_state_dir: Path) -> None:
+    """The refusal carries the record directory, so the API can name the files to delete."""
+    _touch(import_state_dir / "journal")
+
+    with pytest.raises(lichii.ImportPendingError) as raised:
+        lichii._mark_import_fresh()
+
+    assert raised.value.state_dir == import_state_dir
+
+
 def test_an_interrupted_import_wins_over_a_fresh_marker(import_state_dir: Path) -> None:
     """Lichii itself reads `pending` before `fresh`, so the broker refuses too."""
     _touch(import_state_dir / "fresh")
