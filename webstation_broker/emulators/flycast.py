@@ -12,16 +12,15 @@ Getting a real SDL_QUIT out of it takes more than an xdotool window-close
 command: `windowclose` is a raw XDestroyWindow, which never reaches SDL's own
 event loop, and `windowquit`'s `_NET_CLOSE_WINDOW` is sent to the root window
 for a window manager to pick up, and the session's compositor has no handler
-for that message, only for its own internal Close action. That action is what
-actually sends a real WM_DELETE_WINDOW to the window, and the only way to
-reach it externally is the same keybind a player would use: Alt+F4, which the
-compositor's default keybinds map to Close (selkies' built-in window manager
-does, unless its keybinds are turned off or rebound; so did labwc in older
-images). `stop()` therefore activates the
-window and sends that keypress, exactly the hotkey-injection shape
-dolphin.py/ppsspp.py already use for their own hotkeys, before falling back
-to the base SIGTERM->SIGKILL, the same graceful-trigger-then-escalate shape
-shadPS4 uses for its IPC STOP command.
+for that message. What a window manager's Close action really sends is a
+WM_PROTOCOLS ClientMessage carrying WM_DELETE_WINDOW, straight to the window,
+so `stop()` sends exactly that itself, through the small libX11 helper in
+`x11_close`. It needs no focus and no compositor keybind, so it also works
+with selkies' keybinds turned off (`HARDEN_KEYBINDS=true`). Alt+F4 through
+XTEST stays as a fallback for when the helper cannot run; on webstation 2.3.0
+it did not close flycast even with the default keybinds (HOM-2118). After the
+close request comes the base SIGTERM->SIGKILL escalation, the same
+graceful-trigger-then-escalate shape shadPS4 uses for its IPC STOP command.
 
 Everything the broker needs (auto-load, auto-save, slot, fullscreen) rides
 `-config section:key=value` transient overrides on the command line rather
@@ -62,6 +61,7 @@ import os
 import re
 import stat
 import subprocess
+import sys
 import time
 from pathlib import Path, PurePosixPath
 from typing import Optional, Union
@@ -93,11 +93,14 @@ ROM_EXTENSIONS = (".chd", ".gdi", ".cdi", ".cue", ".elf")
 _ROM_SEARCH_GLOBS = ("*", "*/*")
 
 _XDOTOOL = os.environ.get("XDOTOOL_BIN", "xdotool")
-# SDL_CreateWindow("Flycast", ...) at boot; SDL_SetWindowTitle appends
-# " - <game title>" once content loads. Matched by title rather than WM
-# class since the AppImage's real argv[0] (and so its default X11 class)
-# isn't something the broker can pin down from source alone.
-_WINDOW_TITLE_RE = "^Flycast"
+_X11_CLOSE = Path(__file__).with_name("x11_close.py")
+"""The WM_DELETE_WINDOW helper `_close_request` runs as its own process."""
+# Window lookups, tried in order. The WM_CLASS search comes first: on the
+# webstation 2.3.0 image (Xwayland under selkies-wm) the window's WM_CLASS is
+# "flycast" but `xdotool search --name` matches nothing, even though the title
+# is "Flycast - <game title>" (HOM-2075). The title search stays as a fallback
+# for images where the class differs. Every hit is still confirmed by pid.
+_WINDOW_SEARCHES = (("--class", "flycast"), ("--name", "^Flycast"))
 
 
 def _pick_rom_file(candidates: list[Path], base: Path) -> Optional[Path]:
@@ -572,8 +575,8 @@ def _place_state(
 class Flycast(Emulator):
     """Exit-only Flycast (Sega Dreamcast) launcher.
 
-    Save state is triggered by a graceful window-close request (Alt+F4)
-    rather than a control socket, since Flycast has no other clean shutdown
+    Save state is triggered by a graceful window-close request
+    (WM_DELETE_WINDOW) rather than a control socket, since Flycast has no other clean shutdown
     path; see the module docstring for the full hardware/protocol rationale.
     """
 
@@ -733,33 +736,72 @@ class Flycast(Emulator):
     def _window(self) -> Optional[str]:
         """The window id belonging to this launch's own process, or None.
 
-        Matched by title then confirmed by pid rather than trusting the first
-        title hit, since Alt+F4 acts on whatever id comes back and a stray
-        match would close the wrong thing instead of just failing a hotkey.
+        Searched by WM_CLASS first, then by title (see `_WINDOW_SEARCHES`),
+        and every hit is confirmed by pid rather than trusting the first
+        match, since the close request acts on whatever id comes back and a stray match
+        would close the wrong thing instead of just failing a hotkey. The
+        title search only runs when the class search confirms nothing.
         """
         proc = self._proc
         if proc is None:
             return None
-        out = self._xdotool("search", "--name", _WINDOW_TITLE_RE)
-        if out is None:
-            return None
-        for win_id in out.split():
-            pid = self._xdotool("getwindowpid", win_id)
-            if pid is not None and pid.strip() == str(proc.pid):
-                return win_id
+        for option, pattern in _WINDOW_SEARCHES:
+            out = self._xdotool("search", option, pattern)
+            if out is None:
+                continue
+            for win_id in out.split():
+                pid = self._xdotool("getwindowpid", win_id)
+                if pid is not None and pid.strip() == str(proc.pid):
+                    return win_id
         log.warning("no flycast window found for pid %s", proc.pid)
         return None
 
-    def _close_request(self, win_id: str) -> bool:
+    def _send_wm_delete(self, win_id: str) -> bool:
+        """Send the window a WM_DELETE_WINDOW close request through `x11_close`.
+
+        The helper runs as its own process: Xlib's default error handler exits
+        whatever process hits an X error such as BadWindow, and that must be
+        the helper, not the broker.
+
+        Args:
+            win_id: Window id already confirmed to belong to this launch.
+
+        Returns:
+            True when the helper reported the event sent.
+        """
+        try:
+            result = subprocess.run(
+                [sys.executable, "-I", str(_X11_CLOSE), win_id],
+                env=base_launch_env(),
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            log.warning("WM_DELETE_WINDOW to %s failed: %s", win_id, exc)
+            return False
+        if result.returncode != 0:
+            log.warning(
+                "WM_DELETE_WINDOW to %s failed (exit %s): %s",
+                win_id,
+                result.returncode,
+                result.stderr.strip(),
+            )
+            return False
+        log.info("sent WM_DELETE_WINDOW to %s window %s", self.name, win_id)
+        return True
+
+    def _send_alt_f4(self, win_id: str) -> bool:
         """Activate the emulator's own window and send it Alt+F4.
 
-        The keystroke goes through XTEST (no `key --window`) on purpose:
-        Alt+F4 is a compositor keybind, and the compositor only acts on input that
-        reaches the seat, so a synthetic event delivered straight to the
-        client window would never fire its Close action and flycast would
-        never see SDL_QUIT. XTEST lands on whatever holds focus, so focus is
-        read back and the request is abandoned when a different window owns
-        it, rather than closing something the player did not ask to close.
+        The fallback when WM_DELETE_WINDOW cannot be sent. The keystroke goes
+        through XTEST (no `key --window`) on purpose: Alt+F4 is a compositor
+        keybind, and the compositor only acts on input that reaches the seat.
+        XTEST lands on whatever holds focus, so focus is read back and the
+        request is abandoned when a different window owns it, rather than
+        closing something the player did not ask to close. On webstation 2.3.0
+        this did not close flycast even with the default keybinds (HOM-2118),
+        so it is a best effort only.
 
         Args:
             win_id: Window id already confirmed to belong to this launch.
@@ -782,6 +824,24 @@ class Flycast(Emulator):
         if not active:
             log.debug("could not read the active window, trusting the synced activate of %s", win_id)
         return self._xdotool("key", "--clearmodifiers", "alt+F4") is not None
+
+    def _close_request(self, win_id: str) -> bool:
+        """Ask the emulator's own window to close, the way a window manager would.
+
+        WM_DELETE_WINDOW goes straight to the window, so it needs neither focus
+        nor any compositor keybind and works with `HARDEN_KEYBINDS=true` too.
+        Alt+F4 is tried only when that cannot be sent.
+
+        Args:
+            win_id: Window id already confirmed to belong to this launch.
+
+        Returns:
+            True when a close request was sent.
+        """
+        if self._send_wm_delete(win_id):
+            return True
+        log.warning("falling back to Alt+F4 for %s window %s", self.name, win_id)
+        return self._send_alt_f4(win_id)
 
     def launch(self, rom_path: Path, resume_slot: Optional[int]) -> None:
         """Stop any running instance and launch Flycast for the given ROM.
@@ -823,13 +883,13 @@ class Flycast(Emulator):
         self._spawn([FLYCAST_BIN, "-config", ",".join(config_opts), str(rom_path)], env)
 
     def stop(self) -> None:
-        """Request a graceful exit via Alt+F4, then escalate if it does not take.
+        """Request a graceful exit with a window close request, then escalate if it does not take.
 
-        Activates the emulator's own window and sends Alt+F4 to trigger
-        Flycast's only clean-shutdown path (SDL_QUIT). Falls back to the
-        base class's SIGTERM/SIGKILL escalation if no window can be found,
-        activated or focused, or if the process has not exited within
-        term_timeout.
+        Sends the emulator's own window a close request (see
+        `_close_request`) to trigger Flycast's only clean-shutdown path
+        (SDL_QUIT). Falls back to the base class's SIGTERM/SIGKILL escalation
+        if no window can be found, no close request can be sent, or the
+        process has not exited within term_timeout.
         """
         proc = self._proc
         if proc is not None and proc.poll() is None:
