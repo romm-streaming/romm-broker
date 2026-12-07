@@ -106,6 +106,16 @@ def raise_spawn_error(emulator: str, binary: str, exc: OSError) -> None:
 class ImportPendingError(RuntimeError):
     """An interrupted profile import is on record, so the broker will not launch the emulator."""
 
+    def __init__(self, message: str, state_dir: Optional[Path] = None) -> None:
+        """Keep the import record directory so the API message can name the files to delete.
+
+        Args:
+            message: The exception text, for the log.
+            state_dir: The directory holding the `pending` / `journal` record, when known.
+        """
+        super().__init__(message)
+        self.state_dir = state_dir
+
 
 XDG_RUNTIME_DIR = os.environ.get("XDG_RUNTIME_DIR", "/config/.XDG")
 """The session's runtime directory, from `XDG_RUNTIME_DIR` (default `/config/.XDG`)."""
