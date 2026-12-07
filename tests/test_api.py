@@ -307,6 +307,27 @@ def test_activate_answers_a_failed_launch_with_a_coded_error(
     assert session.SESSION is None
 
 
+def test_an_interrupted_import_spells_out_the_recovery_step(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    config_home: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The import-pending body tells the player where the desktop is and which Lichii buttons to click."""
+    pending = base.ImportPendingError("interrupted import")
+    monkeypatch.setattr(FakeEmulator, "launch", _launch_raising(pending))
+
+    response = _activate(client, broker_dirs)
+
+    assert response.status_code == 409
+    message = response.json()["detail"]["message"]
+    steps = ("Administration > Streaming", "Open desktop", "Retry", "Start fresh", "launch the game again")
+    for step in steps:
+        assert step in message
+    assert "\u2014" not in message
+
+
 def test_a_missing_binary_names_the_binary(
     client: TestClient,
     broker_dirs: dict[str, Path],

@@ -1030,6 +1030,19 @@ def _unwritable_cause(exc: Exception) -> Optional[OSError]:
     return None
 
 
+_IMPORT_PENDING_MESSAGE = (
+    "Lichii has an unfinished profile import. In RomM, go to Administration > Streaming and click "
+    "Open desktop for this container, start Lichii from the desktop, click Retry when it asks to "
+    "recover the unfinished import, then choose Start fresh or Import. Then launch the game again."
+)
+"""The `emulator_import_pending` message, shown to the player as-is.
+
+Only Lichii raises `ImportPendingError`. The labels are Lichii's own (its
+"Recover unfinished import" question, then its "Bring your data along" prompt):
+Lichii cannot start fresh while an import is pending, so Retry comes first.
+"""
+
+
 def _launch_error(emulator: str, exc: Exception) -> HTTPException:
     """Map an exception from `Emulator.launch` to the coded error activate and swap-in raise.
 
@@ -1054,10 +1067,7 @@ def _launch_error(emulator: str, exc: Exception) -> HTTPException:
     if isinstance(exc, ImportPendingError):
         detail.update(
             error="emulator_import_pending",
-            message=(
-                f"{emulator} has an interrupted profile import on record; "
-                "recover or discard it from the emulator in desktop mode"
-            ),
+            message=_IMPORT_PENDING_MESSAGE,
         )
         return HTTPException(status_code=409, detail=detail)
     cause = _unwritable_cause(exc)

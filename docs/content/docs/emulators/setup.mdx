@@ -160,7 +160,14 @@ doesn't cover Lichii.
 The first time you open Lichii from the desktop, it may offer to import your
 Eden profile. Pick **Start fresh**: Lichii keeps its own saves, and game
 launches from RomM record that same choice anyway. If an import was started
-and interrupted, game launches refuse until you finish or discard it here.
+and interrupted, game launches refuse with `emulator_import_pending` until it
+is recovered here. Open the desktop from RomM (Administration > Streaming,
+**Open desktop** for the container) and start Lichii. It asks to
+**Recover unfinished import**: click **Retry**, which restores the previous
+profile and deletes no source or backup data. Lichii then shows its import
+prompt again; pick **Start fresh** (or **Import**). Then launch the game from
+RomM again. Lichii has no way to discard a pending import without recovering
+it first, and **Close** only postpones the question.
 
 Which emulator runs a platform's games is set per platform in RomM's
 `config.yml`, the same as for every other emulator; players don't pick it.
