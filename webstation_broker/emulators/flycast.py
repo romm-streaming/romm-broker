@@ -873,6 +873,9 @@ class Flycast(Emulator):
         # the broker resolved so the tree it dumps and restores is the one
         # this launch writes its VMUs and savestate into.
         env = base_launch_env()
+        # Force SDL onto Xwayland so xdotool and x11_close can find the window
+        # and deliver WM_DELETE_WINDOW (SDL_QUIT) for a clean VMU/state flush.
+        env["SDL_VIDEODRIVER"] = "x11"
         env["XDG_DATA_HOME"] = str(DATA_DIR.parent)
         log.info(
             "launching flycast (rom=%s, resume_slot=%s, data=%s)",

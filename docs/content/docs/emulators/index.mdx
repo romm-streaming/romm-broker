@@ -782,25 +782,21 @@ pointer, that mismatch means clicks still land in the game, but the
 on-screen cursor stops moving. Finally, SDL is forced onto X11 at launch, so
 the broker's simulated key presses have an Xwayland window to talk to.
 
-None of the above fixes one deeper pointer problem that isn't something this
-launcher alone can solve. While a game is running, it holds what's called a
-pointer lock: ScummVM hides the normal mouse cursor and moves (warps) it
-itself. Xwayland emulates that lock, but the compositor (labwc in older
-images) drops the *absolute* mouse-position updates the browser sends while a
-lock is active. It still forwards relative movement, though, so the result
-is an in-game cursor that freezes in place while clicks still land where you
-click. To work around this, the container image patches selkies' own input
-handler (`input_handler.py`) so that every absolute mouse move is sent as a
-relative movement followed by the absolute position, and so that it reads
-the actual pointer position back afterward (using the `python-xlib` library)
-to correct for any warp the game just issued. Without that patch, the mouse
-pointer would be unusable even in windowed mode, no matter what this
-launcher pins.
+While a game is running, it can also hold a pointer lock where ScummVM hides
+and warps the mouse cursor itself. On Selkies 2.3.0+ with the built-in Wayland
+compositor, pointer routing is handled directly in the compositor; older
+Python Selkies and labwc images relied on an `input_handler.py` / `python-xlib`
+workaround for that lock.
 
 ## Desktop
 
 `emulator: "desktop"` streams the full webstation desktop, so you can
 configure emulators through their own graphical interface. It doesn't use a
 `rom` or `save` field, but everything else, the room interface and how a
-session exits, works the same as any other launcher. This is how you do the
-one-time [setup](/docs/emulators/setup).
+session exits, works the same as any other launcher. On Selkies 2.3.0+ this
+switches Selkies' built-in window manager into desktop mode via `/api/session`
+(starting `selkies-desktop` over the session), and on exit switches back to
+single-app mode and closes any apps left open. You can also drop into desktop
+mode during a game from the right-click menu when `SELKIES_SESSION_SWITCH` is
+enabled (the default). This is how you do the one-time
+[setup](/docs/emulators/setup).

@@ -12,11 +12,13 @@ cd romm-broker
 docker run --rm -it \
   -e BROKER_DEV_MODE=true \
   -e PUID=1000 -e PGID=1000 \
+  -e SUBFOLDER=/streaming/ \
+  --shm-size="1gb" \
   -v $(pwd):/broker \
   -v /path/to/library:/romm/library \
   -v /path/to/config:/config \
   -p 3000:3000 \
-  lscr.io/linuxserver/webstation:romm bash
+  lscr.io/linuxserver/webstation:romm
 ```
 
 What changes:

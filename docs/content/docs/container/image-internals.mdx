@@ -145,7 +145,11 @@ fi
   switch between the desktop and a single app. Without that route, it starts
   `selkies-desktop` itself. Players can make the same switch from the
   right-click menu (`SELKIES_SESSION_SWITCH`, on by default), and the broker
-  switches back to a single app between sessions.
+  switches back to a single app between sessions, closing desktop apps
+  (`SELKIES_SHELL_ID` or `XDG_CURRENT_DESKTOP=selkies`) while sparing
+  `autostart` processes, `dbus-daemon` and D-Bus-activated session services
+  (`DBUS_STARTER_BUS_TYPE`). If switching out of desktop mode fails, the broker
+  leaves the shell alone rather than fighting Selkies' supervisor.
 - The nginx template's `BROKERWEB` placeholder is filled in with whichever
   port serves the room page: 8000 in normal mode (uvicorn, the web server that
   runs the broker, serving the built frontend) or 5173 in dev mode (the vite
@@ -163,13 +167,20 @@ selkies writes the environment it starts the session's apps in to
 selkies has the session mode API, the broker launches every emulator with its
 own environment plus whatever that file adds:
 
-- `DISPLAY` and `WAYLAND_DISPLAY` come from the file, falling back to `:0`
-  and `wayland-0` when it names none. The broker's own inherited values are
-  never used.
-- `LD_PRELOAD` is merged rather than replaced: the file's entries (selkies'
-  input interposer, the fake libudev that gamepads depend on, v4l2) come first,
-  then any the broker carries. The fake libudev no longer replaces the system
-  `libudev.so.1`, so it only works through this preload.
+- In Wayland mode (default), `DISPLAY` and `WAYLAND_DISPLAY` come from the
+  file, falling back to `:0` and `wayland-0` when it names none. The broker's
+  own inherited display values are not used.
+- In X11 mode (`XDG_SESSION_TYPE=x11` in the session file, or
+  `SELKIES_WAYLAND=false` / `PIXELFLUX_WAYLAND=false`), `WAYLAND_DISPLAY` is
+  removed and `DISPLAY` comes from the session file, falling back to the
+  broker's inherited X11 `DISPLAY` before `:0`.
+- `XAUTHORITY` comes from the session file when present.
+- `LD_PRELOAD` and `PATH` are merged rather than replaced: the file's preload
+  entries (selkies' input interposer, the fake libudev that gamepads depend on,
+  v4l2) come first, then any the broker carries, and session `PATH` entries
+  such as `~/.local/bin` are kept beside the broker's `PATH` and `/usr/games`.
+  The fake libudev no longer replaces the system `libudev.so.1`, so it only
+  works through this preload.
 - Secret-shaped variables are stripped from both sides.
 
 Without the session mode API the file is ignored, since it persists on the
@@ -207,7 +218,9 @@ The broker runs as the `abc` user, using whatever `PUID` and `PGID` you set.
 That's the same user the desktop and the emulators run as, so everything
 under `/config` has one owner. When it starts, the broker also cleans up any
 emulator process a previous broker left running, using the pid record at
-`BROKER_PID_FILE`.
+`BROKER_PID_FILE` (which stores the kernel process start time from
+`/proc/<pid>/stat` so reaping still matches wrapper scripts and `AppRun`
+launchers after they `exec` the emulator binary, while refusing recycled pids).
 
 ## nginx layout
 

@@ -176,7 +176,7 @@ _SAVE_STATE_KEY = os.environ.get("RPCS3_SAVE_STATE_KEY", "ctrl+s")
 
 
 def _rpcs3_bin() -> str:
-    return os.environ.get("RPCS3_BIN", "/opt/rpcs3/AppRun")
+    return os.environ.get("RPCS3_BIN", "/usr/bin/rpcs3")
 
 
 def _launch_env() -> dict[str, str]:
