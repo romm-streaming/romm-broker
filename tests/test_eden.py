@@ -311,6 +311,7 @@ def test_a_launch_sends_eden_to_the_directories_the_broker_uses(
     eden.Eden().launch(rom, resume_slot=None)
 
     env = spawned["env"]
+    assert env["QT_QPA_PLATFORM"] == "xcb"
     assert Path(env["XDG_CONFIG_HOME"]) / "eden" == eden.CONFIG_DIR
     assert Path(env["XDG_DATA_HOME"]) / "eden" == eden.DATA_DIR
 

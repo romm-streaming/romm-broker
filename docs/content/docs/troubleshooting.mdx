@@ -86,6 +86,20 @@ Xenia never reaches the game, or seems to hang on launch: no Xbox Live
 profile exists yet. Launch Xenia once from the desktop and create one through
 its "No Profiles Found" prompt before launching anything through RomM.
 
+## Desktop mode won't open
+
+If launching a `desktop` session from RomM fails, check the container logs for
+a `POST .../api/session answered 409` or `SessionModeError` line:
+
+- **`409` (mode locked):** `SELKIES_DESKTOP` was locked (for example
+  `SELKIES_DESKTOP=false|locked`). Remove the `|locked` suffix so the broker's
+  master token can switch desktop mode over `/api/session`. If you only want to
+  hide the right-click **Desktop mode** toggle from players while keeping RomM
+  admin desktop launches working, use `SELKIES_SESSION_SWITCH=false` instead.
+- **Unreachable control plane:** make sure Selkies is up and
+  `SELKIES_CONTROL_URL` and `SELKIES_MASTER_TOKEN` were not overridden with
+  mismatched values. See [Broker settings](/docs/configuration).
+
 ## The game froze mid-session and the emulator is gone
 
 When an emulator crashes or is quit while a session is open, the stream

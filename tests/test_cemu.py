@@ -369,6 +369,7 @@ def test_launch_sends_cemu_to_the_config_the_broker_just_patched(
     cemu.Cemu().launch(rom, resume_slot=None)
 
     env = spawned["env"]
+    assert env["GDK_BACKEND"] == "x11"
     assert Path(env["XDG_CONFIG_HOME"]) / "Cemu" == cemu.CONFIG_DIR
     assert Path(env["XDG_DATA_HOME"]) / "Cemu" == cemu.DATA_DIR
 

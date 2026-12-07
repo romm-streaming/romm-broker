@@ -259,6 +259,42 @@ def test_a_desktop_that_cannot_be_left_still_counts_as_up(fake_selkies: FakeSelk
     assert not emu.alive()
 
 
+def test_leaving_skips_killing_when_mode_switch_fails(
+    fake_selkies: FakeSelkies, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If selkies refuses to leave desktop mode, the shell is not killed into a respawn loop."""
+    fake_selkies.on = True
+    fake_selkies.error = selkies.SessionModeError("refused")
+    killed: list[bool] = []
+    monkeypatch.setattr(base, "session_apps", lambda: [(1, ["selkies-desktop"])])
+    monkeypatch.setattr(
+        base,
+        "kill_processes",
+        lambda *_args, **_kwargs: killed.append(True) or 1,
+    )
+
+    assert desktop.leave_desktop() is False
+    assert killed == []
+
+
+def test_dbus_activated_services_and_dbus_daemon_are_not_session_apps() -> None:
+    """Session bus daemons inheriting XDG_CURRENT_DESKTOP=selkies are spared during teardown."""
+    bus_env = {"XDG_CURRENT_DESKTOP": base.SESSION_DESKTOP}
+    activated_env = {
+        "XDG_CURRENT_DESKTOP": base.SESSION_DESKTOP,
+        "DBUS_STARTER_BUS_TYPE": "session",
+    }
+    shell_app_env = {
+        "XDG_CURRENT_DESKTOP": base.SESSION_DESKTOP,
+        base.SHELL_ID_ENV: "abc123",
+    }
+
+    assert base._is_session_app(bus_env, ["/usr/bin/dbus-daemon", "--session"]) is False
+    assert base._is_session_app(activated_env, ["/usr/libexec/gvfsd"]) is False
+    assert base._is_session_app(bus_env, ["/usr/bin/foot"]) is True
+    assert base._is_session_app(shell_app_env, ["/usr/bin/foot"]) is True
+
+
 def test_leaving_switches_before_it_closes_anything(
     fake_selkies: FakeSelkies, monkeypatch: pytest.MonkeyPatch
 ) -> None:
