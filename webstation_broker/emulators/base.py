@@ -345,6 +345,51 @@ def _merge_preload(*values: Optional[str]) -> str:
     return ":".join(merged)
 
 
+def _merge_path(*values: Optional[str]) -> str:
+    """Join colon-separated `PATH` values into one, in order, dropping repeats.
+
+    Args:
+        *values: `PATH` strings, earliest first. None or empty ones are skipped.
+
+    Returns:
+        Every distinct non-empty directory, first occurrence kept.
+    """
+    merged: list[str] = []
+    for value in values:
+        for entry in (value or "").split(":"):
+            if entry and entry not in merged:
+                merged.append(entry)
+    return ":".join(merged)
+
+
+def _is_x11_session(session: Mapping[str, str], own: Mapping[str, str]) -> bool:
+    """Whether the container is running an X11-only session rather than Wayland.
+
+    Checks `XDG_SESSION_TYPE` from the selkies session file first, then the
+    container's `SELKIES_WAYLAND` (ahead of `PIXELFLUX_WAYLAND`, stripping any
+    `|locked` suffix the way the image's init does). Defaults to False
+    (Wayland) when nothing names a backend.
+
+    Args:
+        session: The environment read from `SESSION_ENV_FILE`.
+        own: The broker's own scrubbed environment.
+
+    Returns:
+        True when the session is X11-only, False for Wayland.
+    """
+    session_type = session.get("XDG_SESSION_TYPE", "").strip().lower()
+    if session_type == "x11":
+        return True
+    if session_type == "wayland":
+        return False
+    for key in ("SELKIES_WAYLAND", "PIXELFLUX_WAYLAND"):
+        raw = own.get(key)
+        if raw is not None and raw.strip():
+            value = raw.split("|", 1)[0].strip().lower()
+            return value not in ("1", "true", "yes", "on")
+    return False
+
+
 def base_launch_env() -> dict[str, str]:
     """Build the environment apps are launched into.
 
@@ -352,22 +397,31 @@ def base_launch_env() -> dict[str, str]:
     selkies session (see `_session_env`), pointed at the session's displays,
     and with secret-shaped variables stripped out (see `_SENSITIVE_ENV_VARS`).
 
-    The displays come from the session file when it names them, else
-    `WAYLAND_DISPLAY` and `X_DISPLAY`; the broker's inherited ones are never
-    used. `LD_PRELOAD` is merged rather than overridden: the session's entries
-    (selkies' input interposer, the fake libudev, v4l2) come first, then any
-    the broker itself carries, so neither side's libraries are dropped.
+    In Wayland mode the displays come from the session file when it names them,
+    else `WAYLAND_DISPLAY` and `X_DISPLAY`; the broker's inherited ones are
+    never used. In an X11-only session (`XDG_SESSION_TYPE=x11`, or
+    `SELKIES_WAYLAND` / `PIXELFLUX_WAYLAND` off), `WAYLAND_DISPLAY` is removed
+    rather than defaulted and `DISPLAY` falls back to the broker's own before
+    `X_DISPLAY`. `LD_PRELOAD` and `PATH` are merged rather than overridden:
+    the session's entries (selkies' input interposer, the fake libudev, v4l2,
+    and `~/.local/bin`) stay intact beside the broker's own.
 
     Returns:
         A copy of the broker's environment with the display variables, the
-        merged `LD_PRELOAD` and Qt audio backend set, and the emulator binary
-        directories appended to `PATH`.
+        merged `LD_PRELOAD` and Qt audio backend set, and the session and
+        emulator binary directories in `PATH`.
     """
     session = _session_env()
     own = scrubbed_env()
     env = {**session, **own}
-    env["WAYLAND_DISPLAY"] = session.get("WAYLAND_DISPLAY") or WAYLAND_DISPLAY
-    env["DISPLAY"] = session.get("DISPLAY") or X_DISPLAY
+    if session.get("XAUTHORITY"):
+        env["XAUTHORITY"] = session["XAUTHORITY"]
+    if _is_x11_session(session, own):
+        env.pop("WAYLAND_DISPLAY", None)
+        env["DISPLAY"] = session.get("DISPLAY") or own.get("DISPLAY") or X_DISPLAY
+    else:
+        env["WAYLAND_DISPLAY"] = session.get("WAYLAND_DISPLAY") or WAYLAND_DISPLAY
+        env["DISPLAY"] = session.get("DISPLAY") or X_DISPLAY
     preload = _merge_preload(session.get("LD_PRELOAD"), own.get("LD_PRELOAD"))
     if preload:
         env["LD_PRELOAD"] = preload
@@ -376,12 +430,13 @@ def base_launch_env() -> dict[str, str]:
     # The container runs PulseAudio and no PipeWire daemon; Qt 6.12's audio
     # code segfaults on its PipeWire path when left to pick a backend.
     env["QT_AUDIO_BACKEND"] = "pulseaudio"
-    # s6 services get a minimal PATH; emulator binaries live in /usr/games.
-    path = env.get("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
-    for extra in ("/usr/local/bin", "/usr/bin", "/usr/games", "/usr/local/games"):
-        if extra not in path.split(":"):
-            path = f"{path}:{extra}"
-    env["PATH"] = path
+    # s6 services get a minimal PATH; emulator binaries live in /usr/games and
+    # selkies adds ~/.local/bin for proot/bwrap in the session environment.
+    env["PATH"] = _merge_path(
+        own.get("PATH") or "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        session.get("PATH"),
+        "/usr/local/bin:/usr/bin:/usr/games:/usr/local/games",
+    )
     return env
 
 
@@ -391,6 +446,7 @@ def _record_pid(
     cmd: list[str],
     term_timeout: Optional[float] = None,
     tag: Optional[str] = None,
+    start_time: Optional[int] = None,
 ) -> None:
     """Write the running emulator's pid record to `PID_FILE`.
 
@@ -402,7 +458,7 @@ def _record_pid(
         name: The emulator's `name`, so the reaper can say what it killed.
         pid: The spawned process's pid.
         cmd: The argv it was spawned with, used later to confirm the pid still
-            runs that command.
+            runs that command when no `start_time` is recorded.
         term_timeout: The emulator's own SIGTERM grace, stored so a later
             broker process reaps it on its own teardown budget rather than a
             fixed one. None leaves it out and the reaper falls back.
@@ -410,6 +466,9 @@ def _record_pid(
             is otherwise readable only off the live process: a shell that exits
             before its teardown takes the only copy with it, and the apps it
             detached would then be unfindable (see `SESSION_TAG_ENV`).
+        start_time: Kernel process start time from `/proc/<pid>/stat` (field
+            22), which stays unchanged across `exec` by wrapper scripts and
+            AppRun launchers while distinguishing recycled pids.
 
     Raises:
         OSError: When the record cannot be written. A session whose emulator
@@ -422,6 +481,8 @@ def _record_pid(
         record["term_timeout"] = term_timeout
     if tag is not None:
         record["tag"] = tag
+    if start_time is not None:
+        record["start_time"] = start_time
     try:
         tmp.write_text(json.dumps(record))
         tmp.replace(PID_FILE)
@@ -438,6 +499,38 @@ def _clear_pid_record() -> None:
         log.debug("no emulator pid record to clear")
     except OSError as exc:
         log.warning("could not clear emulator pid record: %s", exc)
+
+
+def _start_time(pid: int) -> Optional[int]:
+    """Read a process's kernel start time (field 22 of `/proc/<pid>/stat`).
+
+    Start time in clock ticks since boot survives `execve` (such as a wrapper
+    script or AppRun execing the real emulator binary) while changing when the
+    kernel recycles a pid for a new process.
+
+    Args:
+        pid: The process to look up.
+
+    Returns:
+        The integer start time, or None when the process is gone or unreadable.
+    """
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(errors="replace")
+    except OSError as exc:
+        log.debug("could not read stat for pid %d: %s", pid, exc)
+        return None
+    # comm (field 2) can contain spaces or parentheses, so split after its last ')'.
+    close = stat.rfind(")")
+    if close == -1:
+        return None
+    fields = stat[close + 2 :].split()
+    # Field 3 is fields[0], so field 22 (starttime) is fields[19].
+    if len(fields) <= 19:
+        return None
+    try:
+        return int(fields[19])
+    except ValueError:
+        return None
 
 
 def _cmdline(pid: int) -> list[str]:
@@ -545,17 +638,45 @@ def tagged_processes(tag: str, exclude: Collection[int] = ()) -> list[tuple[int,
     return _processes_where(lambda env: env.get(SESSION_TAG_ENV) == tag, exclude)
 
 
+def _is_session_app(env: Mapping[str, str], cmd: list[str]) -> bool:
+    """Whether a process is an app in selkies' session rather than a bus service.
+
+    Processes started by `selkies-desktop` carry `SHELL_ID_ENV`. Processes
+    started from selkies' window-manager menus carry `XDG_CURRENT_DESKTOP=selkies`.
+    Selkies also pushes `XDG_CURRENT_DESKTOP=selkies` into the session D-Bus
+    activation environment, so bus-activated services (`DBUS_STARTER_BUS_TYPE`
+    set) and `dbus-daemon` itself are excluded to avoid tearing down session
+    infrastructure on teardown.
+
+    Args:
+        env: The process's initial environment from `/proc/<pid>/environ`.
+        cmd: The process's argv from `/proc/<pid>/cmdline`.
+
+    Returns:
+        True when the process belongs to the interactive session's apps.
+    """
+    if env.get(SHELL_ID_ENV):
+        return True
+    if env.get("XDG_CURRENT_DESKTOP") != SESSION_DESKTOP:
+        return False
+    if env.get("DBUS_STARTER_BUS_TYPE") or (cmd and os.path.basename(cmd[0]) == "dbus-daemon"):
+        return False
+    return True
+
+
 def session_apps() -> list[tuple[int, list[str]]]:
     """Find every app running in the session selkies manages, its desktop shell included.
 
-    Leaves out what the container's `autostart` started. Some of these share a
-    process group with the selkies server, so signal them with `group=False`.
+    Leaves out what the container's `autostart` started, `dbus-daemon`, and
+    D-Bus-activated services. Some of these share a process group with the
+    selkies server, so signal them with `group=False`.
 
     Returns:
         A `(pid, argv)` pair per match, as `tagged_processes` returns them.
     """
     found = _processes_where(
-        lambda env: env.get("XDG_CURRENT_DESKTOP") == SESSION_DESKTOP or bool(env.get(SHELL_ID_ENV))
+        lambda env: env.get("XDG_CURRENT_DESKTOP") == SESSION_DESKTOP or bool(env.get(SHELL_ID_ENV)),
+        cmd_match=_is_session_app,
     )
     return [entry for entry in found if not _from_autostart(entry[0])]
 
@@ -583,13 +704,17 @@ def _from_autostart(pid: int) -> bool:
 
 
 def _processes_where(
-    match: Callable[[dict[str, str]], bool], exclude: Collection[int] = ()
+    match: Callable[[dict[str, str]], bool],
+    exclude: Collection[int] = (),
+    cmd_match: Optional[Callable[[dict[str, str], list[str]], bool]] = None,
 ) -> list[tuple[int, list[str]]]:
     """Find every process whose environment matches, other than the broker.
 
     Args:
         match: Called with each process's environment.
         exclude: Pids to leave out of the result.
+        cmd_match: Optional second predicate receiving `(env, cmd)` once `match`
+            passed and `cmd` was read.
 
     Returns:
         A `(pid, argv)` pair per match.
@@ -602,10 +727,11 @@ def _processes_where(
             continue
         if pid in exclude or pid == os.getpid():
             continue
-        if not match(_environ(pid)):
+        env = _environ(pid)
+        if not match(env):
             continue
         cmd = _cmdline(pid)
-        if cmd:
+        if cmd and (cmd_match is None or cmd_match(env, cmd)):
             found.append((pid, cmd))
     return found
 
@@ -845,10 +971,23 @@ def reap_orphan() -> Optional[dict[str, Any]]:
 
     pid, cmd = record.get("pid"), record.get("cmd")
     grace = _record_term_timeout(record)
+    recorded_start = record.get("start_time")
+    has_start = isinstance(recorded_start, int) and not isinstance(recorded_start, bool)
+    live_cmd = _cmdline(pid) if isinstance(pid, int) else []
     # An empty cmd would match the empty cmdline every dead pid reports, so a
     # record that cannot identify its process is not acted on: the pid may
-    # belong to something else entirely by now.
-    names_its_process = isinstance(pid, int) and bool(cmd) and _cmdline(pid) == cmd
+    # belong to something else entirely by now. When `start_time` is recorded,
+    # it identifies the exact process across wrapper/AppRun execs whose argv
+    # changes; older records fall back to exact argv matching.
+    if has_start:
+        names_its_process = (
+            isinstance(pid, int)
+            and bool(cmd)
+            and bool(live_cmd)
+            and _start_time(pid) == recorded_start
+        )
+    else:
+        names_its_process = isinstance(pid, int) and bool(cmd) and live_cmd == cmd
 
     # Preferred off the record, because the process is not always there to read
     # it from: the environment is readable only while the pid lives, and a
@@ -912,7 +1051,7 @@ def reap_orphan() -> Optional[dict[str, Any]]:
     # The orphan rides in the same snapshot as the apps it detached, so every
     # SIGTERM goes out before any of them is waited on and the whole teardown
     # costs one grace period rather than two in a row on the activate route.
-    kill_processes([(pid, cmd)] + left_open, grace)
+    kill_processes([(pid, live_cmd)] + left_open, grace)
     _clear_pid_record()
     return record
 
@@ -1271,7 +1410,12 @@ class Emulator:
                 os.close(fd)
         try:
             _record_pid(
-                self.name, self._proc.pid, cmd, self.term_timeout, env.get(SESSION_TAG_ENV)
+                self.name,
+                self._proc.pid,
+                cmd,
+                self.term_timeout,
+                env.get(SESSION_TAG_ENV),
+                _start_time(self._proc.pid),
             )
         except OSError:
             # Emulator.stop rather than self.stop: a subclass stop drives a

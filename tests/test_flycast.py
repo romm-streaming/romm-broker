@@ -218,6 +218,7 @@ def test_a_launch_sends_flycast_to_the_data_dir_the_broker_dumps(
 
     flycast.Flycast().launch(rom, resume_slot=None)
 
+    assert spawned["env"]["SDL_VIDEODRIVER"] == "x11"
     assert Path(spawned["env"]["XDG_DATA_HOME"]) / "flycast" == flycast.DATA_DIR
 
 

@@ -559,6 +559,38 @@ def test_a_corrupt_record_is_dropped_rather_than_read_again(pid_record: Path) ->
     assert not pid_record.exists()
 
 
+def test_reaping_follows_a_process_whose_wrapper_execed_another_binary(
+    pid_record: Path, sleeper: Callable[[], subprocess.Popen[bytes]]
+) -> None:
+    """A pid matched by kernel start_time is reaped even after a wrapper execs another binary."""
+    proc = sleeper()
+    start_time = base._start_time(proc.pid)
+    assert start_time is not None
+    # Record the wrapper argv the broker originally spawned, not the binary it execed into.
+    base._record_pid("duckstation", proc.pid, ["/usr/bin/duckstation-qt", "game.chd"], start_time=start_time)
+
+    killed = base.reap_orphan()
+
+    assert killed is not None
+    assert killed["pid"] == proc.pid
+    assert proc.wait(timeout=10) == -signal.SIGTERM
+    assert not pid_record.exists()
+
+
+def test_reaping_with_a_mismatched_start_time_leaves_a_recycled_pid_alone(
+    pid_record: Path, sleeper: Callable[[], subprocess.Popen[bytes]]
+) -> None:
+    """A recycled pid with a different kernel start_time is never killed even with matching cmd."""
+    proc = sleeper()
+    start_time = base._start_time(proc.pid)
+    assert start_time is not None
+    base._record_pid("fake", proc.pid, SLEEPER_CMD, start_time=start_time + 1)
+
+    assert base.reap_orphan() is None
+    assert proc.poll() is None
+    assert not pid_record.exists()
+
+
 def test_reaping_leaves_a_recycled_pid_alone(
     pid_record: Path, sleeper: Callable[[], subprocess.Popen[bytes]]
 ) -> None:
@@ -914,6 +946,59 @@ def test_the_launch_env_survives_an_unusable_session_env(
     _write_session_env(monkeypatch, tmp_path, text)
 
     assert base.base_launch_env()["WAYLAND_DISPLAY"] == "wayland-0"
+
+
+def test_the_launch_env_omits_wayland_in_an_x11_session(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An X11 session drops WAYLAND_DISPLAY and uses the X11 display."""
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
+    monkeypatch.setenv("DISPLAY", ":1")
+    _write_session_env(
+        monkeypatch,
+        tmp_path,
+        json.dumps({"XDG_SESSION_TYPE": "x11", "DISPLAY": ":2", "XAUTHORITY": "/tmp/xauth"}),
+    )
+
+    env = base.base_launch_env()
+
+    assert "WAYLAND_DISPLAY" not in env
+    assert env["DISPLAY"] == ":2"
+    assert env["XAUTHORITY"] == "/tmp/xauth"
+
+
+@pytest.mark.parametrize(
+    ("var", "value"),
+    [("PIXELFLUX_WAYLAND", "false"), ("SELKIES_WAYLAND", "false|locked")],
+)
+def test_the_launch_env_queues_x11_off_container_wayland_flags(
+    monkeypatch: pytest.MonkeyPatch, var: str, value: str
+) -> None:
+    """With Wayland turned off in container env, WAYLAND_DISPLAY is omitted and DISPLAY is kept."""
+    monkeypatch.delenv("SELKIES_WAYLAND", raising=False)
+    monkeypatch.delenv("PIXELFLUX_WAYLAND", raising=False)
+    monkeypatch.setenv(var, value)
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
+    monkeypatch.setenv("DISPLAY", ":1")
+
+    env = base.base_launch_env()
+
+    assert "WAYLAND_DISPLAY" not in env
+    assert env["DISPLAY"] == ":1"
+
+
+def test_the_launch_env_merges_session_path_entries(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Session PATH directories such as ~/.local/bin survive beside the broker's own PATH."""
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    _write_session_env(monkeypatch, tmp_path, json.dumps({"PATH": "/config/.local/bin:/usr/bin"}))
+
+    parts = base.base_launch_env()["PATH"].split(":")
+
+    assert "/config/.local/bin" in parts
+    assert "/usr/games" in parts
+    assert parts.count("/usr/bin") == 1
 
 
 def test_the_launch_env_points_at_the_fallback_displays(monkeypatch: pytest.MonkeyPatch) -> None:
