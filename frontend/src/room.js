@@ -10,7 +10,7 @@ import {
 import { showsMenuButton, toggleEmulatorMenu } from './emulatorMenu.js';
 import { showsResetButton, requestCoreOptionsReset } from './coreOptionsReset.js';
 import { slotsOf } from './gamepadSlots.js';
-import { seatTokenRejected, shouldProbeToken } from './seatToken.js';
+import { seatTokenRejected } from './seatToken.js';
 import { createSwapGeneration, renderSwapView, swapViewForMessage, swapViewForPhase } from './gameSwap.js';
 import {
     BUTTONS as REMAP_BUTTONS,
@@ -2765,11 +2765,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             ws.onclose = (event) => {
                 console.log('[WS] WebSocket closed.', event.code);
-                // 1008 is the server explicitly rejecting the token/session (room.py)
-                // so retrying would just be rejected again; anything else (most
-                // commonly 1006, an abnormal closure with no close frame - a broker
-                // restart from uvicorn --reload, a session-teardown race, a network
-                // blip) is worth a few reconnect attempts before giving up.
+                // After accept, 1008 means this seat was taken away (room.py, session.py); a refused handshake arrives as 1006, like a blip, so only a socket that never opened is probed below.
                 if (sessionEnded || event.code === 1008 || reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
                     handleControllerDisconnect();
                     return;
@@ -2779,13 +2775,15 @@ document.addEventListener('DOMContentLoaded', async () => {
                     const delay = Math.min(1000 * 2 ** (reconnectAttempts - 1), 10000);
                     reconnectTimer = setTimeout(connectWebSocket, delay);
                 };
-                // A handshake 403 surfaces as 1006, same as a blip. The seat token is per
-                // boot, so one the broker no longer knows can never open again.
-                if (shouldProbeToken(socketOpened, event.code, sessionEnded)) {
+                // Seat tokens are minted per session, so one the broker no longer knows can never open again.
+                if (!socketOpened) {
                     seatTokenRejected(COLLAB_DATA.userToken).then((rejected) => {
                         if (sessionEnded) return;
                         if (rejected) {
-                            document.getElementById('disconnection-detail').textContent = t('disconnect.relaunch');
+                            // Only a controller can relaunch; a viewer's seat may have been reclaimed while the session runs.
+                            if (COLLAB_DATA.userRole === 'controller') {
+                                document.getElementById('disconnection-detail').textContent = t('disconnect.relaunch');
+                            }
                             handleControllerDisconnect();
                         } else {
                             scheduleReconnect();

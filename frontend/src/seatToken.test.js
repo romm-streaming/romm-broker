@@ -2,18 +2,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { seatTokenRejected, shouldProbeToken } from './seatToken.js';
+import { seatTokenRejected } from './seatToken.js';
 
 const answering = (status) => async () => ({ status });
 
-test('401, 403, 404 and 409 mean the token is dead', async () => {
-    for (const s of [401, 403, 404, 409]) {
+test('401 and 409 mean the token is dead', async () => {
+    for (const s of [401, 409]) {
         assert.equal(await seatTokenRejected('t', answering(s)), true, String(s));
     }
 });
 
-test('200 and 5xx keep retrying', async () => {
-    for (const s of [200, 500, 502, 503]) {
+test('200, proxy 403/404 and 5xx keep retrying', async () => {
+    for (const s of [200, 403, 404, 500, 502, 503]) {
         assert.equal(await seatTokenRejected('t', answering(s)), false, String(s));
     }
 });
@@ -28,9 +28,23 @@ test('the token is URL-encoded in the query', async () => {
     assert.equal(url, 'api/session/context?token=a%20b%26c');
 });
 
-test('only a socket that never opened is probed', () => {
-    assert.equal(shouldProbeToken(false, 1006, false), true);
-    assert.equal(shouldProbeToken(true, 1006, false), false);
-    assert.equal(shouldProbeToken(false, 1008, false), false);
-    assert.equal(shouldProbeToken(false, 1006, true), false);
+test('a hung probe is aborted by a timeout signal and keeps retrying', async () => {
+    let signal;
+    const hung = (u, opts) => {
+        signal = opts.signal;
+        return new Promise((_, reject) => {
+            if (signal.aborted) reject(signal.reason);
+            signal.addEventListener('abort', () => reject(signal.reason));
+        });
+    };
+    const orig = AbortSignal.timeout;
+    let ms;
+    AbortSignal.timeout = (n) => { ms = n; return AbortSignal.abort(); };
+    try {
+        assert.equal(await seatTokenRejected('t', hung), false);
+    } finally {
+        AbortSignal.timeout = orig;
+    }
+    assert.equal(signal.aborted, true);
+    assert.equal(ms, 5000);
 });

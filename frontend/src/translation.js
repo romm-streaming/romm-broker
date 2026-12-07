@@ -249,6 +249,7 @@ const es = {
     disconnect: {
         title: 'Desconectado',
         message: 'La sesión ha finalizado.',
+        relaunch: 'Esta sesión ha finalizado. Vuelve a iniciar el juego desde RomM.',
     },
     waiting: {
         title: 'El controlador está ausente',
@@ -380,6 +381,7 @@ const zh = {
     disconnect: {
         title: '已断开连接',
         message: '会话已结束。',
+        relaunch: '此会话已结束。请从 RomM 重新启动游戏。',
     },
     waiting: {
         title: '控制者已离开',
@@ -511,6 +513,7 @@ const hi = {
     disconnect: {
         title: 'डिस्कनेक्ट हो गया',
         message: 'सत्र समाप्त हो गया है।',
+        relaunch: 'यह सत्र समाप्त हो गया है। गेम को RomM से फिर से लॉन्च करें।',
     },
     waiting: {
         title: 'नियंत्रक अनुपस्थित है',
@@ -642,6 +645,7 @@ const pt = {
     disconnect: {
         title: 'Desconectado',
         message: 'A sessão terminou.',
+        relaunch: 'Esta sessão terminou. Inicie o jogo novamente pelo RomM.',
     },
     waiting: {
         title: 'O controlador está ausente',
@@ -773,6 +777,7 @@ const fr = {
     disconnect: {
         title: 'Déconnecté',
         message: 'La session est terminée.',
+        relaunch: 'Cette session est terminée. Relancez le jeu depuis RomM.',
     },
     waiting: {
         title: 'Le contrôleur est absent',
@@ -904,6 +909,7 @@ const ru = {
     disconnect: {
         title: 'Отключено',
         message: 'Сеанс завершен.',
+        relaunch: 'Этот сеанс завершен. Запустите игру заново из RomM.',
     },
     waiting: {
         title: 'Контроллер отошел',
@@ -1035,6 +1041,7 @@ const de = {
     disconnect: {
         title: 'Verbindung getrennt',
         message: 'Die Sitzung wurde beendet.',
+        relaunch: 'Diese Sitzung wurde beendet. Starten Sie das Spiel erneut über RomM.',
     },
     waiting: {
         title: 'Controller ist abwesend',
@@ -1166,6 +1173,7 @@ const tr = {
     disconnect: {
         title: 'Bağlantı Kesildi',
         message: 'Oturum sona erdi.',
+        relaunch: 'Bu oturum sona erdi. Oyunu RomM üzerinden yeniden başlatın.',
     },
     waiting: {
         title: 'Kontrolcü Uzakta',
@@ -1297,6 +1305,7 @@ const it = {
     disconnect: {
         title: 'Disconnesso',
         message: 'La sessione è terminata.',
+        relaunch: 'Questa sessione è terminata. Riavvia il gioco da RomM.',
     },
     waiting: {
         title: 'Il controllore è assente',
@@ -1428,6 +1437,7 @@ const nl = {
     disconnect: {
         title: 'Verbinding verbroken',
         message: 'De sessie is beëindigd.',
+        relaunch: 'Deze sessie is beëindigd. Start het spel opnieuw vanuit RomM.',
     },
     waiting: {
         title: 'Controller is afwezig',
@@ -1559,6 +1569,7 @@ const ar = {
     disconnect: {
         title: 'انقطع الاتصال',
         message: 'انتهت الجلسة.',
+        relaunch: 'انتهت هذه الجلسة. أعد تشغيل اللعبة من RomM.',
     },
     waiting: {
         title: 'المتحكم غائب',
@@ -1690,6 +1701,7 @@ const ko = {
     disconnect: {
         title: '연결 끊김',
         message: '세션이 종료되었습니다.',
+        relaunch: '이 세션이 종료되었습니다. RomM에서 게임을 다시 실행하세요.',
     },
     waiting: {
         title: '컨트롤러 부재 중',
@@ -1821,6 +1833,7 @@ const ja = {
     disconnect: {
         title: '切断されました',
         message: 'セッションは終了しました。',
+        relaunch: 'このセッションは終了しました。RomM からゲームをもう一度起動してください。',
     },
     waiting: {
         title: 'コントローラーが離席中',
@@ -1952,6 +1965,7 @@ const vi = {
     disconnect: {
         title: 'Đã ngắt kết nối',
         message: 'Phiên đã kết thúc.',
+        relaunch: 'Phiên này đã kết thúc. Hãy khởi chạy lại trò chơi từ RomM.',
     },
     waiting: {
         title: 'Người điều khiển vắng mặt',
@@ -2083,6 +2097,7 @@ const th = {
     disconnect: {
         title: 'ตัดการเชื่อมต่อแล้ว',
         message: 'เซสชันสิ้นสุดลงแล้ว',
+        relaunch: 'เซสชันนี้สิ้นสุดแล้ว เปิดเกมอีกครั้งจาก RomM',
     },
     waiting: {
         title: 'ผู้ควบคุมไม่อยู่',
@@ -2214,6 +2229,7 @@ const fil = {
     disconnect: {
         title: 'Nadiskonekta',
         message: 'Nagtapos na ang session.',
+        relaunch: 'Tapos na ang session na ito. I-relaunch ang laro mula sa RomM.',
     },
     waiting: {
         title: 'Wala ang Controller',
@@ -2345,6 +2361,7 @@ const da = {
     disconnect: {
         title: 'Forbindelse afbrudt',
         message: 'Sessionen er afsluttet.',
+        relaunch: 'Denne session er afsluttet. Start spillet igen fra RomM.',
     },
     waiting: {
         title: 'Controlleren er væk',
