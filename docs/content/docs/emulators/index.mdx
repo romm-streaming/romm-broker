@@ -25,6 +25,7 @@ and [wiring it into RomM](/docs/container#wiring-it-into-romm).
 | `lichii` | Switch, Switch 2 (experimental) | no | no | no | `nand/user/save/` plus the profile store under `nand/system/save/`, in Lichii's own data folder |
 | `shadps4` | PlayStation 4 | no | no | no | `home/1000/savedata/` |
 | `rpcs3` | PlayStation 3 | no (a resume state is written at exit) | no | no | `home/00000001/savedata/` and `savestates/` under `dev_hdd0/` |
+| `xbased` | Xbox | no | no | no | `hdd/Partition1/UDATA/`, `hdd/Partition1/TDATA/` and `console/` (the EEPROM) under `XBASED_DATA_DIR` |
 | `xemu` | Xbox | no | no | no | extracted from the HDD image into a staging directory |
 | `xenia` | Xbox 360 | no | no | no | `content/` under `XENIA_DATA_DIR` |
 | `scummvm` | LucasArts and Sierra era adventure games | yes, over the Global Main Menu | no | no | `saves/` under `SCUMMVM_DATA_DIR` |
@@ -56,7 +57,7 @@ attribute of its class in the
 [Python reference](/docs/developer/reference/emulators).
 
 RetroArch, Flycast, DuckStation, PPSSPP, Dolphin, PCSX2, RPCS3, ScummVM, Cemu,
-Azahar, Eden, Lichii, shadPS4, xemu and Xenia also take
+Azahar, Eden, Lichii, shadPS4, xbased, xemu and Xenia also take
 [declared imports](/docs/api/imports): save files made outside the broker,
 such as another emulator's, placed into the session at activate.
 [What each emulator takes](/docs/api/imports#what-each-emulator-takes) lists
@@ -502,6 +503,58 @@ left off the emulator's list of supported file types. A PKG file isn't
 affected either way, since its installer is separate from the cache. See
 [RPCS3 setup](/docs/emulators/setup#rpcs3) for sizing the cache and the disk
 space an archive needs.
+
+## xbased
+
+`emulator: "xbased"` launches xbased, a Vulkan original Xbox emulator. xemu
+stays registered beside it, so either can be picked per platform in RomM.
+xbased has no save states in this version: `resume_slot` is logged and
+ignored, and the game's own save data is what persists.
+
+`rom.path` can be an XISO disc image (`.iso` or `.xiso`), a `.chd`, or an
+extracted game folder holding `default.xbe`. Anything else is refused at
+activate with `no bootable file found` and xbased is never started, because
+xbased answers a file that is not an Xbox disc with a blocking dialog. For a
+CHD only the header is checked: its contents cannot be read before launch, so
+a CHD of another system still reaches xbased, and the stop below ends it.
+
+The launch is `XBASED_BIN -c <XBASED_CONFIG> hdd=<XBASED_HDD_DIR> fullscreen=1 <disc>`.
+Before each launch the broker sets `update.check=0` and `fullscreen=1` in that
+settings file, keeping every other line you put there, and starts xbased
+without `APPIMAGE` in its environment, so it never looks for or offers an
+update.
+
+xbased keeps the Xbox hard disk as a plain folder, so saves are ordinary
+files: `UDATA/` and `TDATA/` under `hdd/Partition1/`. The console's EEPROM,
+which every console-locked save signature depends on, travels in the archive
+as `console/eeprom.bin` and is copied to `hdd/eeprom.bin` before launch and
+back after exit. A player with no EEPROM in their archive starts with
+xbased's first-run one, which the next archive then carries. If the EEPROM
+can't be copied back at exit, the end-of-game message warns that the upload
+may be stale. At activate
+every title's saves and both EEPROM copies are cleared before the archive is
+restored, so nothing of an earlier player's reaches this one.
+
+An archive made by `xemu` (its saves sit under `saves/UDATA/` and
+`saves/TDATA/`) is restored too: the launch moves those folders into
+`hdd/Partition1/`, with each title folder lower-cased (merged with any copy
+in another case), and the exit after it ships the whole save set rather than
+only what changed, so the first xbased archive stands on its own. Archives
+xbased makes carry `"save_format": "xbased-1"` in their manifest's `session`.
+
+Exit is SIGTERM to xbased's whole process group (it forks a native-core
+child), and SIGKILL to the group after
+[`XBASED_STOP_WAIT`](/docs/configuration/emulators#xbased) seconds for
+anything still running, such as a process held up by a dialog. Any xbased the
+broker did not start is stopped before every activate, launch and exit. A
+process counts as xbased when it runs `XBASED_BIN` itself or a program under
+the folder `XBASED_BIN` really lives in (a symlink is followed, so
+`/usr/bin/xbased` pointing at `/opt/xbased/AppRun` means `/opt/xbased/`).
+When that folder is a shared one such as `/usr/bin` or `/opt`, only
+`XBASED_BIN` itself counts, so nothing else in the container is stopped.
+
+A [declared import](/docs/api/imports#what-each-emulator-takes) can bring in
+the `UDATA` and `TDATA` folders of the game being launched.
 
 ## xemu
 

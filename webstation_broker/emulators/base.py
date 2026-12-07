@@ -511,6 +511,17 @@ def _clear_pid_record() -> None:
         log.warning("could not clear emulator pid record: %s", exc)
 
 
+def _proc_pids() -> list[int]:
+    """Every pid currently visible in `/proc`.
+
+    Returns:
+        The pids, or an empty list (logged) when `/proc` cannot be listed.
+    """
+    try:
+        return [int(entry) for entry in os.listdir(_PROC_DIR) if entry.isdigit()]
+    except OSError as exc:
+        log.warning("could not list %s to find stray emulator processes: %s", _PROC_DIR, exc)
+        return []
 def _start_time(pid: int) -> Optional[int]:
     """Read a process's kernel start time (field 22 of `/proc/<pid>/stat`).
 

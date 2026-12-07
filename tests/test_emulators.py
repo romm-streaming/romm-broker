@@ -19,7 +19,7 @@ from typing import Any, Optional
 import pytest
 
 from webstation_broker import emulators, imports, saves
-from webstation_broker.emulators import base, retroarch, rpcs3, scummvm, xemu, xenia
+from webstation_broker.emulators import base, retroarch, rpcs3, scummvm, xbased, xemu, xenia
 
 from .conftest import (
     DETACHED_CMD,
@@ -42,6 +42,9 @@ def _xemu_off_config(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """
     monkeypatch.setattr(xemu, "XEMU_TOML", tmp_path / "xemu.toml")
     monkeypatch.setattr(xemu, "FALLBACK_HDD_IMAGE", tmp_path / "xemu" / "xbox_hdd.qcow2")
+    monkeypatch.setattr(xbased, "XBASED_DATA_DIR", tmp_path / "xbased")
+    monkeypatch.setattr(xbased, "XBASED_HDD_DIR", tmp_path / "xbased" / "hdd")
+    monkeypatch.setattr(xbased, "XBASED_CONFIG", tmp_path / "xbased" / "xbased.ini")
 
 
 def test_an_unknown_name_resolves_to_nothing() -> None:
@@ -1034,6 +1037,7 @@ _IMPORTING: frozenset[str] = frozenset(
         "rpcs3",
         "scummvm",
         "shadps4",
+        "xbased",
         "xemu",
         "xenia",
     }
@@ -1345,6 +1349,7 @@ _EXAMPLE_PLATFORM: dict[str, str] = {
     "rpcs3": "ps3",
     "scummvm": "scummvm",
     "shadps4": "ps4",
+    "xbased": "xbox",
     "xemu": "xbox",
     "xenia": "xbox360",
 }
@@ -1384,6 +1389,7 @@ _EXAMPLES: list[tuple[str, str, bytes]] = [
     ("scummvm", ".import/state/monkey.s02", b"progress"),
     ("retroarch", ".import/save/Game.srm", b"sram"),
     ("shadps4", ".import/save/CUSA12345/SAVE00/data.bin", b"progress"),
+    ("xbased", ".import/save/UDATA/4D530064/TitleMeta.xbx", b"meta"),
     ("xemu", ".import/save/UDATA/4D530064/TitleMeta.xbx", b"meta"),
     ("xenia", ".import/save/content/E0FFFFFFFFFFFFFF/4D5307E6/00000001/SAVEGAME/savedata.bin", b"save"),
     ("xenia", ".import/save/content/E0FFFFFFFFFFFFFF/4D5307E6/Headers/00000001/SAVEGAME", b"header"),
@@ -1406,6 +1412,7 @@ _EXAMPLE_ROM: dict[str, imports.RomRef] = {
     "cemu": imports.RomRef(1, "Game", "wiiu", title_id="1010EC00"),
     "eden": imports.RomRef(1, "Game", "switch", title_id="0100000000010000"),
     "lichii": imports.RomRef(1, "Game", "switch-2", title_id="0100000000010000"),
+    "xbased": imports.RomRef(1, "Game", "xbox", title_id="4D530064"),
     "xemu": imports.RomRef(1, "Game", "xbox", title_id="4D530064"),
     "xenia": imports.RomRef(1, "Game", "xbox360", title_id="4D5307E6"),
 }
@@ -1414,7 +1421,7 @@ _EXAMPLE_ROM: dict[str, imports.RomRef] = {
 _EXAMPLE_SEED: dict[str, Callable[[base.Emulator], None]] = {"xenia": _seed_xenia}
 """What an emulator's hook reads before launch, written into the emulator's patched `save_root`."""
 
-_EXAMPLE_ROM_FILE: dict[str, Callable[[Path], Path]] = {"xemu": xiso}
+_EXAMPLE_ROM_FILE: dict[str, Callable[[Path], Path]] = {"xbased": xiso, "xemu": xiso}
 """How to write the rom file, where the emulator reads the session's id off it rather than RomM's."""
 
 
