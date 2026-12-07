@@ -400,7 +400,10 @@ session can answer. So before every launch the broker records the same
 `/config/.local/share/lichii.migration/`), and nothing is imported from Eden.
 If that folder holds a `pending` or `journal` file, an import was interrupted
 part way: the broker refuses to launch and leaves it alone. Open Lichii in
-[desktop mode](/docs/emulators/setup#lichii) to finish or discard it.
+[desktop mode](/docs/emulators/setup#lichii) and recover it (**Retry**), then
+choose **Start fresh**, or delete the `pending` and `journal` files by hand if
+you do not need the old profile (the command is in the error message and on
+that page).
 
 A [declared import](/docs/api/imports#what-each-emulator-takes) takes the same
 NAND export shapes as Eden, placed into Lichii's own NAND.
