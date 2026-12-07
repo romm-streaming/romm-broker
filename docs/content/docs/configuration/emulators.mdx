@@ -230,6 +230,18 @@ RPCS3's data folder isn't configurable here either. On Linux, everything
 (`config.yml`, `dev_flash/`, `dev_hdd0/` and the save states) lives under
 `/config/.config/rpcs3`.
 
+## xbased
+
+| Env var | Default | Purpose |
+| --- | --- | --- |
+| `XBASED_BIN` | `/opt/xbased/AppRun` | xbased binary. Processes run from the folder it really lives in (symlinks followed) count as xbased for the stray check; in a shared folder such as `/usr/bin` only the binary itself does. |
+| `XBASED_DATA_DIR` | `/config/.local/share/xbased` | xbased's data folder, the root the save subtrees are named from. |
+| `XBASED_HDD_DIR` | `<XBASED_DATA_DIR>/hdd` | The hard disk folder passed as `hdd=`. Must sit inside `XBASED_DATA_DIR`; anything else falls back to the default, logged. |
+| `XBASED_CONFIG` | `<XBASED_DATA_DIR>/xbased.ini` | The settings file passed as `-c`; `update.check=0` and `fullscreen=1` are set in it before each launch, other lines kept. |
+| `XBASED_LOG_PATH` | `/config/xbased.log` | Where xbased's stdout/stderr is captured. |
+| `XBASED_STOP_WAIT` | `10` | SIGTERM grace for xbased's process group before SIGKILL. |
+| `XBASED_STRAY_TERM_WAIT` | `5` | Grace a leftover xbased process from an earlier session gets to exit before SIGKILL. The process is re-checked by pid and start time before each signal, so a reused pid is never hit. |
+
 ## xemu
 
 | Env var | Default | Purpose |

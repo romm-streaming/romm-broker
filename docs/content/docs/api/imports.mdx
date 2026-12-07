@@ -51,9 +51,9 @@ checking imports answers 500 with
 `{"detail": {"error": "import_preflight_failed"}}`, still before anything is
 cleared.
 
-**Fifteen emulators accept imports so far.** RetroArch, Flycast, DuckStation,
+**Sixteen emulators accept imports so far.** RetroArch, Flycast, DuckStation,
 PPSSPP, Dolphin, PCSX2, RPCS3, ScummVM, Cemu, Azahar, Eden, Lichii, shadPS4,
-xemu and Xenia take the kinds listed under
+xbased, xemu and Xenia take the kinds listed under
 [What each emulator takes](#what-each-emulator-takes), and every other
 emulator refuses each import member with `kind_not_accepted`. The structural
 checks run first either way: a bad manifest answers `manifest_invalid` and a
@@ -150,6 +150,7 @@ through a symlink, or the member is refused.
 | `eden` | Switch NAND save folders, `nand/user/save/<space>/<user>/<title>/`, with the profile store an account save needs | not taken | not taken |
 | `lichii` | the same as `eden`, placed into Lichii's own NAND | not taken | not taken |
 | `azahar` | 3DS save data from an unencrypted SD card or NAND folder: `title/` and `extdata/` folders | not taken | not taken |
+| `xbased` | the launched game's `UDATA/<title id>/` and `TDATA/<title id>/` folders, placed under `hdd/Partition1/` | not taken | not taken |
 | `xemu` | the launched game's `UDATA/<title id>/` and `TDATA/<title id>/` folders | not taken | not taken |
 | `xenia` | Xbox 360 save folders, `content/<XUID>/<title id>/00000001/`, with their `Headers/` file | not taken | not taken |
 | `shadps4` | PS4 save folders, `<serial>/<save dir>/` | not taken | not taken |
@@ -425,7 +426,7 @@ one folder:
   if the import is then refused.
 
 
-**Cemu, Eden, Azahar, xemu, Xenia and shadPS4** take saves and nothing else.
+**Cemu, Eden, Azahar, xbased, xemu, Xenia and shadPS4** take saves and nothing else.
 A `state` or `memcard` member is `kind_not_accepted`, since none of them has
 either. A save that lands on a file the archive already holds is a
 `destination_conflict`. The import does not merge with the archive's copy, so
@@ -532,6 +533,20 @@ and the launch then writes it into the hard drive image:
   Names compare without regard to case: `Save.dat` and `save.dat` are one
   file, so they are a `destination_conflict`, and so is a save that differs
   from the archive's copy only in case.
+
+**xbased** takes the same `UDATA/<title id>/<files>` and
+`TDATA/<title id>/<files>` shapes as xemu, at the top of the member's path, in
+either case, and places them under `hdd/Partition1/` with the title folder in
+lower case, the way xbased itself writes it:
+
+- The title must be the session's. The session's title id comes from the
+  disc's certificate (an XISO or an extracted folder), or from RomM's
+  `title_id` when the disc cannot be read before launch, as with a `.chd`.
+  Unlike xemu, RomM's id is enough here: the activate clears every title on
+  the hard disk and the exit dumps every title, so a save placed under it is
+  never stranded. With neither, the member is `identity_unknown`.
+- Any other shape, a folder above `UDATA` or `TDATA` included, is
+  `unrecognised_layout`. The FATX name limits and case rules above apply.
 
 **Xenia** files a save under the profile that is signed in, which the
 broker reads from `logged_profile_slot_0_xuid` in Xenia's config,
@@ -697,13 +712,13 @@ The emulator needs to know which game this is, and neither the rom nor
 RomM says. ScummVM refuses a save this way when it detects no game in the rom
 folder, and RPCS3 a state when the boot target carries no title id. For Xenia,
 neither the rom nor RomM names the title; for xemu, the disc's own certificate
-does not, whatever RomM sends; for Cemu, neither does when the member's path
+does not, whatever RomM sends; for xbased, neither the disc nor RomM does; for Cemu, neither does when the member's path
 names no title; for shadPS4, the member's path names no serial.
 
 ### `identity_mismatch` [#identity-mismatch]
 The member belongs to a different game than the one being launched. When
 RomM supplied the session's id, the detail says how to correct it. Cemu,
-Eden, Azahar, shadPS4, xemu and Xenia check a save's title this way; Cemu,
+Eden, Azahar, shadPS4, xbased, xemu and Xenia check a save's title this way; Cemu,
 Eden, Azahar and shadPS4 check only when the session names a game at all,
 which for shadPS4 means the rom's own `param.sfo` or RomM's `title_id`.
 
