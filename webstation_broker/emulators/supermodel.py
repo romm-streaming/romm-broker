@@ -36,8 +36,8 @@ def _display_size(env: dict[str, str]) -> Optional[str]:
 
     Supermodel renders fullscreen at its configured resolution, 496x384 unless
     set, rather than at the window's size, so the desktop's size is passed in.
-    Xwayland mirrors the Wayland output, so xdotool measures it the way the
-    ScummVM launcher does.
+    xdotool measures the X display the way the ScummVM launcher does: Xwayland
+    mirrors the Wayland output, and an X11-only session is the display itself.
 
     Args:
         env: The session environment the emulator is launched into.
@@ -123,8 +123,9 @@ class Supermodel(Emulator):
         """
         self.stop()
         env = base_launch_env()
-        # Run natively on Wayland; the X display is only asked for its size.
-        env["SDL_VIDEODRIVER"] = "wayland"
+        # Prefer native Wayland, falling back to X11 if it can't connect; an
+        # X11-only session has no WAYLAND_DISPLAY.
+        env["SDL_VIDEODRIVER"] = "wayland,x11" if env.get("WAYLAND_DISPLAY") else "x11"
         # An absolute path can never be read as an option; Supermodel rejects `--`.
         cmd = [SUPERMODEL_BIN, str(rom_path)]
         size = _display_size(env)
