@@ -55,11 +55,21 @@ def test_launch_passes_absolute_rom_and_size_from_data_root(
     rom = _rom(name)
     spawn = Mock()
     monkeypatch.setattr(emu, "_spawn", spawn)
+    monkeypatch.setattr(supermodel, "base_launch_env", lambda: {"WAYLAND_DISPLAY": "wayland-0"})
     emu.launch(emu.resolve_rom_file(rom), None)
     cmd, env = spawn.call_args.args
     assert cmd == [supermodel.SUPERMODEL_BIN, str(rom), "-res=1280,720"]
-    assert env["SDL_VIDEODRIVER"] == "wayland"
+    assert env["SDL_VIDEODRIVER"] == "wayland,x11"
     assert spawn.call_args.kwargs == {"cwd": emu.save_root}
+
+
+def test_launch_uses_x11_in_an_x11_only_session(emu: Supermodel, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no Wayland display in the session, SDL is pointed at X11 instead."""
+    spawn = Mock()
+    monkeypatch.setattr(emu, "_spawn", spawn)
+    monkeypatch.setattr(supermodel, "base_launch_env", lambda: {"DISPLAY": ":0"})
+    emu.launch(_rom(), None)
+    assert spawn.call_args.args[1]["SDL_VIDEODRIVER"] == "x11"
 
 
 def test_launch_without_display_size_keeps_ini_resolution(
