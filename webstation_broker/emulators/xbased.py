@@ -22,8 +22,9 @@ How a session moves saves in and out:
   manifest names xemu, or members land under `saves/UDATA` or `saves/TDATA`,
   the launch moves them into `Partition1` (`_adopt_xemu_layout`), and the exit
   restamps the whole save set so the first xbased archive is complete rather
-  than a delta over an xemu base. Re-signing those saves for xbased hooks in
-  at the same point.
+  than a delta over an xemu base. Before the spawn those saves are re-signed
+  for xbased (`xbox_resign`), with xemu's keys from the files its xemu.toml
+  names; the activate response reports it as `xbox_resign`.
 - imports: a declared import `UDATA/<title id>/...` or `TDATA/<title id>/...`
   is placed under `hdd/Partition1/`, the title folder in lower case as the
   console (and xbased's own importer) writes it.
@@ -50,7 +51,7 @@ from pathlib import Path
 from typing import Any, Optional, Union
 
 from .. import imports, settings
-from . import xbox_disc
+from . import xbox_disc, xbox_resign, xemu
 from .base import Emulator, _cmdline, _proc_pids, base_launch_env, disc_number
 
 log = logging.getLogger(__name__)
@@ -878,6 +879,8 @@ class Xbased(Emulator):
         """Whether xbased had to be killed rather than exiting on SIGTERM."""
         self._title_id: Optional[str] = None
         """The disc's title id, when it could be read before launch."""
+        self._resign_report: Optional[xbox_resign.ResignReport] = None
+        """What the re-sign of an adopted xemu archive did, for the activate response."""
 
     @property
     def partition1(self) -> Path:
@@ -1032,6 +1035,7 @@ class Xbased(Emulator):
         _unlink(self.hdd_dir / EEPROM_NAME)
         self._restamp_on_exit = False
         self._forced_exit = False
+        self._resign_report = None
         if cleared:
             log.info("xbased: cleared %d stale save entries before the restore", cleared)
 
@@ -1106,12 +1110,20 @@ class Xbased(Emulator):
         """
         self.stop()
         _reap_strays()
-        if self._xemu_layout_restored():
+        self._resign_report = None
+        xemu_restore = self._xemu_layout_restored()
+        if xemu_restore:
             self._adopt_xemu_layout()
             self._restamp_on_exit = True
         else:
             _empty_dir(self.staging_dir)
         self._prepare_hdd()
+        if xemu_restore:
+            # After `_prepare_hdd`: the new console signatures take the HD key
+            # of the EEPROM this session boots with.
+            self._resign_report = xbox_resign.resign_xemu_saves(
+                self.partition1, rom_path, self.hdd_dir, xemu.XEMU_TOML
+            )
         _pin_ini(self.config_path)
         self._title_id = _rom_title_id(rom_path)
         if self._title_id:
@@ -1129,6 +1141,17 @@ class Xbased(Emulator):
         ]
         log.info("launching xbased (rom=%s, hdd=%s)", rom_path, self.hdd_dir)
         self._spawn(cmd, _launch_env())
+
+    def activate_report(self) -> dict[str, Any]:
+        """Report the re-sign of an adopted xemu archive in the activate response.
+
+        Returns:
+            `{"xbox_resign": {files, resigned, unverified, no_key,
+            skipped_reason}}` after an xemu restore, else nothing.
+        """
+        if self._resign_report is None:
+            return {}
+        return {"xbox_resign": self._resign_report.as_dict()}
 
     def save_and_exit(self, slot: Optional[int]) -> dict[str, Any]:
         """Stop xbased, copy the EEPROM back for the dump, and restamp after an xemu restore.
