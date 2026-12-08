@@ -542,6 +542,21 @@ in another case), and the exit after it ships the whole save set rather than
 only what changed, so the first xbased archive stands on its own. Archives
 xbased makes carry `"save_format": "xbased-1"` in their manifest's `session`.
 
+xbased signs saves differently from xemu (every title key zero, and its own
+EEPROM's HD key), so a save xemu wrote would show as damaged. Before xbased
+starts, the broker re-signs those saves the way xbased's own xemu import
+does: it reads xemu's keys from the files xemu's
+[`XEMU_TOML`](/docs/configuration/emulators#xemu) names under `[sys.files]`
+(`eeprom_path`, by default `eeprom.bin` beside xemu.toml, plus `bootrom_path`
+and `flashrom_path`), the title keys from the disc's `default.xbe`, and the
+new HD key from the session's `hdd/eeprom.bin` (or xbased's first-run one).
+Only a signature that checks out with xemu's keys is replaced; anything else,
+such as a save locked to another console, stays as it was. The keys are never
+written or logged. Without those files, or for a CHD disc (its `default.xbe`
+can't be read before launch), the saves are moved but not re-signed, and the
+activate response's `xbox_resign.skipped_reason` says why. The next archive
+is in xbased's format, so this happens once per player.
+
 Exit is SIGTERM to xbased's whole process group (it forks a native-core
 child), and SIGKILL to the group after
 [`XBASED_STOP_WAIT`](/docs/configuration/emulators#xbased) seconds for

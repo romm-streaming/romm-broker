@@ -253,7 +253,7 @@ RPCS3's data folder isn't configurable here either. On Linux, everything
 | Env var | Default | Purpose |
 | --- | --- | --- |
 | `XEMU_BIN` | `/opt/xemu/AppRun` | xemu binary. |
-| `XEMU_TOML` | `/config/.local/share/xemu/xemu/xemu.toml` | xemu's config, read for the HDD image path and pinned for the renderer. Passed to xemu as `-config_path` on every launch, so moving it moves the file both read. |
+| `XEMU_TOML` | `/config/.local/share/xemu/xemu/xemu.toml` | xemu's config, read for the HDD image path and pinned for the renderer. xbased reads it too, for the EEPROM, boot ROM and BIOS that re-sign xemu saves. Passed to xemu as `-config_path` on every launch, so moving it moves the file both read. |
 | `XEMU_HDD_IMAGE` | `/config/xemu/xbox_hdd.qcow2` | HDD image used only when `xemu.toml` has no usable `hdd_path`. |
 | `XEMU_RENDERER` | `OPENGL` | Renderer pinned in `xemu.toml` before each launch; `VULKAN` where the driver is known good, `KEEP` to leave the file alone. |
 | `XEMU_SOFTWARE_GL` | unset | Truthy renders xemu on the CPU (`LIBGL_ALWAYS_SOFTWARE` for xemu only); slow, for hosts where both GPU paths abort. |
