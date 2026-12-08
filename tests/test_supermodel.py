@@ -58,7 +58,7 @@ def test_launch_passes_absolute_rom_and_size_from_data_root(
     monkeypatch.setattr(supermodel, "base_launch_env", lambda: {"WAYLAND_DISPLAY": "wayland-0"})
     emu.launch(emu.resolve_rom_file(rom), None)
     cmd, env = spawn.call_args.args
-    assert cmd == [supermodel.SUPERMODEL_BIN, str(rom), "-res=1280,720"]
+    assert cmd == [supermodel.SUPERMODEL_BIN, str(rom), "-window", "-borderless", "-res=1280,720"]
     assert env["SDL_VIDEODRIVER"] == "wayland,x11"
     assert spawn.call_args.kwargs == {"cwd": emu.save_root}
 
@@ -81,7 +81,7 @@ def test_launch_without_display_size_keeps_ini_resolution(
     monkeypatch.setattr(emu, "_spawn", spawn)
     monkeypatch.setattr(supermodel, "_display_size", lambda env: None)
     emu.launch(rom, None)
-    assert spawn.call_args.args[0] == [supermodel.SUPERMODEL_BIN, str(rom)]
+    assert spawn.call_args.args[0] == [supermodel.SUPERMODEL_BIN, str(rom), "-window", "-borderless"]
 
 
 def test_rom_outside_library_is_refused(emu: Supermodel, tmp_path: Path) -> None:

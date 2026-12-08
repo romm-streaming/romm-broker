@@ -822,8 +822,9 @@ A state is about 30 MB, so nine or ten full slots go over the 256 MiB
 [`SAVE_FILE_MAX_BYTES`](/docs/configuration) default, and then the exit saves
 nothing, NVRAM included. Raise it if players use most of the slots.
 
-Supermodel renders fullscreen at a fixed resolution rather than the window's,
-so the broker passes the desktop's current size when it launches a game.
+Supermodel runs in a borderless window, which a window rule in the image
+opens maximized, and the game follows the window's size; the broker passes the
+desktop's current size as the starting size.
 
 ## Desktop
 

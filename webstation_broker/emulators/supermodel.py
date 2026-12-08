@@ -34,10 +34,11 @@ SUPERMODEL_LOG_PATH = Path(os.environ.get("SUPERMODEL_LOG_PATH", "/config/superm
 def _display_size(env: dict[str, str]) -> Optional[str]:
     """Read the desktop's size as Supermodel's `-res` value.
 
-    Supermodel renders fullscreen at its configured resolution, 496x384 unless
-    set, rather than at the window's size, so the desktop's size is passed in.
-    xdotool measures the X display the way the ScummVM launcher does: Xwayland
-    mirrors the Wayland output, and an X11-only session is the display itself.
+    Supermodel opens its window at its configured resolution, 496x384 unless
+    set, so the desktop's size is passed in as a starting size; the image's
+    window rule then maximizes it to the display. xdotool measures the X
+    display the way the ScummVM launcher does: Xwayland follows the Wayland
+    output, and an X11-only session is the display itself.
 
     Args:
         env: The session environment the emulator is launched into.
@@ -126,8 +127,13 @@ class Supermodel(Emulator):
         # Prefer native Wayland, falling back to X11 if it can't connect; an
         # X11-only session has no WAYLAND_DISPLAY.
         env["SDL_VIDEODRIVER"] = "wayland,x11" if env.get("WAYLAND_DISPLAY") else "x11"
+        # Windowed, overriding the INI: fullscreen Supermodel keeps its launch size
+        # when the display resizes, as it does whenever the player resizes their
+        # browser, while a window's game follows the window, which the image's
+        # window rule maximizes. Borderless keeps a title bar off the stream; the
+        # rule leaves one on for desktop launches.
         # An absolute path can never be read as an option; Supermodel rejects `--`.
-        cmd = [SUPERMODEL_BIN, str(rom_path)]
+        cmd = [SUPERMODEL_BIN, str(rom_path), "-window", "-borderless"]
         size = _display_size(env)
         if size is not None:
             cmd.append(f"-res={size}")

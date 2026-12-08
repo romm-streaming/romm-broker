@@ -537,8 +537,14 @@ Controllers are pre-configured in
 | View, punch, kick and other buttons | A, B, X, Y |
 | Light gun aim / trigger | Mouse and left click, or left stick and A |
 
-Supermodel renders at the desktop's size when the game starts, so resizing
-the browser afterwards only scales the picture. If steering or pedals need
-calibrating, do it in the game's test menu from a RomM launch: calibration
-lives in NVRAM. The next RomM Model 3 launch clears desktop NVRAM and F5
-save states.
+RomM launches run Supermodel in a borderless window that a rule in the
+image's `/etc/xdg/labwc/rc.xml` opens maximized, so the game follows the
+browser as it resizes. An `rc.xml` of your own under `~/.config/labwc` or
+`~/.config/openbox` replaces that file: copy its Supermodel `<application>`
+rule into your `<applications>` block, or the whole block if you have none,
+outside any `<windowRules>`. Supermodel shows the mouse pointer while
+windowed.
+
+If steering or pedals need calibrating, do it in the game's test menu from a
+RomM launch: calibration lives in NVRAM. The next RomM Model 3 launch clears
+desktop NVRAM and F5 save states.
