@@ -1,7 +1,8 @@
-"""Check the Supermodel desktop wrapper with a fake binary, without a container or GPU."""
+"""Check the Supermodel desktop wrapper, window rule and seeded INI, without a container or GPU."""
 
 import os
 import subprocess
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
@@ -37,3 +38,20 @@ def test_wrapper_runs_from_data_dir_with_absolute_rom(tmp_path: Path, xdg: str) 
         "/roms/scud.zip",
         "wayland",
     ]
+
+
+def test_window_rule_maximizes_supermodel() -> None:
+    """selkies-wm maximizes Supermodel's fixed-size window only by rule, so it follows the display."""
+    root = ET.parse(ROOT / "root/etc/xdg/labwc/rc.xml").getroot()
+    # Any other section here would change selkies-wm's defaults for every app.
+    assert [child.tag for child in root] == ["applications"]
+    rule = next((r for r in root.findall("applications/application") if r.get("class") == "supermodel"), None)
+    assert rule is not None
+    # Only maximized: desktop launches keep their title bar, and RomM's are borderless.
+    assert [(child.tag, child.text) for child in rule] == [("maximized", "yes")]
+
+
+def test_seeded_ini_leaves_supermodel_windowed() -> None:
+    """Fullscreen Supermodel keeps its launch size when the display resizes, so the INI leaves it off."""
+    ini = (ROOT / "root/defaults/Supermodel.ini").read_text()
+    assert "FullScreen" not in ini
