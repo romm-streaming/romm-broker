@@ -1609,6 +1609,7 @@ async def _launch_game(body: GameIn, request: Request, route: str) -> dict[str, 
         **{key: value for key, value in reported.items() if value},
         **({"core_rule": pick.rule} if pick is not None else {}),
         "firmware": firmware_report,
+        **emulator.activate_report(),
     }
 
 

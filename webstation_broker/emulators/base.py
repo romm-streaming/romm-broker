@@ -1834,6 +1834,14 @@ class Emulator:
             identity: The restored archive's manifest `session`, or None.
         """
 
+    def activate_report(self) -> dict[str, Any]:
+        """Extra fields for the activate response, read once the launch returned.
+
+        Returns:
+            Nothing by default.
+        """
+        return {}
+
     def boot_context(self) -> str:
         """Extra words for a launch or early-exit message, naming what booted.
 
