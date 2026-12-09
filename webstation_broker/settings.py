@@ -88,6 +88,15 @@ SELKIES_MASTER_TOKEN = os.environ.get("SELKIES_MASTER_TOKEN", "")
 ROM_ROOT = Path(os.environ.get("ROM_ROOT", "/romm"))
 """ROM library root, from `ROM_ROOT` (default `/romm`); activate rejects paths outside it."""
 
+HOOKSHOT_GAME_DIR = Path(os.environ.get("HOOKSHOT_GAME_DIR", "/opt/hookshot"))
+"""Installed Hookshot game directory, from `HOOKSHOT_GAME_DIR` (default `/opt/hookshot`)."""
+
+HOOKSHOT_ROM_PATH = os.environ.get("HOOKSHOT_ROM_PATH", "")
+"""Absolute path to the .nup used to build Hookshot, from `HOOKSHOT_ROM_PATH` (default unset)."""
+
+HOOKSHOT_DATA_DIR = Path(os.environ.get("HOOKSHOT_DATA_DIR", "/config/hookshot"))
+"""Hookshot session data directory, from `HOOKSHOT_DATA_DIR` (default `/config/hookshot`)."""
+
 
 def rom_root() -> Path:
     """Return `ROM_ROOT` with symlinks resolved, for containment checks.
