@@ -21,6 +21,12 @@ are in seconds.
 | `DESKTOP_BIN` | `selkies-desktop` | What the `desktop` type launches on images whose selkies has no session mode API (before 2.3.0). Unused from selkies 2.3.0 on, where the broker switches selkies' built-in window manager into desktop mode instead. |
 | `DESKTOP_STOP_WAIT` | `15` | SIGTERM grace before SIGKILL for the desktop session, and for every app left open on it. Longer than the base 5 s because it is mostly spent on those apps writing their config and save data on the way out. |
 
+Several launchers also pin their emulator onto Xwayland inside Wayland sessions
+so `xdotool` hotkeys, `WM_DELETE_WINDOW` shutdowns, or toolkit rendering behave
+consistently with the image's desktop entries: `QT_QPA_PLATFORM=xcb` for
+Azahar, Dolphin, Eden, PPSSPP and RPCS3; `GDK_BACKEND=x11` for Cemu; and
+`SDL_VIDEODRIVER=x11` for Flycast and ScummVM.
+
 ## PCSX2
 
 | Env var | Default | Purpose |
@@ -52,7 +58,7 @@ fetch is logged and the game boots with whatever bundle is there, or none.
 
 | Env var | Default | Purpose |
 | --- | --- | --- |
-| `DUCKSTATION_BIN` | `/opt/duckstation/AppRun` | DuckStation binary. |
+| `DUCKSTATION_BIN` | `/usr/bin/duckstation-qt` | DuckStation binary (image wrapper around `/opt/duckstation/AppRun`). |
 | `DUCKSTATION_LOG_PATH` | `/config/duckstation.log` | Where DuckStation's stdout/stderr is captured. |
 | `DUCKSTATION_STOP_WAIT` | `30` | SIGTERM grace before SIGKILL; the graceful shutdown serialises the resume state. |
 
@@ -99,7 +105,7 @@ does get passed to Cemu directly, so both sides actually use it.
 
 | Env var | Default | Purpose |
 | --- | --- | --- |
-| `AZAHAR_BIN` | `/opt/azahar/AppRun` | Azahar binary. |
+| `AZAHAR_BIN` | `/usr/bin/azahar` | Azahar binary (image wrapper around `/opt/azahar/AppRun`). |
 | `AZAHAR_LOG_PATH` | `/config/azahar.log` | Where Azahar's stdout/stderr is captured. |
 | `AZAHAR_STOP_WAIT` | `5` | SIGTERM grace before SIGKILL (no SIGTERM handler, process-group teardown only). |
 
@@ -214,7 +220,7 @@ written) sits at the root of that folder, and saves live under
 
 | Env var | Default | Purpose |
 | --- | --- | --- |
-| `RPCS3_BIN` | `/opt/rpcs3/AppRun` | RPCS3 binary. |
+| `RPCS3_BIN` | `/usr/bin/rpcs3` | RPCS3 binary (image wrapper around `/opt/rpcs3/AppRun`). |
 | `RPCS3_LOG_PATH` | `/config/rpcs3.log` | Where RPCS3's stdout/stderr is captured. |
 | `RPCS3_INSTALL_TIMEOUT` | `1800` | How long a PKG install may run; decryption of a multi-GB package takes minutes. |
 | `RPCS3_BOOT_WAIT` | `90.0` | How long the boot watchdog waits for PINE to report a running game before the launch is flagged `boot_failed`. |
@@ -230,12 +236,24 @@ RPCS3's data folder isn't configurable here either. On Linux, everything
 (`config.yml`, `dev_flash/`, `dev_hdd0/` and the save states) lives under
 `/config/.config/rpcs3`.
 
+## xbased
+
+| Env var | Default | Purpose |
+| --- | --- | --- |
+| `XBASED_BIN` | `/opt/xbased/AppRun` | xbased binary. Processes run from the folder it really lives in (symlinks followed) count as xbased for the stray check; in a shared folder such as `/usr/bin` only the binary itself does. |
+| `XBASED_DATA_DIR` | `/config/.local/share/xbased` | xbased's data folder, the root the save subtrees are named from. |
+| `XBASED_HDD_DIR` | `<XBASED_DATA_DIR>/hdd` | The hard disk folder passed as `hdd=`. Must sit inside `XBASED_DATA_DIR`; anything else falls back to the default, logged. |
+| `XBASED_CONFIG` | `<XBASED_DATA_DIR>/xbased.ini` | The settings file passed as `-c`; `update.check=0` and `fullscreen=1` are set in it before each launch, other lines kept. |
+| `XBASED_LOG_PATH` | `/config/xbased.log` | Where xbased's stdout/stderr is captured. |
+| `XBASED_STOP_WAIT` | `10` | SIGTERM grace for xbased's process group before SIGKILL. |
+| `XBASED_STRAY_TERM_WAIT` | `5` | Grace a leftover xbased process from an earlier session gets to exit before SIGKILL. The process is re-checked by pid and start time before each signal, so a reused pid is never hit. |
+
 ## xemu
 
 | Env var | Default | Purpose |
 | --- | --- | --- |
 | `XEMU_BIN` | `/opt/xemu/AppRun` | xemu binary. |
-| `XEMU_TOML` | `/config/.local/share/xemu/xemu/xemu.toml` | xemu's config, read for the HDD image path and pinned for the renderer. Passed to xemu as `-config_path` on every launch, so moving it moves the file both read. |
+| `XEMU_TOML` | `/config/.local/share/xemu/xemu/xemu.toml` | xemu's config, read for the HDD image path and pinned for the renderer. xbased reads it too, for the EEPROM, boot ROM and BIOS that re-sign xemu saves. Passed to xemu as `-config_path` on every launch, so moving it moves the file both read. |
 | `XEMU_HDD_IMAGE` | `/config/xemu/xbox_hdd.qcow2` | HDD image used only when `xemu.toml` has no usable `hdd_path`. |
 | `XEMU_RENDERER` | `OPENGL` | Renderer pinned in `xemu.toml` before each launch; `VULKAN` where the driver is known good, `KEEP` to leave the file alone. |
 | `XEMU_SOFTWARE_GL` | unset | Truthy renders xemu on the CPU (`LIBGL_ALWAYS_SOFTWARE` for xemu only); slow, for hosts where both GPU paths abort. |
@@ -279,7 +297,7 @@ together.
 | --- | --- | --- |
 | `FLYCAST_BIN` | `/opt/flycast/AppRun` | Flycast binary. |
 | `FLYCAST_LOG_PATH` | `/config/flycast.log` | Where Flycast's stdout/stderr is captured. |
-| `FLYCAST_STOP_WAIT` | `20` | How long the Alt+F4 close request gets before escalating to a SIGTERM that Flycast has no handler for, and which skips the save entirely. |
+| `FLYCAST_STOP_WAIT` | `20` | How long the window close request gets before escalating to a SIGTERM that Flycast has no handler for, and which skips the save entirely. |
 | `FLYCAST_STATE_WAIT` | `30.0` | How long the save state written at shutdown has to land on disk. |
 | `FLYCAST_STATE_STABLE` | `1.5` | How long a state's size and mtime must both hold still before it counts as written. |
 

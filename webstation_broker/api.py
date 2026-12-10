@@ -1030,6 +1030,41 @@ def _unwritable_cause(exc: Exception) -> Optional[OSError]:
     return None
 
 
+_IMPORT_PENDING_MESSAGE = (
+    "Lichii has an unfinished profile import. In RomM, go to Administration > Streaming and click "
+    "Open desktop for this container, start Lichii from the desktop, click Retry when it asks to "
+    "recover the unfinished import, then choose Start fresh or Import. Then launch the game again."
+)
+"""The `emulator_import_pending` message, shown to the player as-is.
+
+Only Lichii raises `ImportPendingError`. The labels are Lichii's own (its
+"Recover unfinished import" question, then its "Bring your data along" prompt):
+Lichii cannot start fresh while an import is pending, so Retry comes first.
+`_import_pending_message` appends the manual delete command after these steps.
+"""
+
+
+def _import_pending_message(exc: ImportPendingError) -> str:
+    """Build the `emulator_import_pending` message: the Lichii steps, then the delete command.
+
+    Deleting `pending` and `journal` by hand is the other way out, but it throws
+    away the journal Lichii recovers half-moved files from, so it is offered
+    second and with that warning.
+
+    Args:
+        exc: The refusal, carrying the import record directory when known.
+
+    Returns:
+        The message shown to the player.
+    """
+    state_dir = exc.state_dir if exc.state_dir is not None else Path("/config/.local/share/lichii.migration")
+    command = f"docker exec <container> rm -f {state_dir / 'pending'} {state_dir / 'journal'}"
+    return (
+        f"{_IMPORT_PENDING_MESSAGE} Or, if you do not need the old profile, delete the import record "
+        f"instead: {command} (this discards the recovery journal), then launch the game again."
+    )
+
+
 def _launch_error(emulator: str, exc: Exception) -> HTTPException:
     """Map an exception from `Emulator.launch` to the coded error activate and swap-in raise.
 
@@ -1054,10 +1089,7 @@ def _launch_error(emulator: str, exc: Exception) -> HTTPException:
     if isinstance(exc, ImportPendingError):
         detail.update(
             error="emulator_import_pending",
-            message=(
-                f"{emulator} has an interrupted profile import on record; "
-                "recover or discard it from the emulator in desktop mode"
-            ),
+            message=_import_pending_message(exc),
         )
         return HTTPException(status_code=409, detail=detail)
     cause = _unwritable_cause(exc)
@@ -1577,6 +1609,7 @@ async def _launch_game(body: GameIn, request: Request, route: str) -> dict[str, 
         **{key: value for key, value in reported.items() if value},
         **({"core_rule": pick.rule} if pick is not None else {}),
         "firmware": firmware_report,
+        **emulator.activate_report(),
     }
 
 

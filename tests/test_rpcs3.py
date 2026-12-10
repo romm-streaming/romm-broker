@@ -1224,6 +1224,13 @@ def test_a_headless_install_writes_into_the_same_data_root(
     assert Path(captured["env"]["XDG_CONFIG_HOME"]) / "rpcs3" == rpcs3.DATA_DIR
 
 
+def test_default_rpcs3_binary_uses_the_image_wrapper(monkeypatch: pytest.MonkeyPatch) -> None:
+    """When RPCS3_BIN is unset, launch uses the image wrapper rather than AppRun directly."""
+    monkeypatch.delenv("RPCS3_BIN", raising=False)
+
+    assert rpcs3._rpcs3_bin() == "/usr/bin/rpcs3"
+
+
 def test_a_headless_install_without_the_binary_is_not_installed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

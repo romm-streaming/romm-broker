@@ -436,6 +436,7 @@ def test_a_launch_sends_ppsspp_to_the_config_root_the_broker_uses(
 
     emu.launch(tmp_path / "Game.iso", None)
 
+    assert spawned["env"]["QT_QPA_PLATFORM"] == "xcb"
     assert Path(spawned["env"]["XDG_CONFIG_HOME"]) / "ppsspp" == ppsspp.CONFIG_DIR
 
 
