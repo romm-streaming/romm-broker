@@ -16,9 +16,11 @@ Setting this up for the first time? The [Quickstart](/docs/quickstart) walks
 through this page in order, alongside the rest of the setup.
 
 <Callout type="warn">
-The image only works in Wayland mode (the graphics system newer Linux desktops
-use) and is meant to run with a GPU. Without a GPU, the desktop itself still
-works using software rendering, but most emulators will not.
+The image defaults to Wayland mode (`PIXELFLUX_WAYLAND=true`, recommended) and
+is meant to run with a GPU. Without a GPU, the desktop itself still works using
+software rendering, but most emulators will not. If you override
+`SELKIES_WAYLAND=false` (or `PIXELFLUX_WAYLAND=false`) for X11 mode, the broker
+follows that setting automatically.
 </Callout>
 
 ## docker-compose
@@ -86,8 +88,11 @@ for the matching path to mount for other emulators.
 | `-e BROKER_SECRET` | A shared password that RomM sends as the `X-Broker-Secret` header on the lifecycle endpoints (the API calls that start and stop sessions), so the broker knows the request really came from RomM. Unset, the broker refuses to start unless `BROKER_DEV_MODE` is also set, in which case it starts with those endpoints unauthenticated. |
 | `-e BROKER_DEV_MODE` | Set to `true` to run the broker from source code mounted at `/broker`. See [Dev mode](/docs/container/dev-mode). |
 
-Every other broker and emulator variable is optional. They're listed under
-[Configuration](/docs/configuration).
+Every other broker, emulator, and Selkies window-manager variable is optional.
+They're listed under [Configuration](/docs/configuration). If you play on a TV
+through a Fire TV or another streaming stick, see [Playing on a TV or streaming
+stick](/docs/deployment/tv-and-weak-clients): it explains why a game can run slow
+there and gives three stream settings for a TV.
 
 ### GPU
 
@@ -124,14 +129,19 @@ passed through.
   --device /dev/dri \
 ```
 
-If your host has more than one GPU, pin (select) the node the container
-should use, again in the `webstation` service:
+If your host has more than one GPU, pin (select) the render node (`DRINODE`,
+for the Wayland compositor) and encode node (`DRI_NODE`, for VA-API encoding)
+the container should use, again in the `webstation` service:
 
 ```yaml title="webstation docker-compose.yml"
     environment:
       - DRINODE=/dev/dri/renderD129
       - DRI_NODE=/dev/dri/renderD129
 ```
+
+Alternatively, `AUTO_GPU` accepts a vendor or kernel driver name (such as
+`intel`, `amd`, `i915`, `xe`, or `amdgpu`) to pick the matching render GPU
+automatically.
 
 </Tab>
 <Tab value="NVIDIA">
@@ -224,11 +234,13 @@ uses a different driver (radeonsi) that's confirmed to work.
 
 ## First run
 
-The container boots straight to the webstation desktop. Before you launch
-games through RomM, every emulator you plan to use needs its BIOS, firmware,
-or decryption keys set up, plus a quick controller check. Launch a `desktop`
-session from RomM (or open `/streaming/` on your RomM address directly) and
-follow [Emulator setup](/docs/emulators/setup).
+The container starts in single-app window-manager mode (no desktop panel until
+a desktop session is requested). Before you launch games through RomM, every
+emulator you plan to use needs its BIOS, firmware, or decryption keys set up,
+plus a quick controller check. Launch a `desktop` session from RomM (which
+switches Selkies into desktop mode over `/api/session`), or switch to desktop
+mode from the right-click menu during a session, and follow
+[Emulator setup](/docs/emulators/setup).
 
 ## Wiring it into RomM
 

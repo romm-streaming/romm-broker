@@ -650,6 +650,9 @@ class Eden(Emulator):
         # anywhere else: the patched qt-config.ini and the dumped saves are
         # only the ones this launch uses if the two agree.
         env = base_launch_env()
+        # Match the container's desktop entry: force Xwayland for Qt rendering
+        # compatibility.
+        env["QT_QPA_PLATFORM"] = "xcb"
         env["XDG_CONFIG_HOME"] = str(CONFIG_DIR.parent)
         env["XDG_DATA_HOME"] = str(DATA_DIR.parent)
         log.info("launching eden (rom=%s, config=%s, data=%s)", rom_path, CONFIG_DIR, DATA_DIR)

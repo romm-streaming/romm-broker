@@ -23,6 +23,7 @@ from .retroarch import Retroarch
 from .rpcs3 import Rpcs3
 from .scummvm import Scummvm
 from .shadps4 import Shadps4
+from .xbased import Xbased
 from .xemu import Xemu
 from .xenia import Xenia
 
@@ -41,6 +42,7 @@ REGISTRY: dict[str, type[Emulator]] = {
     "retroarch": Retroarch,
     "rpcs3": Rpcs3,
     "xemu": Xemu,
+    "xbased": Xbased,
     "xenia": Xenia,
     "ppsspp": Ppsspp,
     "scummvm": Scummvm,

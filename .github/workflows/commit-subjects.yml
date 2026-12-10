@@ -1,0 +1,50 @@
+# Fails a pull request when any of its non-merge commits has a subject that
+# is not a conventional commit. release-please reads these subjects to pick
+# the next version and write the changelog, so a commit without a type is
+# invisible to both. Merge commits are skipped.
+#
+# Fix a failing PR by rewording the offending commits on the branch
+# (git rebase -i, "reword") and force-pushing the PR branch.
+name: commit subjects
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  conventional:
+    name: Conventional commit subjects
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check every commit subject
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          types='feat|fix|docs|refactor|test|ci|chore|perf|build|style|revert'
+          pattern="^(${types})(\([^()]+\))?!?: [^[:space:]]"
+          # A plain assignment so a git failure stops the step (bash -e)
+          # instead of passing with an empty list.
+          commits="$(git log --no-merges --format='%H %s' "${BASE_SHA}..${HEAD_SHA}")"
+          bad=0
+          while IFS= read -r line; do
+            [ -n "$line" ] || continue
+            sha="${line%% *}"
+            subject="${line#* }"
+            if [[ ! "$subject" =~ $pattern ]]; then
+              echo "::error title=Non-conventional commit subject::${sha:0:7} ${subject}"
+              bad=$((bad + 1))
+            fi
+          done <<< "$commits"
+          if [ "$bad" -gt 0 ]; then
+            echo "${bad} commit(s) need a subject like 'fix(scope): summary'."
+            echo "Allowed types: ${types//|/, }. Add '!' before ':' for a breaking change."
+            exit 1
+          fi
+          echo "All commit subjects are conventional."

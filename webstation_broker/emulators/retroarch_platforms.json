@@ -101,13 +101,15 @@
     "save_ram": true,
     "sav_is_srm": true,
     "extensions": [".nds", ".srl"],
-    "extra_extensions": [".srl"]
+    "extra_extensions": [".srl"],
+    "core_option_seeds": {"melonds_mic_input": "blow"}
   },
   "nintendo-dsi": {
     "core": "melondsds",
     "library_name": "melonDS DS",
     "save_ram": true,
-    "extensions": [".nds", ".ids", ".dsi"]
+    "extensions": [".nds", ".ids", ".dsi"],
+    "core_option_seeds": {"melonds_mic_input": "blow"}
   },
   "3ds": {
     "core": "azahar",
@@ -380,6 +382,31 @@
     "core_option_seeds": {"hatari_floppy_write_protection": "on"}
   },
   "arcade": {
+    "core": "fbneo",
+    "library_name": "FinalBurn Neo",
+    "save_ram": false,
+    "extensions": [".zip", ".7z", ".chd"],
+    "extra_extensions": [".chd"],
+    "core_rules": {"set_list": "fbneo_sets.json", "fallback": "mame"},
+    "alternates": {
+      "mame": {"library_name": "MAME", "save_ram": false, "extra_extensions": [".chd"]}
+    }
+  },
+  "mame": {
+    "core": "mame",
+    "library_name": "MAME",
+    "save_ram": false,
+    "extensions": [".zip", ".7z", ".chd"],
+    "extra_extensions": [".chd"]
+  },
+  "fbneo": {
+    "core": "fbneo",
+    "library_name": "FinalBurn Neo",
+    "save_ram": false,
+    "extensions": [".zip", ".7z", ".chd"],
+    "extra_extensions": [".chd"]
+  },
+  "fba": {
     "core": "fbneo",
     "library_name": "FinalBurn Neo",
     "save_ram": false,

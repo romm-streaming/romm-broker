@@ -12,24 +12,32 @@ running, not just when you quit. If you haven't got the container itself
 running yet, see the [docker-compose example](/docs/container#docker-compose)
 and [wiring it into RomM](/docs/container#wiring-it-into-romm).
 
-| `emulator` | System | Save states | Disc swap | Save subtrees shipped in the archive |
-| --- | --- | --- | --- | --- |
-| `retroarch` | anything with a libretro core | yes, unless the platform's core opts out | yes | `states/`, `saves/` under `RETROARCH_DATA_DIR` |
-| `pcsx2` | PlayStation 2 | yes | no | `memcards/`, `sstates/` |
-| `duckstation` | PlayStation | no (a resume state is written at exit) | no | `memcards/`, `savestates/` |
-| `dolphin` | GameCube, Wii | yes | no | `StateSaves/`, `GC/`, `Wii/` |
-| `ppsspp` | PSP | yes | no | `SAVEDATA/`, `PPSSPP_STATE/` under `PSP/` |
-| `cemu` | Wii U | no | no | `usr/save/` under the mlc01 tree |
-| `azahar` | 3DS | no | no | the SD `title/` and `extdata/` trees and the NAND `extdata/` and `sysdata/` trees |
-| `eden` | Switch | no | no | `nand/user/save/` plus the profile store under `nand/system/save/` |
-| `lichii` | Switch, Switch 2 (experimental) | no | no | `nand/user/save/` plus the profile store under `nand/system/save/`, in Lichii's own data folder |
-| `shadps4` | PlayStation 4 | no | no | `home/1000/savedata/` |
-| `rpcs3` | PlayStation 3 | no (a resume state is written at exit) | no | `home/00000001/savedata/` and `savestates/` under `dev_hdd0/` |
-| `xemu` | Xbox | no | no | extracted from the HDD image into a staging directory |
-| `xenia` | Xbox 360 | no | no | `content/` under `XENIA_DATA_DIR` |
-| `scummvm` | LucasArts and Sierra era adventure games | yes, over the Global Main Menu | no | `saves/` under `SCUMMVM_DATA_DIR` |
-| `flycast` | Sega Dreamcast | no (a resume state is written at exit) | no | the flat `$XDG_DATA_HOME/flycast` (VMU saves and the savestate) |
-| `desktop` | the webstation desktop itself | no | no | none |
+| `emulator` | System | Save states | Disc swap | Game swap | Save subtrees shipped in the archive |
+| --- | --- | --- | --- | --- | --- |
+| `retroarch` | anything with a libretro core | yes, unless the platform's core opts out | yes | yes, pending QA | `states/`, `saves/` under `RETROARCH_DATA_DIR` |
+| `pcsx2` | PlayStation 2 | yes | no | yes, pending QA | `memcards/`, `sstates/` |
+| `duckstation` | PlayStation | no (a resume state is written at exit) | no | no | `memcards/`, `savestates/` |
+| `dolphin` | GameCube, Wii | yes | no | no | `StateSaves/`, `GC/`, `Wii/` |
+| `ppsspp` | PSP | yes | no | no | `SAVEDATA/`, `PPSSPP_STATE/` under `PSP/` |
+| `cemu` | Wii U | no | no | no | `usr/save/` under the mlc01 tree |
+| `azahar` | 3DS | no | no | no | the SD `title/` and `extdata/` trees and the NAND `extdata/` and `sysdata/` trees |
+| `eden` | Switch | no | no | no | `nand/user/save/` plus the profile store under `nand/system/save/` |
+| `lichii` | Switch, Switch 2 (experimental) | no | no | no | `nand/user/save/` plus the profile store under `nand/system/save/`, in Lichii's own data folder |
+| `shadps4` | PlayStation 4 | no | no | no | `home/1000/savedata/` |
+| `rpcs3` | PlayStation 3 | no (a resume state is written at exit) | no | no | `home/00000001/savedata/` and `savestates/` under `dev_hdd0/` |
+| `xbased` | Xbox | no | no | no | `hdd/Partition1/UDATA/`, `hdd/Partition1/TDATA/` and `console/` (the EEPROM) under `XBASED_DATA_DIR` |
+| `xemu` | Xbox | no | no | no | extracted from the HDD image into a staging directory |
+| `xenia` | Xbox 360 | no | no | no | `content/` under `XENIA_DATA_DIR` |
+| `scummvm` | LucasArts and Sierra era adventure games | yes, over the Global Main Menu | no | no | `saves/` under `SCUMMVM_DATA_DIR` |
+| `flycast` | Sega Dreamcast | no (a resume state is written at exit) | no | no | the flat `$XDG_DATA_HOME/flycast` (VMU saves and the savestate) |
+| `desktop` | the webstation desktop itself | no | no | no | none |
+
+The "Game swap" column is the status response's `supports_game_swap`:
+whether the running game can be [swapped for another](/docs/api/swap)
+without ending the room. It needs save states. It's on for RetroArch (on
+every core that saves states) and PCSX2, and off for everything else.
+"Pending QA" means the flag is on but the live save-integrity check for
+that emulator is still open.
 
 The "Save states" column above is what the broker's status response reports
 as `supports_states`. When it's off, the emulator can't save or load state
@@ -49,7 +57,7 @@ attribute of its class in the
 [Python reference](/docs/developer/reference/emulators).
 
 RetroArch, Flycast, DuckStation, PPSSPP, Dolphin, PCSX2, RPCS3, ScummVM, Cemu,
-Azahar, Eden, Lichii, shadPS4, xemu and Xenia also take
+Azahar, Eden, Lichii, shadPS4, xbased, xemu and Xenia also take
 [declared imports](/docs/api/imports): save files made outside the broker,
 such as another emulator's, placed into the session at activate.
 [What each emulator takes](/docs/api/imports#what-each-emulator-takes) lists
@@ -89,6 +97,19 @@ Earlier broker versions left it on and could leave keys such as
 `core_options_path = "~/.retroarch/broker-core-options.cfg"` in that file. They
 don't affect streamed sessions, but if you also run RetroArch on the desktop,
 check your config for them.
+
+The settings layer also pins RetroArch's frame pacing for streamed sessions:
+`video_vsync = "false"`, `vrr_runloop_enable = "true"`, `audio_sync = "true"`,
+`video_refresh_rate = "60"` and `video_frame_delay_auto = "false"`. Selkies
+lowers its capture rate when a player asks for fewer frames (a TV stick right
+after the stream starts, for example), and with vsync on RetroArch waits for frames at that lower rate,
+so the game itself runs slow. With these keys RetroArch keeps time by its own
+timer and the audio clock, and the stream only drops frames. They outrank your
+`retroarch.cfg` for broker launches only; RetroArch started from the desktop
+keeps your settings. Set
+[`RETROARCH_STREAM_PACING=0`](/docs/configuration/emulators#retroarch) to leave
+them out. [Playing on a TV or streaming stick](/docs/deployment/tv-and-weak-clients)
+explains each key and the Selkies settings that go with them.
 
 Save states work, but RetroArch has no direct "save to slot number n"
 command. Instead, the broker steps the slot counter all the way down to -1
@@ -380,7 +401,10 @@ session can answer. So before every launch the broker records the same
 `/config/.local/share/lichii.migration/`), and nothing is imported from Eden.
 If that folder holds a `pending` or `journal` file, an import was interrupted
 part way: the broker refuses to launch and leaves it alone. Open Lichii in
-[desktop mode](/docs/emulators/setup#lichii) to finish or discard it.
+[desktop mode](/docs/emulators/setup#lichii) and recover it (**Retry**), then
+choose **Start fresh**, or delete the `pending` and `journal` files by hand if
+you do not need the old profile (the command is in the error message and on
+that page).
 
 A [declared import](/docs/api/imports#what-each-emulator-takes) takes the same
 NAND export shapes as Eden, placed into Lichii's own NAND.
@@ -480,6 +504,73 @@ affected either way, since its installer is separate from the cache. See
 [RPCS3 setup](/docs/emulators/setup#rpcs3) for sizing the cache and the disk
 space an archive needs.
 
+## xbased
+
+`emulator: "xbased"` launches xbased, a Vulkan original Xbox emulator. xemu
+stays registered beside it, so either can be picked per platform in RomM.
+xbased has no save states in this version: `resume_slot` is logged and
+ignored, and the game's own save data is what persists.
+
+`rom.path` can be an XISO disc image (`.iso` or `.xiso`), a `.chd`, or an
+extracted game folder holding `default.xbe`. Anything else is refused at
+activate with `no bootable file found` and xbased is never started, because
+xbased answers a file that is not an Xbox disc with a blocking dialog. For a
+CHD only the header is checked: its contents cannot be read before launch, so
+a CHD of another system still reaches xbased, and the stop below ends it.
+
+The launch is `XBASED_BIN -c <XBASED_CONFIG> hdd=<XBASED_HDD_DIR> fullscreen=1 <disc>`.
+Before each launch the broker sets `update.check=0` and `fullscreen=1` in that
+settings file, keeping every other line you put there, and starts xbased
+without `APPIMAGE` in its environment, so it never looks for or offers an
+update.
+
+xbased keeps the Xbox hard disk as a plain folder, so saves are ordinary
+files: `UDATA/` and `TDATA/` under `hdd/Partition1/`. The console's EEPROM,
+which every console-locked save signature depends on, travels in the archive
+as `console/eeprom.bin` and is copied to `hdd/eeprom.bin` before launch and
+back after exit. A player with no EEPROM in their archive starts with
+xbased's first-run one, which the next archive then carries. If the EEPROM
+can't be copied back at exit, the end-of-game message warns that the upload
+may be stale. At activate
+every title's saves and both EEPROM copies are cleared before the archive is
+restored, so nothing of an earlier player's reaches this one.
+
+An archive made by `xemu` (its saves sit under `saves/UDATA/` and
+`saves/TDATA/`) is restored too: the launch moves those folders into
+`hdd/Partition1/`, with each title folder lower-cased (merged with any copy
+in another case), and the exit after it ships the whole save set rather than
+only what changed, so the first xbased archive stands on its own. Archives
+xbased makes carry `"save_format": "xbased-1"` in their manifest's `session`.
+
+xbased signs saves differently from xemu (every title key zero, and its own
+EEPROM's HD key), so a save xemu wrote would show as damaged. Before xbased
+starts, the broker re-signs those saves the way xbased's own xemu import
+does: it reads xemu's keys from the files xemu's
+[`XEMU_TOML`](/docs/configuration/emulators#xemu) names under `[sys.files]`
+(`eeprom_path`, by default `eeprom.bin` beside xemu.toml, plus `bootrom_path`
+and `flashrom_path`), the title keys from the disc's `default.xbe`, and the
+new HD key from the session's `hdd/eeprom.bin` (or xbased's first-run one).
+Only a signature that checks out with xemu's keys is replaced; anything else,
+such as a save locked to another console, stays as it was. The keys are never
+written or logged. Without those files, or for a CHD disc (its `default.xbe`
+can't be read before launch), the saves are moved but not re-signed, and the
+activate response's `xbox_resign.skipped_reason` says why. The next archive
+is in xbased's format, so this happens once per player.
+
+Exit is SIGTERM to xbased's whole process group (it forks a native-core
+child), and SIGKILL to the group after
+[`XBASED_STOP_WAIT`](/docs/configuration/emulators#xbased) seconds for
+anything still running, such as a process held up by a dialog. Any xbased the
+broker did not start is stopped before every activate, launch and exit. A
+process counts as xbased when it runs `XBASED_BIN` itself or a program under
+the folder `XBASED_BIN` really lives in (a symlink is followed, so
+`/usr/bin/xbased` pointing at `/opt/xbased/AppRun` means `/opt/xbased/`).
+When that folder is a shared one such as `/usr/bin` or `/opt`, only
+`XBASED_BIN` itself counts, so nothing else in the container is stopped.
+
+A [declared import](/docs/api/imports#what-each-emulator-takes) can bring in
+the `UDATA` and `TDATA` folders of the game being launched.
+
 ## xemu
 
 xemu has no save states. It keeps its saves inside a single virtual hard
@@ -536,8 +627,10 @@ has to exist first.
 
 Flycast has no control socket and doesn't respond to SIGTERM either, so the
 only way to shut it down cleanly is a graceful window-close request: the
-broker switches focus to Flycast's own window and sends Alt+F4, the same
-shortcut a player would use. That reaches Flycast's own quit handling, and
+broker sends Flycast's own window the same close request a window manager's
+close button sends (WM_DELETE_WINDOW), so it works whether or not the
+desktop's keyboard shortcuts are turned off. Alt+F4 is only a fallback for
+when that request can't be sent. That reaches Flycast's own quit handling, and
 it's the only moment a save state gets written
 ([`FLYCAST_STOP_WAIT`](/docs/configuration/emulators#flycast) gives it that
 window of time before the broker escalates to a SIGTERM, which skips the
@@ -692,10 +785,11 @@ window never appears, the game just keeps running at its own native size
 instead of the launch failing outright. One thing it doesn't remove is the
 window's title bar, since nothing in the container image is able to (the
 xdotool version shipped, 3.2016, has no window-state command, and there's no
-wmctrl either; a labwc window rule could do it, but isn't set up).
-ScummVM's own `window_maximized` setting isn't used either, since labwc, the
-window manager here, leaves the window at its own size regardless, so that
-setting wouldn't fill anything. The broker also pins `gfx_mode=surfacesdl`
+wmctrl either; only a window rule or maximize policy in the session's window
+manager could). ScummVM's own `window_maximized` setting isn't used either,
+since the window manager isn't guaranteed to honor it (labwc, in older images,
+left the window at its own size regardless), so it can't be relied on to fill
+anything. The broker also pins `gfx_mode=surfacesdl`
 instead of ScummVM's OpenGL renderer, because the OpenGL renderer scales
 mouse coordinates through a call (`SDL_GL_GetDrawableSize`) that only means
 anything inside a real OpenGL window. Against the stream's injected absolute
@@ -703,25 +797,21 @@ pointer, that mismatch means clicks still land in the game, but the
 on-screen cursor stops moving. Finally, SDL is forced onto X11 at launch, so
 the broker's simulated key presses have an Xwayland window to talk to.
 
-None of the above fixes one deeper pointer problem that isn't something this
-launcher alone can solve. While a game is running, it holds what's called a
-pointer lock: ScummVM hides the normal mouse cursor and moves (warps) it
-itself. Xwayland emulates that lock, but the desktop's window manager,
-labwc, drops the *absolute* mouse-position updates the browser sends while a
-lock is active. It still forwards relative movement, though, so the result
-is an in-game cursor that freezes in place while clicks still land where you
-click. To work around this, the container image patches selkies' own input
-handler (`input_handler.py`) so that every absolute mouse move is sent as a
-relative movement followed by the absolute position, and so that it reads
-the actual pointer position back afterward (using the `python-xlib` library)
-to correct for any warp the game just issued. Without that patch, the mouse
-pointer would be unusable even in windowed mode, no matter what this
-launcher pins.
+While a game is running, it can also hold a pointer lock where ScummVM hides
+and warps the mouse cursor itself. On Selkies 2.3.0+ with the built-in Wayland
+compositor, pointer routing is handled directly in the compositor; older
+Python Selkies and labwc images relied on an `input_handler.py` / `python-xlib`
+workaround for that lock.
 
 ## Desktop
 
 `emulator: "desktop"` streams the full webstation desktop, so you can
 configure emulators through their own graphical interface. It doesn't use a
 `rom` or `save` field, but everything else, the room interface and how a
-session exits, works the same as any other launcher. This is how you do the
-one-time [setup](/docs/emulators/setup).
+session exits, works the same as any other launcher. On Selkies 2.3.0+ this
+switches Selkies' built-in window manager into desktop mode via `/api/session`
+(starting `selkies-desktop` over the session), and on exit switches back to
+single-app mode and closes any apps left open. You can also drop into desktop
+mode during a game from the right-click menu when `SELKIES_SESSION_SWITCH` is
+enabled (the default). This is how you do the one-time
+[setup](/docs/emulators/setup).

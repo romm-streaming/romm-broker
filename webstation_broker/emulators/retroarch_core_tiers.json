@@ -1,4 +1,8 @@
 {
+  "mame": {
+    "tier": "vetted",
+    "reports": ["romm-streaming/romm-broker#125"]
+  },
   "melonds": {
     "tier": "blocked",
     "reason": "unmaintained and crashes on launch on current buildbot builds; use melondsds, the default",

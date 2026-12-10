@@ -21,6 +21,7 @@ from fastapi.testclient import TestClient
 
 from webstation_broker import imports, saves
 from webstation_broker.emulators import REGISTRY, base, retroarch, retroarch_cores
+from webstation_broker.emulators.base import Emulator, EmulatorNotInstalledError, EmulatorNotRunnableError
 
 from .conftest import PREFIX, import_zip, preflight_import, restore_import
 from .test_retroarch_cores import info_zip as info_zip_bytes
@@ -622,6 +623,17 @@ class TestBrokerConfig:
 
         assert 'config_save_on_exit = "false"' in cfg
 
+    def test_the_qt_desktop_menu_is_off(self) -> None:
+        """The overlay turns `desktop_menu_enable` off.
+
+        The image's `/etc/retroarch.cfg` turns it on, and in RetroArch 1.22.2
+        Qt6 builds that starts the Qt UI, whose settings dialog segfaults at
+        launch (exit -11).
+        """
+        cfg = retroarch._write_broker_cfg().read_text()
+
+        assert 'desktop_menu_enable = "false"' in cfg
+
     @pytest.mark.parametrize(
         "key",
         [
@@ -716,6 +728,105 @@ class TestBrokerConfig:
         assert 'game_specific_options = "false"' in cfg
 
 
+_PACING_LINES = (
+    'video_vsync = "false"',
+    'vrr_runloop_enable = "true"',
+    'audio_sync = "true"',
+    'video_refresh_rate = "60"',
+    'video_frame_delay_auto = "false"',
+)
+"""The exact stream pacing lines broker.cfg carries unless opted out."""
+
+
+class TestStreamPacing:
+    """The stream pacing keys pinned in broker.cfg, and the `RETROARCH_STREAM_PACING` opt-out."""
+
+    @pytest.fixture(autouse=True)
+    def _dirs(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Point the overlay and the user's config at tmp_path, with pacing at its default.
+
+        Args:
+            tmp_path: The per-test temporary directory.
+            monkeypatch: The pytest monkeypatch fixture.
+        """
+        monkeypatch.setattr(retroarch, "RA_DATA_DIR", tmp_path)
+        monkeypatch.setattr(retroarch, "STATE_DIR", tmp_path / "states")
+        monkeypatch.setattr(retroarch, "SAVE_DIR", tmp_path / "saves")
+        monkeypatch.setattr(retroarch, "BROKER_CFG", tmp_path / "broker.cfg")
+        monkeypatch.setattr(retroarch, "CORE_OPTIONS_CFG", tmp_path / "broker-core-options.cfg")
+        monkeypatch.setattr(retroarch, "RA_CONFIG_PATH", tmp_path / "retroarch.cfg")
+        monkeypatch.setattr(retroarch, "STREAM_PACING", True)
+
+    def test_the_pacing_keys_are_pinned_by_default(self) -> None:
+        """With pacing on, broker.cfg carries all five pacing lines verbatim."""
+        lines = retroarch._write_broker_cfg().read_text().splitlines()
+
+        for line in _PACING_LINES:
+            assert line in lines
+
+    def test_opting_out_drops_only_the_pacing_keys(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """`RETROARCH_STREAM_PACING=0` writes none of the keys and leaves the rest as it was.
+
+        Args:
+            monkeypatch: The pytest monkeypatch fixture.
+        """
+        default = retroarch._write_broker_cfg().read_text().splitlines()
+        monkeypatch.setattr(retroarch, "STREAM_PACING", False)
+
+        cfg = retroarch._write_broker_cfg().read_text()
+
+        for line in _PACING_LINES:
+            assert line.split(" = ")[0] not in cfg
+        assert cfg.splitlines() == [line for line in default if line not in _PACING_LINES]
+
+    @pytest.mark.parametrize(("value", "enabled"), [("1", True), ("", True), ("yes", True), (" 0 ", False)])
+    def test_only_zero_opts_out(self, monkeypatch: pytest.MonkeyPatch, value: str, enabled: bool) -> None:
+        """Only `0` turns the keys off; `1`, empty and anything else keep them.
+
+        Args:
+            monkeypatch: The pytest monkeypatch fixture.
+            value: The `RETROARCH_STREAM_PACING` value.
+            enabled: Whether the keys should stay on.
+        """
+        monkeypatch.setenv("RETROARCH_STREAM_PACING", value)
+
+        assert retroarch._read_stream_pacing() is enabled
+
+    def test_unset_keeps_them_on(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """With `RETROARCH_STREAM_PACING` unset the keys are on.
+
+        Args:
+            monkeypatch: The pytest monkeypatch fixture.
+        """
+        monkeypatch.delenv("RETROARCH_STREAM_PACING", raising=False)
+
+        assert retroarch._read_stream_pacing() is True
+
+    def test_a_conflicting_user_config_does_not_suppress_the_keys(self, tmp_path: Path) -> None:
+        """The keys are written even when the user's config sets them, unlike the gap-only combo.
+
+        The user's file is only read, never written.
+
+        Args:
+            tmp_path: Where the user's retroarch.cfg is written.
+        """
+        user = tmp_path / "retroarch.cfg"
+        user.write_text(
+            'video_vsync = "true"\n'
+            'vrr_runloop_enable = "false"\n'
+            'audio_sync = "false"\n'
+            'video_refresh_rate = "30"\n'
+            'video_frame_delay_auto = "true"\n'
+        )
+        before = user.read_bytes()
+
+        lines = retroarch._write_broker_cfg().read_text().splitlines()
+
+        for line in _PACING_LINES:
+            assert line in lines
+        assert user.read_bytes() == before
+
+
 def _write_launch_core_options(platform: str) -> Path:
     """Write a platform's core options through `_pin_core_options`, as `Retroarch.launch` does.
 
@@ -791,6 +902,65 @@ class TestCoreOptions:
 
         assert "puae_model" not in path.read_text()
 
+    def test_a_player_value_survives_a_launch_of_its_own_platform(self) -> None:
+        """A melonDS DS option the player set in the Quick Menu is still there after an nds launch."""
+        retroarch.CORE_OPTIONS_CFG.write_text('melonds_console_mode = "dsi"\n')
+
+        path = _write_launch_core_options("nds")
+
+        assert 'melonds_console_mode = "dsi"' in path.read_text()
+
+    def test_a_launch_with_no_options_file_creates_it_with_the_seeds(self) -> None:
+        """An nds launch with no options file yet writes one holding only the mic seed."""
+        path = _write_launch_core_options("nds")
+
+        assert path.read_text() == 'melonds_mic_input = "blow"\n'
+
+    def test_another_core_s_option_survives_a_launch_of_a_different_core(self) -> None:
+        """A VICE option written by a C64 session is still there after an nds launch."""
+        retroarch.CORE_OPTIONS_CFG.write_text('vice_floppy_write_protection = "disabled"\n')
+
+        path = _write_launch_core_options("nds")
+
+        assert 'vice_floppy_write_protection = "disabled"' in path.read_text()
+
+    @pytest.mark.parametrize("platform", ["nds", "nintendo-dsi"])
+    def test_a_fresh_ds_launch_seeds_the_blow_mic(self, platform: str) -> None:
+        """The DS core gets the looped blow sound as its mic, since the stream carries no microphone."""
+        path = _write_launch_core_options(platform)
+
+        assert 'melonds_mic_input = "blow"' in path.read_text()
+
+    @pytest.mark.parametrize("platform", ["nds", "nintendo-dsi"])
+    def test_a_player_mic_choice_wins_over_the_seed(self, platform: str) -> None:
+        """A mic mode the player picked is kept rather than reset to the seed."""
+        retroarch.CORE_OPTIONS_CFG.write_text('melonds_mic_input = "noise"\n')
+
+        path = _write_launch_core_options(platform)
+
+        cfg = path.read_text()
+        assert 'melonds_mic_input = "noise"' in cfg
+        assert "blow" not in cfg
+
+    def test_a_player_change_to_a_pinned_key_is_reset_to_the_pin(self) -> None:
+        """A player's change to a key the launching platform pins is overwritten by the pin."""
+        retroarch.CORE_OPTIONS_CFG.write_text('puae_floppy_write_redirect = "disabled"\n')
+
+        path = _write_launch_core_options("amiga")
+
+        assert 'puae_floppy_write_redirect = "enabled"' in path.read_text()
+
+
+def test_pinned_keys_are_exactly_the_platform_core_options_keys() -> None:
+    """Every broker-owned key comes from some platform's or alternate's core_options, and none is missed."""
+    expected = set()
+    for info in retroarch.PLATFORMS.values():
+        for profile in (info, *info.get("alternates", {}).values()):
+            expected |= set(profile.get("core_options", {}))
+
+    assert retroarch._PINNED_KEYS == expected
+    assert {"puae_model", "puae_floppy_write_redirect", "flycast_per_content_vmus"} <= retroarch._PINNED_KEYS
+
 
 class TestResolveCoreOptions:
     """Merging a platform's hard-pinned core options over its one-time seed defaults."""
@@ -841,6 +1011,337 @@ class TestResolveCoreOptions:
         )
 
         assert resolved == {"hatari_floppy_write_protection": "on", "some_option": "on"}
+
+    def test_an_unknown_key_is_kept_with_no_seeds_and_no_pins(self) -> None:
+        """A key the platform neither seeds nor pins is carried over from the file."""
+        retroarch.CORE_OPTIONS_CFG.write_text('melonds_console_mode = "dsi"\n')
+
+        resolved = retroarch._resolve_core_options({}, {})
+
+        assert resolved == {"melonds_console_mode": "dsi"}
+
+    def test_an_unknown_key_is_kept_alongside_a_seed_and_a_pin(self) -> None:
+        """Seeds and pins are added to, not substituted for, the keys already on disk."""
+        retroarch.CORE_OPTIONS_CFG.write_text('melonds_console_mode = "dsi"\n')
+
+        resolved = retroarch._resolve_core_options(
+            {"puae_model": "CDTV"}, {"hatari_floppy_write_protection": "on"}
+        )
+
+        assert resolved == {
+            "melonds_console_mode": "dsi",
+            "hatari_floppy_write_protection": "on",
+            "puae_model": "CDTV",
+        }
+
+    def test_a_pin_overrides_a_player_value_on_disk(self) -> None:
+        """A pinned key takes the pin even when the file holds the player's own value."""
+        retroarch.CORE_OPTIONS_CFG.write_text('puae_floppy_write_redirect = "disabled"\n')
+
+        resolved = retroarch._resolve_core_options({"puae_floppy_write_redirect": "enabled"}, {})
+
+        assert resolved == {"puae_floppy_write_redirect": "enabled"}
+
+    def test_a_broker_owned_key_the_platform_does_not_pin_is_dropped(self) -> None:
+        """Another platform's pin is dropped, while the player's other keys stay."""
+        retroarch.CORE_OPTIONS_CFG.write_text('puae_model = "CDTV"\nmelonds_console_mode = "dsi"\n')
+
+        resolved = retroarch._resolve_core_options({}, {}, frozenset({"puae_model"}))
+
+        assert resolved == {"melonds_console_mode": "dsi"}
+
+    def test_a_broker_owned_key_the_platform_pins_is_kept(self) -> None:
+        """A broker-owned key the launching platform pins comes through with the pin."""
+        retroarch.CORE_OPTIONS_CFG.write_text('puae_model = "A500"\n')
+
+        resolved = retroarch._resolve_core_options(
+            {"puae_model": "CDTV"}, {}, frozenset({"puae_model"})
+        )
+
+        assert resolved == {"puae_model": "CDTV"}
+
+    def test_malformed_lines_are_skipped_and_quotes_stripped(self) -> None:
+        """A line without `=` is ignored; a value is split on the first `=` and unquoted."""
+        retroarch.CORE_OPTIONS_CFG.write_text(
+            '# comment\n\nmelonds_console_mode = "dsi"\nodd_key=a=b\n'
+        )
+
+        resolved = retroarch._resolve_core_options({}, {})
+
+        assert resolved == {"melonds_console_mode": "dsi", "odd_key": "a=b"}
+
+    def test_file_order_is_preserved(self) -> None:
+        """Keys already on disk keep their order, so the rewritten file diffs cleanly."""
+        retroarch.CORE_OPTIONS_CFG.write_text('b_key = "1"\na_key = "2"\n')
+
+        assert list(retroarch._resolve_core_options({}, {})) == ["b_key", "a_key"]
+
+
+class TestCoreOptionsReset:
+    """The room's reset: a marker the next `_pin_core_options` consumes."""
+
+    INFO: Mapping[str, Any] = MappingProxyType(
+        {
+            "core_options": {"puae_model": "CDTV"},
+            "core_option_seeds": {"hatari_floppy_write_protection": "on"},
+        }
+    )
+    """A profile with one pin and one seed, standing in for a real platform."""
+
+    OLD = 'hatari_floppy_write_protection = "off"\nmelonds_console_mode = "dsi"\npuae_model = "A500"\n'
+    """The options file before a reset: a changed seed, a player key and a stale pin."""
+
+    @pytest.fixture(autouse=True)
+    def _dirs(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Point the RetroArch data directory and every reset path at tmp_path.
+
+        Args:
+            tmp_path: The per-test temporary directory.
+            monkeypatch: The pytest monkeypatch fixture.
+        """
+        monkeypatch.setattr(retroarch, "RA_DATA_DIR", tmp_path)
+        monkeypatch.setattr(retroarch, "CORE_OPTIONS_CFG", tmp_path / "broker-core-options.cfg")
+        monkeypatch.setattr(retroarch, "CORE_OPTIONS_RESET_MARKER", tmp_path / "broker-core-options.reset")
+        monkeypatch.setattr(retroarch, "CORE_OPTIONS_BACKUP", tmp_path / "broker-core-options.cfg.bak")
+
+    def test_retroarch_supports_the_reset_and_the_base_does_not(self) -> None:
+        """RetroArch opts in; every other emulator inherits the base's refusal."""
+        assert retroarch.Retroarch.supports_settings_reset is True
+        assert Emulator.supports_settings_reset is False
+        assert Emulator.settings_reset_pending(retroarch.Retroarch()) is False
+
+    def test_a_request_creates_the_marker_and_is_idempotent(self) -> None:
+        """Asking twice leaves one marker, and the emulator reports it pending."""
+        emu = retroarch.Retroarch()
+        assert emu.settings_reset_pending() is False
+
+        emu.request_settings_reset()
+        emu.request_settings_reset()
+
+        assert retroarch.CORE_OPTIONS_RESET_MARKER.exists()
+        assert emu.settings_reset_pending() is True
+
+    def test_a_request_creates_missing_parent_directories(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A fresh instance with no data directory yet can still take a request.
+
+        Args:
+            tmp_path: The per-test temporary directory.
+            monkeypatch: The pytest monkeypatch fixture.
+        """
+        marker = tmp_path / "new" / "dir" / "broker-core-options.reset"
+        monkeypatch.setattr(retroarch, "CORE_OPTIONS_RESET_MARKER", marker)
+
+        retroarch.Retroarch().request_settings_reset()
+
+        assert marker.exists()
+
+    def test_a_request_leaves_the_running_options_file_alone(self) -> None:
+        """The request only drops the marker; the live options file is not rewritten."""
+        retroarch.CORE_OPTIONS_CFG.write_text(self.OLD)
+        before = retroarch.CORE_OPTIONS_CFG.stat().st_mtime_ns
+
+        retroarch.Retroarch().request_settings_reset()
+
+        assert retroarch.CORE_OPTIONS_CFG.read_text() == self.OLD
+        assert retroarch.CORE_OPTIONS_CFG.stat().st_mtime_ns == before
+        assert not retroarch.CORE_OPTIONS_BACKUP.exists()
+
+    def test_a_reset_launch_writes_only_seeds_and_pins_and_backs_up(self) -> None:
+        """Seeds return to default, player keys go, pins apply, the old file is kept byte for byte."""
+        retroarch.CORE_OPTIONS_CFG.write_bytes(self.OLD.encode())
+        retroarch.CORE_OPTIONS_RESET_MARKER.touch()
+
+        path = retroarch._pin_core_options(self.INFO)
+
+        assert path.read_text() == 'hatari_floppy_write_protection = "on"\npuae_model = "CDTV"\n'
+        assert retroarch.CORE_OPTIONS_BACKUP.read_bytes() == self.OLD.encode()
+        assert not retroarch.CORE_OPTIONS_RESET_MARKER.exists()
+
+    def test_the_reset_is_logged(self, caplog: pytest.LogCaptureFixture) -> None:
+        """One info line names the backup.
+
+        Args:
+            caplog: The pytest log capture fixture.
+        """
+        retroarch.CORE_OPTIONS_CFG.write_text(self.OLD)
+        retroarch.CORE_OPTIONS_RESET_MARKER.touch()
+
+        with caplog.at_level(logging.INFO):
+            retroarch._pin_core_options(self.INFO)
+
+        assert f"core options reset to defaults (backup at {retroarch.CORE_OPTIONS_BACKUP})" in caplog.text
+
+    def test_without_a_marker_the_player_options_are_kept(self) -> None:
+        """No marker is the plain persistence path: nothing reset, no backup."""
+        retroarch.CORE_OPTIONS_CFG.write_text(self.OLD)
+
+        path = retroarch._pin_core_options(self.INFO)
+
+        assert path.read_text() == (
+            'hatari_floppy_write_protection = "off"\nmelonds_console_mode = "dsi"\npuae_model = "CDTV"\n'
+        )
+        assert not retroarch.CORE_OPTIONS_BACKUP.exists()
+
+    def test_the_reset_applies_once(self) -> None:
+        """The launch after a reset launch keeps the player's new changes again."""
+        retroarch.CORE_OPTIONS_CFG.write_text(self.OLD)
+        retroarch.CORE_OPTIONS_RESET_MARKER.touch()
+        retroarch._pin_core_options(self.INFO)
+        retroarch.CORE_OPTIONS_CFG.write_text(
+            retroarch.CORE_OPTIONS_CFG.read_text() + 'melonds_console_mode = "ds"\n'
+        )
+
+        path = retroarch._pin_core_options(self.INFO)
+
+        assert 'melonds_console_mode = "ds"' in path.read_text()
+        assert retroarch.CORE_OPTIONS_BACKUP.read_text() == self.OLD
+
+    def test_an_older_backup_is_replaced(self) -> None:
+        """Only the last reset's file is kept."""
+        retroarch.CORE_OPTIONS_BACKUP.write_text('stale = "1"\n')
+        retroarch.CORE_OPTIONS_CFG.write_text(self.OLD)
+        retroarch.CORE_OPTIONS_RESET_MARKER.touch()
+
+        retroarch._pin_core_options(self.INFO)
+
+        assert retroarch.CORE_OPTIONS_BACKUP.read_text() == self.OLD
+
+    def test_a_reset_with_no_options_file_yet_still_writes_one(self) -> None:
+        """A missing file has nothing to back up; the reset writes the seeds and pins."""
+        retroarch.CORE_OPTIONS_RESET_MARKER.touch()
+
+        path = retroarch._pin_core_options(self.INFO)
+
+        assert path.read_text() == 'hatari_floppy_write_protection = "on"\npuae_model = "CDTV"\n'
+        assert not retroarch.CORE_OPTIONS_BACKUP.exists()
+        assert not retroarch.CORE_OPTIONS_RESET_MARKER.exists()
+
+    def test_a_failed_backup_still_resets(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A backup that cannot be written is logged; the player still gets the defaults.
+
+        Args:
+            monkeypatch: The pytest monkeypatch fixture.
+            caplog: The pytest log capture fixture.
+        """
+        retroarch.CORE_OPTIONS_CFG.write_text(self.OLD)
+        retroarch.CORE_OPTIONS_RESET_MARKER.touch()
+        real_replace = os.replace
+
+        def _replace(src: Union[str, Path], dst: Union[str, Path]) -> None:
+            """Refuse the backup move only.
+
+            Args:
+                src: The source path.
+                dst: The destination path.
+
+            Raises:
+                OSError: For the backup destination.
+            """
+            if Path(dst) == retroarch.CORE_OPTIONS_BACKUP:
+                raise OSError("read-only")
+            real_replace(src, dst)
+
+        monkeypatch.setattr(retroarch.os, "replace", _replace)
+
+        with caplog.at_level(logging.ERROR):
+            path = retroarch._pin_core_options(self.INFO)
+
+        assert path.read_text() == 'hatari_floppy_write_protection = "on"\npuae_model = "CDTV"\n'
+        assert not retroarch.CORE_OPTIONS_RESET_MARKER.exists()
+        assert "could not back up" in caplog.text
+
+    def test_a_failed_write_still_removes_the_marker(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A launch whose options write fails does not leave the reset armed for every later launch.
+
+        Args:
+            monkeypatch: The pytest monkeypatch fixture.
+        """
+        retroarch.CORE_OPTIONS_CFG.write_text(self.OLD)
+        retroarch.CORE_OPTIONS_RESET_MARKER.touch()
+
+        def _fail(options: dict[str, str]) -> Path:
+            """Fail the write.
+
+            Args:
+                options: The options that would have been written.
+
+            Raises:
+                OSError: Always.
+            """
+            raise OSError("disk full")
+
+        monkeypatch.setattr(retroarch, "_write_core_options", _fail)
+
+        with pytest.raises(OSError, match="disk full"):
+            retroarch._pin_core_options(self.INFO)
+
+        assert not retroarch.CORE_OPTIONS_RESET_MARKER.exists()
+
+    def test_a_marker_that_cannot_be_removed_does_not_fail_the_launch(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A failed unlink is logged at error and the written file is still returned.
+
+        Args:
+            monkeypatch: The pytest monkeypatch fixture.
+            caplog: The pytest log capture fixture.
+        """
+        retroarch.CORE_OPTIONS_RESET_MARKER.touch()
+        real_unlink = Path.unlink
+
+        def _unlink(self: Path, missing_ok: bool = False) -> None:
+            """Refuse to remove the marker only.
+
+            Args:
+                self: The path being removed.
+                missing_ok: Passed through for every other path.
+
+            Raises:
+                OSError: For the marker.
+            """
+            if self == retroarch.CORE_OPTIONS_RESET_MARKER:
+                raise OSError("busy")
+            real_unlink(self, missing_ok=missing_ok)
+
+        monkeypatch.setattr(Path, "unlink", _unlink)
+
+        with caplog.at_level(logging.ERROR):
+            path = retroarch._pin_core_options(self.INFO)
+
+        assert path == retroarch.CORE_OPTIONS_CFG
+        assert "could not remove" in caplog.text
+
+    def test_the_user_config_is_not_touched(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A reset launch leaves the player's own retroarch.cfg byte for byte.
+
+        Args:
+            tmp_path: The per-test temporary directory.
+            monkeypatch: The pytest monkeypatch fixture.
+        """
+        user_cfg = tmp_path / "retroarch.cfg"
+        user_cfg.write_text('video_driver = "gl"\n')
+        monkeypatch.setattr(retroarch, "RA_CONFIG_PATH", user_cfg)
+        before = user_cfg.read_bytes()
+        retroarch.CORE_OPTIONS_CFG.write_text(self.OLD)
+        retroarch.CORE_OPTIONS_RESET_MARKER.touch()
+
+        retroarch._pin_core_options(self.INFO)
+
+        assert user_cfg.read_bytes() == before
+
+    def test_fresh_ignores_the_file_on_disk(self) -> None:
+        """`fresh` resolves from the seeds and pins alone."""
+        retroarch.CORE_OPTIONS_CFG.write_text(self.OLD)
+
+        resolved = retroarch._resolve_core_options(
+            {"puae_model": "CDTV"}, {"hatari_floppy_write_protection": "on"}, fresh=True
+        )
+
+        assert resolved == {"hatari_floppy_write_protection": "on", "puae_model": "CDTV"}
 
 
 def test_extensions_and_save_subtrees_survive_the_load_as_tuples() -> None:
@@ -4211,6 +4712,64 @@ def test_a_launch_tells_retroarch_which_config_the_broker_read(
 
     cmd = spawned[0]
     assert cmd[cmd.index("--config") + 1] == str(retroarch.RA_CONFIG_PATH)
+
+
+def test_a_launch_without_retroarch_on_path_is_not_installed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A RetroArch binary missing from the launch PATH raises EmulatorNotInstalledError naming it."""
+    spawned: list[list[str]] = []
+    monkeypatch.setattr(retroarch, "RA_CONFIG_PATH", tmp_path / "ra" / "retroarch.cfg")
+    monkeypatch.setattr(retroarch, "_ensure_core", lambda name, source=None: tmp_path / f"{name}.so")
+    monkeypatch.setattr(retroarch, "_ensure_core_info", lambda *a, **k: None)
+    monkeypatch.setattr(retroarch, "_ensure_core_assets", lambda assets: None)
+    monkeypatch.setattr(retroarch, "_ensure_save_links", lambda links: None)
+    monkeypatch.setattr(retroarch, "_write_core_options", lambda options: tmp_path / "core-options.cfg")
+    monkeypatch.setattr(retroarch, "_write_broker_cfg", lambda *a: tmp_path / "broker.cfg")
+    monkeypatch.setattr(retroarch.shutil, "which", lambda binary, path=None: None)
+    monkeypatch.setattr(retroarch.Retroarch, "stop", lambda self: None)
+    monkeypatch.setattr(retroarch.Retroarch, "_spawn_ra", lambda self, cmd, env: spawned.append(cmd))
+    monkeypatch.setenv("RETROARCH_BIN", "retroarch-missing")
+    emu = retroarch.Retroarch()
+    emu.platform = "snes"
+
+    with pytest.raises(EmulatorNotInstalledError) as caught:
+        emu.launch(tmp_path / "game.sfc", None)
+
+    assert caught.value.binary == "retroarch-missing"
+    assert spawned == []
+
+
+def test_spawn_ra_of_a_missing_binary_is_not_installed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """RetroArch's own spawn turns a missing binary into EmulatorNotInstalledError."""
+    monkeypatch.setattr(retroarch.Retroarch, "log_path", tmp_path / "retroarch.log")
+    emu = retroarch.Retroarch()
+    binary = str(tmp_path / "no-such-retroarch")
+
+    with pytest.raises(EmulatorNotInstalledError) as caught:
+        emu._spawn_ra([binary], dict(os.environ))
+
+    assert caught.value.binary == binary
+    assert emu._proc is None
+
+
+def test_spawn_ra_of_a_non_executable_binary_is_not_runnable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """RetroArch's own spawn turns a binary without the exec bit into EmulatorNotRunnableError."""
+    monkeypatch.setattr(retroarch.Retroarch, "log_path", tmp_path / "retroarch.log")
+    binary = tmp_path / "retroarch"
+    binary.write_text("#!/bin/sh\n")
+    binary.chmod(0o644)
+    emu = retroarch.Retroarch()
+
+    with pytest.raises(EmulatorNotRunnableError) as caught:
+        emu._spawn_ra([str(binary)], dict(os.environ))
+
+    assert caught.value.binary == str(binary)
+    assert emu._proc is None
 
 
 def test_a_launch_links_save_paths_and_pins_core_options(

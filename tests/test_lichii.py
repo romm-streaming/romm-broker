@@ -172,6 +172,56 @@ def test_rom_pick_skips_the_update_beside_the_base_game(rom_root: Path) -> None:
     assert lichii.Lichii().resolve_rom_file(game) == base
 
 
+def test_rom_pick_boots_a_folder_holding_only_a_nup(rom_root: Path) -> None:
+    """A folder whose only title is a Lichii NUP package resolves to it."""
+    game = rom_root / "Game"
+    rom = _touch(game / "Game.nup")
+
+    assert lichii.Lichii().resolve_rom_file(game) == rom
+
+
+def test_rom_pick_prefers_the_nup_over_the_dump_and_the_package(rom_root: Path) -> None:
+    """A .nup beside an .xci and an .nsp of the same game is the one picked."""
+    game = rom_root / "Game"
+    _touch(game / "Game.xci")
+    _touch(game / "Game.nsp")
+    best = _touch(game / "Game.nup")
+
+    assert lichii.Lichii().resolve_rom_file(game) == best
+
+
+def test_rom_pick_never_ranks_a_nup_as_an_add_on(rom_root: Path) -> None:
+    """A .nup named for its merged update still beats a bare cartridge dump."""
+    game = rom_root / "Game"
+    _touch(game / "Game.xci")
+    best = _touch(game / "Game (Update).nup")
+
+    assert lichii.Lichii().resolve_rom_file(game) == best
+
+
+def test_rom_pick_skips_the_update_package_beside_a_nup(rom_root: Path) -> None:
+    """An update package beside a .nup is not the thing booted."""
+    game = rom_root / "Game"
+    _touch(game / "Game (Update).nsp")
+    best = _touch(game / "Game.nup")
+
+    assert lichii.Lichii().resolve_rom_file(game) == best
+
+
+def test_rom_pick_takes_an_upper_case_nup(rom_root: Path) -> None:
+    """The extension match ignores case."""
+    game = rom_root / "Game"
+    rom = _touch(game / "GAME.NUP")
+
+    assert lichii.Lichii().resolve_rom_file(game) == rom
+
+
+def test_resolve_takes_a_nup_file_as_given(rom_root: Path) -> None:
+    """A .nup path given directly resolves to itself."""
+    rom = _touch(rom_root / "Game.nup")
+    assert lichii.Lichii().resolve_rom_file(rom) == rom
+
+
 def test_rom_pick_ignores_a_file_the_loader_cannot_boot(rom_root: Path) -> None:
     """A folder holding nothing bootable resolves to nothing."""
     game = rom_root / "Game"
@@ -476,6 +526,16 @@ def test_an_interrupted_import_refuses_the_launch(
     assert record.read_bytes() == b"data"
     assert not (import_state_dir / "fresh").exists()
     assert any("refusing to launch" in r.getMessage() for r in caplog.records)
+
+
+def test_an_interrupted_import_names_its_record_directory(import_state_dir: Path) -> None:
+    """The refusal carries the record directory, so the API can name the files to delete."""
+    _touch(import_state_dir / "journal")
+
+    with pytest.raises(lichii.ImportPendingError) as raised:
+        lichii._mark_import_fresh()
+
+    assert raised.value.state_dir == import_state_dir
 
 
 def test_an_interrupted_import_wins_over_a_fresh_marker(import_state_dir: Path) -> None:

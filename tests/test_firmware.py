@@ -2619,3 +2619,220 @@ class TestActivate:
         assert response.status_code == 200
         assert fake_emulator[0].launched is not None
         assert response.json()["firmware"]["failed"] == ["loop.bin"]
+
+
+class TestFallbackDirs:
+    """`FIRMWARE_FALLBACK_DIRS`: the library's firmware folder, when RomM sends no list."""
+
+    @pytest.fixture
+    def drop(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, record: Path) -> Path:
+        """Make the fake emulator drop every file into one folder.
+
+        Args:
+            monkeypatch: Pytest's attribute patcher, undone when the test ends.
+            tmp_path: The per-test temporary directory.
+            record: The redirected ownership record.
+
+        Returns:
+            The folder.
+        """
+        folder = tmp_path / "fake-bios"
+        monkeypatch.setattr(
+            FakeEmulator,
+            "firmware_targets",
+            lambda self, s: [firmware.Target(folder, PurePosixPath(s.name))],
+            raising=False,
+        )
+        return folder
+
+    def _bios(self, broker_dirs: dict[str, Path], rel: str, files: dict[str, bytes]) -> Path:
+        """Write firmware files into a library folder.
+
+        Args:
+            broker_dirs: The redirected ROM root and archive directories.
+            rel: The folder under the ROM root.
+            files: File name to bytes.
+
+        Returns:
+            The folder.
+        """
+        folder = broker_dirs["roms"] / rel
+        folder.mkdir(parents=True, exist_ok=True)
+        for name, data in files.items():
+            (folder / name).write_bytes(data)
+        return folder
+
+    def test_off_by_default(
+        self, client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator], drop: Path
+    ) -> None:
+        """With the setting empty, a request without a list places nothing and reports null."""
+        self._bios(broker_dirs, "library/bios/dc", {"dc_boot.bin": BOOT})
+
+        response = _activate(client, broker_dirs)
+
+        assert response.status_code == 200
+        assert response.json()["firmware"] is None
+        assert not drop.exists()
+
+    def test_the_platform_folder_is_placed_when_romm_sends_no_list(
+        self,
+        client: TestClient,
+        broker_dirs: dict[str, Path],
+        fake_emulator: list[FakeEmulator],
+        drop: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """An older RomM's launch still gets the platform's BIOS, read from the library."""
+        monkeypatch.setattr(settings, "FIRMWARE_FALLBACK_DIRS", ("library/bios/{platform}",))
+        files = {"dc_boot.bin": BOOT, "dc_flash.bin": FLASH, ".hidden": b"x"}
+        self._bios(broker_dirs, "library/bios/dc", files)
+
+        response = _activate(client, broker_dirs)
+
+        assert response.status_code == 200
+        report = response.json()["firmware"]
+        assert sorted(report["placed"]) == [str(drop / "dc_boot.bin"), str(drop / "dc_flash.bin")]
+        assert report["failed"] == []
+        assert (drop / "dc_boot.bin").read_bytes() == BOOT
+        assert not (drop / ".hidden").exists()
+
+    def test_the_first_template_that_exists_wins(
+        self,
+        client: TestClient,
+        broker_dirs: dict[str, Path],
+        fake_emulator: list[FakeEmulator],
+        drop: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Templates are tried in order; a missing folder falls through to the next."""
+        monkeypatch.setattr(
+            settings,
+            "FIRMWARE_FALLBACK_DIRS",
+            ("library/bios/{platform}", "library/{platform}/bios", "library/other/{platform}"),
+        )
+        self._bios(broker_dirs, "library/dc/bios", {"dc_boot.bin": BOOT})
+        self._bios(broker_dirs, "library/other/dc", {"dc_flash.bin": FLASH})
+
+        response = _activate(client, broker_dirs)
+
+        assert response.json()["firmware"]["placed"] == [str(drop / "dc_boot.bin")]
+
+    def test_a_list_from_romm_always_wins(
+        self,
+        client: TestClient,
+        broker_dirs: dict[str, Path],
+        fake_emulator: list[FakeEmulator],
+        drop: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Even an empty list from RomM means the fallback folder is never read."""
+        monkeypatch.setattr(settings, "FIRMWARE_FALLBACK_DIRS", ("library/bios/{platform}",))
+        self._bios(broker_dirs, "library/bios/dc", {"dc_boot.bin": BOOT})
+
+        response = _activate(client, broker_dirs, firmware=[])
+
+        assert response.json()["firmware"]["placed"] == []
+        assert not drop.exists()
+
+    def test_sync_disabled_turns_the_fallback_off_too(
+        self,
+        client: TestClient,
+        broker_dirs: dict[str, Path],
+        fake_emulator: list[FakeEmulator],
+        drop: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """`FIRMWARE_SYNC_ENABLED` off wins over the fallback."""
+        monkeypatch.setattr(settings, "FIRMWARE_FALLBACK_DIRS", ("library/bios/{platform}",))
+        monkeypatch.setattr(settings, "FIRMWARE_SYNC_ENABLED", False)
+        self._bios(broker_dirs, "library/bios/dc", {"dc_boot.bin": BOOT})
+
+        response = _activate(client, broker_dirs)
+
+        assert response.json()["firmware"] is None
+        assert not drop.exists()
+
+    @pytest.mark.parametrize("platform", ["..", "a/b", "", None])
+    def test_an_unusable_platform_slug_reads_nothing(
+        self,
+        client: TestClient,
+        broker_dirs: dict[str, Path],
+        fake_emulator: list[FakeEmulator],
+        drop: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        platform: Optional[str],
+    ) -> None:
+        """A slug that is not one path component never steers the read elsewhere in the library."""
+        monkeypatch.setattr(settings, "FIRMWARE_FALLBACK_DIRS", ("library/bios/{platform}",))
+        self._bios(broker_dirs, "library/bios", {"dc_boot.bin": BOOT})
+        self._bios(broker_dirs, "library", {"top.bin": BOOT})
+        rom = broker_dirs["roms"] / "Game.iso"
+        rom.write_bytes(b"iso")
+
+        response = _activate(
+            client,
+            broker_dirs,
+            rom={"id": 5, "name": "Game", "platform": platform, "path": str(rom)},
+        )
+
+        assert response.status_code == 200
+        assert response.json()["firmware"] == firmware.empty_report()
+        assert not drop.exists()
+
+    def test_a_template_leading_out_of_the_library_is_skipped(
+        self,
+        client: TestClient,
+        broker_dirs: dict[str, Path],
+        fake_emulator: list[FakeEmulator],
+        drop: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        """A template or a symlink that resolves outside `ROM_ROOT` is never read."""
+        outside = tmp_path / "outside" / "dc"
+        outside.mkdir(parents=True)
+        (outside / "dc_boot.bin").write_bytes(BOOT)
+        (broker_dirs["roms"] / "linked").symlink_to(tmp_path / "outside")
+        templates = ("../outside/{platform}", "linked/{platform}")
+        monkeypatch.setattr(settings, "FIRMWARE_FALLBACK_DIRS", templates)
+
+        response = _activate(client, broker_dirs)
+
+        assert response.status_code == 200
+        assert response.json()["firmware"] == firmware.empty_report()
+        assert not drop.exists()
+
+    def test_at_most_the_file_cap_is_taken(
+        self, broker_dirs: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A folder with more files than the cap gives only the first ones by name."""
+        monkeypatch.setattr(settings, "FIRMWARE_FALLBACK_DIRS", ("bios/{platform}",))
+        monkeypatch.setattr(api, "_FALLBACK_MAX_FILES", 2)
+        self._bios(broker_dirs, "bios/ps2", {"c.bin": b"c", "a.bin": b"a", "b.bin": b"b"})
+        (broker_dirs["roms"] / "bios" / "ps2" / "sub").mkdir()
+
+        entries = api._fallback_entries("ps2")
+
+        assert [e["file_name"] for e in entries] == ["a.bin", "b.bin"]
+        assert all("md5" not in e for e in entries)
+
+    def test_an_absolute_template_inside_the_library_is_used_as_is(
+        self, broker_dirs: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """`/romm/library/bios/{platform}` works as well as the relative form."""
+        folder = self._bios(broker_dirs, "library/bios/ps2", {"scph39001.bin": b"bios"})
+        monkeypatch.setattr(
+            settings, "FIRMWARE_FALLBACK_DIRS", (str(broker_dirs["roms"]) + "/library/bios/{platform}",)
+        )
+
+        entries = api._fallback_entries("ps2")
+
+        assert entries == [{"file_name": "scph39001.bin", "path": str(folder / "scph39001.bin")}]
+
+    def test_the_setting_is_split_on_commas(self) -> None:
+        """Blank parts and whitespace are dropped."""
+        assert settings._fallback_dirs(" library/bios/{platform} ,, {platform}/bios ,") == (
+            "library/bios/{platform}",
+            "{platform}/bios",
+        )
+        assert settings._fallback_dirs("") == ()

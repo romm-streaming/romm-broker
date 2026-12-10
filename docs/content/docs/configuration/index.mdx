@@ -18,13 +18,15 @@ container somewhere other than `/streaming/`.
 | `BROKER_EXPORT_DIR` | `/config/broker-exports` | Where exit writes save archives to disk. In dev mode it always writes here; otherwise only if uploading the save fails. |
 | `BROKER_IMPORT_DIR` | `/config/broker-imports` | Where uploaded save archives land, ready for activate to load them via `save.archive`. |
 | `BROKER_FRONTEND_DIST` | `/usr/share/webstation-broker/www` | Where the built room UI is served from outside dev mode. |
-| `FIRMWARE_SYNC_ENABLED` | `true` | Copy the BIOS files RomM holds for a platform into place at launch, for RetroArch, DuckStation and Flycast. Set `false` to leave firmware as you set it up by hand. See [Firmware from your RomM library](/docs/emulators/setup#firmware-from-your-romm-library). |
+| `FIRMWARE_SYNC_ENABLED` | `true` | Copy the BIOS files RomM holds for a platform into place at launch, for RetroArch, DuckStation, Flycast and PCSX2. Set `false` to leave firmware as you set it up by hand. See [Firmware from your RomM library](/docs/emulators/setup#firmware-from-your-romm-library). |
+| `FIRMWARE_FALLBACK_DIRS` | empty | Stopgap for a RomM that doesn't send a firmware list yet. Comma-separated folders inside `ROM_ROOT` (relative to it, or absolute), with `{platform}` for the rom's platform slug, such as `library/bios/{platform},library/{platform}/bios`. When an activate has no `firmware` list, the first of these folders that exists is read and its files placed by the same rules. A list from RomM always wins. Empty turns it off. |
 | `FIRMWARE_PLACE_BUDGET` | `120` | Seconds activate spends checking and copying firmware before it launches without the rest. Files not finished are reported as failed and tried again next launch. A value that isn't a positive number below a day (`inf` included) uses the default. Keep it, plus the save restore, under RomM's `STREAMING_LAUNCH_TIMEOUT` (600 by default). |
 | `FIRMWARE_RECORD` | `/config/broker-firmware.json` | The broker's record of the firmware files it placed. It only ever replaces files listed here whose contents haven't changed since. Deleting the record is safe: the broker just stops replacing the files it placed before. |
 | `BROKER_PID_FILE` | `/config/broker-emulator.json` | Where the running emulator's process ID is recorded, so if the broker restarts it can still find and stop that emulator. |
 | `BROKER_SAVE_UPLOAD_PATH` | `/api/webstation/saves` | The path added to the callback URL when exit uploads the save archive. |
 | `BROKER_SAVE_UPLOAD_TIMEOUT` | `30` | How many seconds exit is allowed to spend uploading the save. |
 | `BROKER_EMULATOR_WATCH_INTERVAL` | `15` | How many seconds apart the broker checks that the open session's emulator is still running. It logs one line per session when the emulator exits while the session is open (see [The game froze mid-session](/docs/troubleshooting#the-game-froze-mid-session-and-the-emulator-is-gone)). `0` turns the check off. |
+| `BROKER_GAME_SWAP_TIMEOUT` | `600` | How many seconds a room waits between a [game swap-out and its swap-in](/docs/api/swap). If no game is swapped in by then, the broker ends the room. |
 | `BROKER_STATE_FILE_MAX_BYTES` | `268435456` | The largest a single state file (a save-state snapshot) is allowed to be on the state-file routes, 256 MiB. RomM enforces the same limit on its side, so raising just this one only shifts which side rejects the file first. |
 | `BROKER_STATE_SCREENSHOT_SIZE` | `640` | The longest side, in pixels, of the thumbnail saved with a state. The broker captures the whole streamed desktop, then shrinks it to this size before saving it as the thumbnail. |
 | `SAVE_FILE_MAX_BYTES` | `268435456` | The largest a save or memory-card archive is allowed to be, 256 MiB, checked on import, on exit, and on the memory-card routes. Unlike the other settings on this page, this one has no `BROKER_` prefix. |
@@ -44,9 +46,48 @@ in the logs.
 
 | Env var | Set by | Purpose |
 | --- | --- | --- |
-| `SELKIES_CONTROL_URL` | `init-romm-config` | The base URL of the selkies (the video/input streaming layer) control plane, `http://127.0.0.1:<CUSTOM_WS_PORT><SUBFOLDER>stream`. The broker sends its token maps to `<url>/api/tokens`, falling back to `<url>/tokens`, and fetches save-state thumbnails from `<url>/api/screenshot`. If this is unset, it tries `127.0.0.1:8082` and `8083` directly instead. |
-| `SELKIES_MASTER_TOKEN` | `init-romm-config` | The bearer token (an access key sent with each request) for those token pushes and screenshot fetches. Generated fresh each boot if none is supplied. |
+| `SELKIES_CONTROL_URL` | `init-romm-config` | The base URL of the selkies (the video/input streaming layer) control plane, `http://127.0.0.1:<CUSTOM_WS_PORT><SUBFOLDER>stream`. The broker sends its token maps to `<url>/api/tokens` (falling back to `<url>/tokens`), switches desktop mode through `<url>/api/session`, and fetches save-state thumbnails from `<url>/api/screenshot`. If this is unset, it tries `127.0.0.1:8082` and `8083` directly instead. |
+| `SELKIES_MASTER_TOKEN` | `init-romm-config` | The bearer token (an access key sent with each request) for those token pushes, session mode switches and screenshot fetches. Generated fresh each boot if none is supplied. |
 | `XDG_RUNTIME_DIR` | base image | Where PCSX2's PINE socket (the file PCSX2 uses to accept remote commands) is expected, `pcsx2.sock`, under the default `/config/.XDG`. |
+
+## Selkies and window-manager settings
+
+The `linuxserver/webstation:romm` container runs Selkies 2.3.0+ with its
+built-in window manager (`SELKIES_WM=true`). None of these are required in
+normal use, but they control display mode, desktop switching, and window
+behavior in the container:
+
+| Env var | Default | Purpose |
+| --- | --- | --- |
+| `PIXELFLUX_WAYLAND` / `SELKIES_WAYLAND` | `true` | Selects Wayland mode (default, recommended) or X11 mode (`false`). `SELKIES_WAYLAND` takes precedence over `PIXELFLUX_WAYLAND`. The broker follows this setting when building emulator launch environments, dropping `WAYLAND_DISPLAY` and keeping the container's X11 `DISPLAY` when Wayland is off. |
+| `SELKIES_SESSION_SWITCH` | `true` | Offers the **Desktop mode** toggle in the window manager's right-click and window menus during a session. Leave it on if you want to drop into the desktop mid-game; set `false` to hide the menu toggle from players while still letting RomM launch admin `desktop` sessions through the broker's master token. |
+| `SELKIES_DESKTOP` | `false` | Whether Selkies starts with the desktop shell running before any session is activated. Do not lock this with `false\|locked`: locking it blocks `/api/session` and prevents RomM from launching `desktop` admin sessions. |
+| `SELKIES_WM_MAXIMIZE` | `true` | Maximizes application windows in single-app mode. |
+| `SELKIES_WM_DECORATIONS` | `true` | Draws window title bars and borders. Set `false` (or `NO_DECOR=true`) to hide window frames. |
+| `SELKIES_WM_BUTTONS` | `minimize,maximize,close` | Which title-bar buttons the window manager shows (`none` hides all; `minimize,maximize` hides close). |
+| `SELKIES_WM_MENUS` | `true` | Enables the window manager's right-click desktop and window menus. |
+| `SELKIES_WM_KEYBINDS` | `true` | Enables window-manager keyboard shortcuts such as `Alt+F4`. Flycast's graceful exit sends `WM_DELETE_WINDOW` directly, so disabling keybinds does not break Flycast's clean shutdown. |
+| `HARDEN_OPENBOX` / `HARDEN_DESKTOP` | unset | Baseimage shorthand hardening flags. `HARDEN_OPENBOX=true` disables the close button, mouse menus, keybinds and `SELKIES_SESSION_SWITCH`; `HARDEN_DESKTOP=true` disables terminals, `sudo`, file transfers and `SELKIES_SESSION_SWITCH`. Both still allow the broker's master token to open admin `desktop` sessions via `/api/session`. |
+
+### Selkies stream, GPU and container settings
+
+These are read by Selkies and the container's init scripts rather than the
+broker itself, and are the ones most often set in `docker-compose.yml`:
+
+| Env var | Default | Purpose |
+| --- | --- | --- |
+| `SELKIES_FRAMERATE` | `8-240` | Stream frame rate: initial value (`60`), allowed range (`30-60`), or both (`60,30-60`; `60,60-60` locks to 60 fps). See [Playing on a TV or streaming stick](/docs/deployment/tv-and-weak-clients). |
+| `SELKIES_ENCODER` | `h264enc,h265enc,vp8enc,vp9enc,av1enc,jpeg` | Allowed video encoders in preference order. Restrict to `h264enc,jpeg` for clients that only hardware-decode H.264. |
+| `SELKIES_RATE_CONTROL_MODE` | `cbr,crf` | Rate control modes offered (`cbr` = constant bitrate, `crf` = constant quality). `webstation:romm` defaults to `cbr` first. |
+| `SELKIES_VIDEO_BITRATE` | `8000` | Target video bitrate in kbps (`15000` = 15 Mbps) in CBR mode (and congestion-control cap in CRF mode). Accepts a range like `SELKIES_FRAMERATE`. |
+| `SELKIES_VIDEO_CRF` | encoder default | Constant-quality target when using `crf` rate control. |
+| `SELKIES_MODE` / `SELKIES_ENABLE_DUAL_MODE` | `websockets` / `false` | Streaming transport (`websockets` or `webrtc`). Setting any `SELKIES_TURN_*`, `SELKIES_STUN_*`, `SELKIES_RTC_CONFIG_JSON`, `SELKIES_WEBRTC_PUBLIC_IP`, or Cloudflare TURN variable automatically switches the default to `webrtc` with dual mode on. |
+| `DRINODE` / `DRI_NODE` | auto (`/dev/dri/renderD128`) | Pin the GPU render node (`DRINODE`, used by the Wayland compositor) and encode node (`DRI_NODE`, used by VA-API/NVENC) on multi-GPU hosts. |
+| `AUTO_GPU` | `true` | Auto-pick the render GPU (`true`, `false`, or a vendor/driver token such as `intel`, `amd`, `nvidia`, `i915`, `xe`, `amdgpu`). |
+| `NO_GAMEPAD` / `NO_WEBCAM` | unset | Set to any value to disable the virtual gamepad or virtual webcam `/dev` nodes and their `LD_PRELOAD` interposers. |
+| `CUSTOM_PORT` / `CUSTOM_WS_PORT` | `3000` / `8082` | Public HTTP port nginx listens on, and internal loopback port Selkies listens on behind nginx. |
+| `DISABLE_IPV6` | unset | Set to any value to drop IPv6 (`[::]`) listeners from nginx and Selkies. |
+| `PASSWORD` / `CUSTOM_USER` | unset / `abc` | Turns on HTTP basic auth on nginx (and Selkies) for `CUSTOM_USER`. Do not enable basic auth on the broker port RomM talks to unless RomM is configured to send those credentials. |
 
 ## Paths the launchers share
 
