@@ -1,0 +1,37 @@
+#!/usr/bin/with-contenv bash
+
+# DuckStation compiled from source is an "unofficial build" to upstream, and one
+# boots with a modal warning (warnAboutUnofficialBuild in
+# src/duckstation-qt/autoupdaterdialog.cpp) whose No button is disabled for ten
+# seconds and whose close button is removed: an emulator the broker launches
+# never gets past it, and the session hangs until the broker kills it.
+#
+# Upstream lets a local build silence it, and only a local build: the check
+# returns early when the install sits under /home (their rule for developer
+# builds, which is where docker/scripts/duckstation-build.sh puts it) and the UI
+# section's "do not show again" setting is true. Seed the setting here rather
+# than patching the source, which DuckStation's CC-BY-NC-ND-4.0 licence does not
+# allow us to distribute.
+
+SETTINGS=/config/.local/share/duckstation/settings.ini
+KEY=UnofficialBuildWarningConfirmed
+
+if [[ -f "${SETTINGS}" ]] && grep -qx "${KEY} = true" "${SETTINGS}"; then
+  exit 0
+fi
+
+if [[ ! -d "$(dirname "${SETTINGS}")" ]]; then
+  mkdir -p "$(dirname "${SETTINGS}")"
+  # /config/.local does not exist on a fresh /config, and DuckStation running as
+  # abc has to be able to write under it
+  lsiown -R abc:abc /config/.local
+fi
+if [[ -f "${SETTINGS}" ]] && grep -q "^${KEY}" "${SETTINGS}"; then
+  sed -i "s|^${KEY}.*|${KEY} = true|" "${SETTINGS}"
+elif [[ -f "${SETTINGS}" ]] && grep -q "^\[UI\]$" "${SETTINGS}"; then
+  sed -i "0,/^\\[UI\\]$/s|^\\[UI\\]$|[UI]\n${KEY} = true|" "${SETTINGS}"
+else
+  printf '[UI]\n%s = true\n' "${KEY}" >> "${SETTINGS}"
+fi
+lsiown abc:abc "$(dirname "${SETTINGS}")" "${SETTINGS}"
+echo "[duckstation] ${KEY} set in ${SETTINGS}"
