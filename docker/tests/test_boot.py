@@ -18,6 +18,7 @@ from conftest import Station
 # these is missing from s6's active list the desktop or the broker is not
 # actually running, whatever the health endpoint says.
 EXPECTED_SERVICES = {
+    "init-duckstation-warning",
     "init-romm-config",
     "svc-broker",
     "svc-nginx",
