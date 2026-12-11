@@ -125,14 +125,28 @@ def _refuse_while_swapping(op: str) -> None:
 def _can_swap_game(emulator: Emulator) -> bool:
     """Whether a game on `emulator` can be swapped out for another in the same room.
 
-    The swap-out saves a state before it stops the game, so an emulator (or a
-    RetroArch core) with no save states cannot take part whatever its flag says.
+    Every emulator can: one that keeps no state is swapped out without one
+    (see `_swap_keeps_state`).
 
     Args:
         emulator: The running game's emulator.
 
     Returns:
-        True when the emulator opts in and can save states.
+        Always True.
+    """
+    return True
+
+
+def _swap_keeps_state(emulator: Emulator) -> bool:
+    """Whether swapping a game out of `emulator` saves a live state first.
+
+    Shared by swap-out and the capabilities route so the two cannot drift.
+
+    Args:
+        emulator: The emulator, running or not.
+
+    Returns:
+        True when the emulator opts in to the state swap and can save states.
     """
     return bool(emulator.supports_game_swap and emulator.supports_states)
 
@@ -2517,36 +2531,48 @@ async def swap_disc(body: DiscIn) -> dict[str, str]:
 
 @secret_router.post("/api/session/swap-out")
 async def swap_out(slot: int = Query(default=0, ge=-1, le=10)) -> dict[str, Any]:
-    """Save and stop the room's game, keeping the room open for the next one.
+    """Stop the room's game, keeping the room open for the next one.
 
-    The first half of an in-session game swap. A state is saved first, with
-    the emulator still running, and a state that does not save aborts the
-    swap with the game left running and the room as it was: nothing is
-    stopped before the save is confirmed. Then the game ends exactly as on an
-    exit (`_end_game`): the emulator is stopped, the save delta dumped and
+    The first half of an in-session game swap. On an emulator that keeps a
+    state (`_swap_keeps_state`) a state is saved first, with the emulator
+    still running, and a state that does not save aborts the swap with the
+    game left running and the room as it was: nothing is stopped before the
+    save is confirmed. Any other emulator is swapped out without a live
+    state, as on an exit with no slot; its own exit report says whether it
+    left a state behind. Then the game ends exactly as on an exit
+    (`_end_game`): the emulator is stopped, the save delta dumped and
     uploaded under the game's own id, and the game kept in
     `session.LAST_EXIT` so RomM can pull its state. The room, its seats,
     invites and stream tokens stay, the session enters the `swapping` phase,
     and the room is ended if no game is swapped in within `GAME_SWAP_TIMEOUT`.
 
     Args:
-        slot: The state slot to save into, resolved to the emulator's working slot.
+        slot: The state slot to save into, resolved to the emulator's working
+            slot. Ignored when the emulator keeps no state.
 
     Returns:
-        The exit report from `_end_game`, with `status` `swapped_out` and `phase`.
+        The exit report from `_end_game`, with `status` `swapped_out`,
+        `phase`, and `state_kept`, whether a state of the game was kept.
 
     Raises:
         HTTPException: 403 on a bad secret; 409 when no session is active, a
             swap is already in progress, the emulator is not running, or
-            another session operation is in flight; 400 when the emulator
-            cannot take part in a game swap; 502 when the state did not save
-            (the game keeps running).
+            another session operation is in flight; 502 when the state did
+            not save on an emulator that keeps one (the game keeps running).
     """
     with _session_operation("swap-out"):
         emulator = _capable_emulator("swap-out", _can_swap_game, "cannot swap games")
         sess = session.SESSION
         outgoing = _game_name(sess["game"])
         await _tell_room_swap("saving", outgoing, False)
+        if not _swap_keeps_state(emulator):
+            # No live state: the save dump still runs inside `_end_game`.
+            report = await _end_game(None, ending="Game swapped out", swapping=True)
+            _arm_swap_timeout()
+            report["status"] = "swapped_out"
+            report["phase"] = session.PHASE_SWAPPING
+            report["state_kept"] = bool(report.get("state_saved"))
+            return report
         frame = await anyio.to_thread.run_sync(screenshot.capture_frame)
         try:
             saved = await anyio.to_thread.run_sync(emulator.save_state, slot)
@@ -2585,6 +2611,7 @@ async def swap_out(slot: int = Query(default=0, ge=-1, le=10)) -> dict[str, Any]
         _arm_swap_timeout()
     report["status"] = "swapped_out"
     report["phase"] = session.PHASE_SWAPPING
+    report["state_kept"] = True
     return report
 
 
@@ -3362,7 +3389,7 @@ async def status() -> dict[str, Any]:
         the two games of a swap), `game_id`, `emulator`, `rom`, `rom_file` and
         `multiplayer` flag, whether the process is `emulator_alive`, the
         emulator's `boot_failed`, `extraction_phase`, `supports_states`,
-        `supports_game_swap` and `state_slot` signals, `started_at`, the
+        `supports_game_swap`, `swap_keeps_state` and `state_slot` signals, `started_at`, the
         controlling `user` and the seated `viewers`. While swapping there is no
         game, so the game fields are None and the flags False. Both shapes
         carry `last_exit`, how the most recent game end of this broker process
@@ -3402,6 +3429,8 @@ async def status() -> dict[str, Any]:
         # Whether the host may swap this game out for another in the same
         # room; RomM disables its picker with a reason when it is off.
         "supports_game_swap": _can_swap_game(emulator) if emulator else False,
+        # Whether that swap saves a state first; False means the game starts fresh next time.
+        "swap_keeps_state": _swap_keeps_state(emulator) if emulator else False,
         # The slot every state route resolves to. There is only one because
         # RomM holds the library of states.
         "state_slot": emulator.state_slot if emulator else None,
@@ -3413,6 +3442,58 @@ async def status() -> dict[str, Any]:
             for v in sess.get("viewers", [])
         ],
     }
+
+
+def _capability_flags(emulator: Emulator) -> dict[str, bool]:
+    """Return the state flags RomM needs to label a game before it runs.
+
+    Args:
+        emulator: A launcher instance; no process is started.
+
+    Returns:
+        `supports_states` and `swap_keeps_state`.
+    """
+    return {
+        "supports_states": bool(emulator.supports_states),
+        "swap_keeps_state": _swap_keeps_state(emulator),
+    }
+
+
+@functools.lru_cache(maxsize=1)
+def _capabilities() -> dict[str, Any]:
+    """Build the capabilities table once; it is static per broker build.
+
+    Returns:
+        The `/api/capabilities` response body.
+    """
+    platforms = {}
+    for slug in sorted(retroarch.PLATFORMS):
+        inst = retroarch.Retroarch()
+        inst.platform = slug
+        platforms[slug] = _capability_flags(inst)
+    return {
+        "emulators": {name: _capability_flags(cls()) for name, cls in REGISTRY.items()},
+        # RetroArch's state support follows the platform's core (jaguar opts out).
+        "retroarch_platforms": platforms,
+    }
+
+
+@secret_router.get("/api/capabilities")
+async def capabilities() -> dict[str, Any]:
+    """Report what each emulator can do with states, whether or not it is running.
+
+    RomM uses it to mark swap targets that start fresh. RetroArch is listed
+    once under `emulators` and again per platform slug, since its state
+    support depends on the platform's core.
+
+    Returns:
+        `{"emulators": {name: flags}, "retroarch_platforms": {slug: flags}}`,
+        each `flags` holding `supports_states` and `swap_keeps_state`.
+
+    Raises:
+        HTTPException: 403 on a bad secret.
+    """
+    return _capabilities()
 
 
 def _archive_name(name: str) -> str:

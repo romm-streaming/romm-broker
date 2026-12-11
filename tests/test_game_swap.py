@@ -6,6 +6,7 @@ stopped, and every other lifecycle route is refused while the room is between
 two games.
 """
 
+import shutil
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -16,7 +17,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from webstation_broker import api, callback, emulators, selkies, session, settings
-from webstation_broker.emulators import REGISTRY
+from webstation_broker.emulators import REGISTRY, retroarch
 from webstation_broker.emulators.base import Emulator, EmulatorNotInstalledError
 from webstation_broker.emulators.pcsx2 import Pcsx2
 from webstation_broker.emulators.retroarch import Retroarch
@@ -266,6 +267,7 @@ def test_swap_out_saves_first_then_ends_the_game_and_keeps_the_room(
     assert body["game_id"] == "room-1"
     assert body["state_saved"] is True
     assert body["state_file"]["path"] == str(state)
+    assert body["state_kept"] is True
     # Saved over the save route with the emulator up, then stopped without a second save.
     assert emulator.saved_slots == [2]
     assert emulator.exit_slots == [None]
@@ -331,30 +333,86 @@ def test_a_state_that_saves_no_file_aborts_the_swap(
     assert fake_emulator[0].running is True
 
 
-def test_swap_out_refuses_an_emulator_that_cannot_swap_games(
+@pytest.mark.parametrize(("flag", "states"), [(True, False), (False, True), (False, False)])
+def test_an_emulator_that_keeps_no_state_swaps_out_without_one(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    broadcasts: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    flag: bool,
+    states: bool,
+) -> None:
+    """No live state: the game ends, its saves are dumped and uploaded, and the room waits."""
+    monkeypatch.setattr(FakeEmulator, "supports_game_swap", flag)
+    monkeypatch.setattr(FakeEmulator, "supports_states", states)
+    monkeypatch.setattr(settings, "DEV_MODE", False)
+    pushed: list[str] = []
+
+    async def _push(cb: Any, zip_bytes: bytes, name: str, sess: dict[str, Any]) -> dict[str, Any]:
+        """Record the push and accept it."""
+        pushed.append(name)
+        return {"mode": "uploaded", "ok": True, "url": "x"}
+
+    monkeypatch.setattr(callback, "push_save_archive", _push)
+    _activate(client, broker_dirs)
+    emulator = fake_emulator[0]
+    (emulator.save_root / "saves" / "a.srm").write_bytes(b"a")
+    status = client.get(f"{API}/session/status").json()
+    assert (status["supports_game_swap"], status["swap_keeps_state"]) == (True, False)
+    room = _room_snapshot()
+
+    response = _swap_out(client, slot=2)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["status"], body["phase"]) == ("swapped_out", "swapping")
+    assert body["state_kept"] is False
+    assert body["state_saved"] is False
+    assert body["upload"]["ok"] is True
+    assert pushed and pushed[0].startswith("room-1-")
+    assert emulator.saved_slots == []
+    assert emulator.exit_slots == [None]
+    assert emulator.running is False
+    assert _room_snapshot() == room
+    assert _sess()["phase"] == session.PHASE_SWAPPING
+    assert api._SWAP_TIMER is not None
+    assert _swap_messages(broadcasts)[0] == ("saving", "GameA", False)
+
+
+def test_a_stateless_swap_out_reports_a_state_the_exit_left(
     client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An emulator with the swap flag off is a 400 before anything is touched."""
-    monkeypatch.setattr(FakeEmulator, "supports_game_swap", False)
+    """A resume state written on exit (DuckStation, RPCS3) is still filed, and `state_kept` says so."""
+    monkeypatch.setattr(FakeEmulator, "supports_states", False)
     _activate(client, broker_dirs)
+    exit_report = {"state_saved": True, "state_slot": None, "state_file": None}
+    monkeypatch.setattr(fake_emulator[0], "save_and_exit", lambda slot: exit_report)
+
+    body = _swap_out(client).json()
+
+    assert (body["state_saved"], body["state_kept"]) == (True, True)
+
+
+def test_a_failed_save_dump_on_a_stateless_swap_out_is_reported(
+    client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """As on an exit, a dump that failed is reported, not raised, and the room still waits."""
+    monkeypatch.setattr(FakeEmulator, "supports_states", False)
+    _activate(client, broker_dirs)
+    shutil.rmtree(fake_emulator[0].save_root)
 
     response = _swap_out(client)
 
-    assert response.status_code == 400
-    assert "cannot swap games" in response.json()["detail"]
-    assert fake_emulator[0].saved_slots == []
-
-
-def test_swap_out_refuses_an_emulator_without_save_states(
-    client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The swap flag only counts with save states, since the swap-out has to save one."""
-    monkeypatch.setattr(FakeEmulator, "supports_states", False)
-    _activate(client, broker_dirs)
-
-    assert _swap_out(client).status_code == 400
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["upload"]["mode"] == "failed"
+    assert "save dump failed" in body["upload"]["error"]
+    assert body["save_dump"]["error"]
+    assert body["state_kept"] is False
+    assert _sess()["phase"] == session.PHASE_SWAPPING
 
 
 def test_swap_out_without_a_session_is_a_409(client: TestClient) -> None:
@@ -891,13 +949,15 @@ def test_status_reports_game_swap_support_and_the_phase(
     client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """RomM reads supports_game_swap to enable or disable its picker."""
+    """Every game can be swapped; `swap_keeps_state` says whether the swap saves a state."""
     _activate(client, broker_dirs)
     body = client.get(f"{API}/session/status").json()
     assert (body["phase"], body["game_id"], body["supports_game_swap"]) == ("playing", "room-1", True)
+    assert body["swap_keeps_state"] is True
 
     monkeypatch.setattr(FakeEmulator, "supports_game_swap", False)
-    assert client.get(f"{API}/session/status").json()["supports_game_swap"] is False
+    body = client.get(f"{API}/session/status").json()
+    assert (body["supports_game_swap"], body["swap_keeps_state"]) == (True, False)
 
 
 def test_game_swap_is_off_by_default_and_on_for_retroarch_and_pcsx2() -> None:
@@ -957,3 +1017,53 @@ async def test_the_upload_names_the_room_only_when_it_differs(monkeypatch: pytes
 
     assert sent[0] == {"session_id": "r", "emulator": "fake"}
     assert sent[1] == {"session_id": "r-g1", "emulator": "fake", "room_id": "r", "rom_id": "6"}
+
+
+# ── capabilities ───────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def capabilities(client: TestClient) -> Iterator[dict[str, Any]]:
+    """Fetch `/api/capabilities` with a fresh cache, and drop the cache again after.
+
+    Args:
+        client: The client to send the request through.
+
+    Yields:
+        The response body.
+    """
+    api._capabilities.cache_clear()
+    response = client.get(f"{API}/capabilities")
+    assert response.status_code == 200, response.text
+    yield response.json()
+    api._capabilities.cache_clear()
+
+
+def test_capabilities_list_every_registered_emulator(capabilities: dict[str, Any]) -> None:
+    """Every REGISTRY name is there, with the same predicate swap-out uses."""
+    assert set(capabilities["emulators"]) == set(REGISTRY)
+    for name, cls in REGISTRY.items():
+        inst = cls()
+        assert capabilities["emulators"][name] == {
+            "supports_states": inst.supports_states,
+            "swap_keeps_state": api._swap_keeps_state(inst),
+        }
+    assert capabilities["emulators"]["pcsx2"]["swap_keeps_state"] is True
+    assert capabilities["emulators"]["duckstation"]["swap_keeps_state"] is False
+    # States but no state swap yet: these start fresh.
+    assert capabilities["emulators"]["dolphin"] == {"supports_states": True, "swap_keeps_state": False}
+
+
+def test_capabilities_report_retroarch_per_platform(capabilities: dict[str, Any]) -> None:
+    """RetroArch's state support follows the platform's core, so jaguar starts fresh and snes does not."""
+    platforms = capabilities["retroarch_platforms"]
+    assert set(platforms) == set(retroarch.PLATFORMS)
+    for slug in ("jaguar", "snes"):
+        inst = Retroarch()
+        inst.platform = slug
+        assert platforms[slug] == {
+            "supports_states": inst.supports_states,
+            "swap_keeps_state": api._swap_keeps_state(inst),
+        }
+    assert platforms["jaguar"] == {"supports_states": False, "swap_keeps_state": False}
+    assert platforms["snes"] == {"supports_states": True, "swap_keeps_state": True}
