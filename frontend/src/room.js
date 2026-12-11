@@ -10,6 +10,8 @@ import {
 import { showsMenuButton, toggleEmulatorMenu } from './emulatorMenu.js';
 import { showsResetButton, requestCoreOptionsReset, resetPopoverPosition } from './coreOptionsReset.js';
 import { slotsOf } from './gamepadSlots.js';
+import { seatTokenRejected } from './seatToken.js';
+import { createSwapGeneration, renderSwapView, swapViewForMessage, swapViewForPhase } from './gameSwap.js';
 import {
     BUTTONS as REMAP_BUTTONS,
     CUSTOM as REMAP_CUSTOM,
@@ -1174,7 +1176,54 @@ document.addEventListener('DOMContentLoaded', async () => {
         return;
     }
 
-    document.title = COLLAB_DATA.gameName || t('pageTitle');
+    const applyPageTitle = () => {
+        document.title = COLLAB_DATA.gameName || t('pageTitle');
+    };
+    applyPageTitle();
+
+    const swapEls = {
+        overlay: document.getElementById('game-swap-overlay'),
+        title: document.getElementById('game-swap-title'),
+        detail: document.getElementById('game-swap-detail'),
+    };
+    let swapState = 'hidden';
+    // Set once appendChatMessage exists; a swap view arriving earlier has no chat to write to.
+    let postSwapKeptNotice = () => {};
+    // Rebound next to setResetPopover.
+    let closeResetPopover = () => {};
+    const applyGameSwap = (view) => {
+        if (!view) return;
+        swapState = view.state;
+        renderSwapView(swapEls, view, t);
+        // The popover sits above the overlay, and a reset confirmed mid-swap gets a 409.
+        if (view.state !== 'hidden') closeResetPopover();
+        if (view.oldGameKept) postSwapKeptNotice();
+    };
+    // Rebound later; keeps the swap block independent of declaration order.
+    let updateEmulatorMenuButton = () => {};
+    let updateResetButton = () => {};
+    const swapGeneration = createSwapGeneration();
+    // The seat token path mints no new seat.
+    const refreshGameContext = async () => {
+        const id = swapGeneration.begin();
+        try {
+            const resp = await fetch(`api/session/context?token=${encodeURIComponent(COLLAB_DATA.userToken)}`);
+            if (!resp.ok) throw new Error(`context returned HTTP ${resp.status}`);
+            const ctx = await resp.json();
+            if (!swapGeneration.isCurrent(id)) return;
+            COLLAB_DATA.gameName = ctx.gameName;
+            COLLAB_DATA.emulator = ctx.emulator;
+            COLLAB_DATA.supportsSettingsReset = ctx.supportsSettingsReset;
+            COLLAB_DATA.settingsResetPending = ctx.settingsResetPending;
+            applyPageTitle();
+            updateEmulatorMenuButton();
+            updateResetButton();
+            applyGameSwap(swapViewForPhase(ctx.phase, swapState));
+        } catch (err) {
+            console.warn('[Swap] context refresh failed:', err);
+        }
+    };
+    applyGameSwap(swapViewForPhase(COLLAB_DATA.phase, swapState));
     document.getElementById('session-frame').dataset.src = COLLAB_DATA.iframeSrc;
 
     // A solo session hides chat, webcam and mic: nobody is there to use them.
@@ -1338,6 +1387,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     let ws;
     let reconnectTimer = null;
     let reconnectAttempts = 0;
+    let socketOpened = false;
     let sessionEnded = false;
     const MAX_RECONNECT_ATTEMPTS = 8;
     let username = localStorage.getItem('collab_username');
@@ -2472,6 +2522,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     };
 
     const connectWebSocket = () => {
+        socketOpened = false;
         const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
         // Base-relative so the SUBFOLDER prefix carries through.
         const basePath = new URL('.', window.location.href).pathname;
@@ -2498,7 +2549,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             ws.onopen = () => {
                 console.log('[WS] Collaboration WebSocket connected.');
                 reconnectAttempts = 0;
+                socketOpened = true;
                 adoptSocketWorker();
+                // A swap may have finished while the socket was closed.
+                refreshGameContext();
                 // The broker tracks these per connection.
                 if (isMicOn) sendControlMessage('audio_state', true);
                 if (isWebcamOn) sendControlMessage('video_state', true);
@@ -2538,6 +2592,11 @@ document.addEventListener('DOMContentLoaded', async () => {
                 switch (data.type) {
                     case 'session_ended':
                         handleControllerDisconnect();
+                        break;
+                    case 'game_swap':
+                        swapGeneration.invalidate();
+                        applyGameSwap(swapViewForMessage(data));
+                        if (data.phase === 'ready' || data.phase === 'failed') refreshGameContext();
                         break;
                     case 'keyframe_request':
                         keyFrameRequested = true;
@@ -2706,18 +2765,33 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             ws.onclose = (event) => {
                 console.log('[WS] WebSocket closed.', event.code);
-                // 1008 is the server explicitly rejecting the token/session (room.py)
-                // so retrying would just be rejected again; anything else (most
-                // commonly 1006, an abnormal closure with no close frame - a broker
-                // restart from uvicorn --reload, a session-teardown race, a network
-                // blip) is worth a few reconnect attempts before giving up.
+                // After accept, 1008 means this seat was taken away (room.py, session.py); a refused handshake arrives as 1006, like a blip, so only a socket that never opened is probed below.
                 if (sessionEnded || event.code === 1008 || reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
                     handleControllerDisconnect();
                     return;
                 }
-                reconnectAttempts += 1;
-                const delay = Math.min(1000 * 2 ** (reconnectAttempts - 1), 10000);
-                reconnectTimer = setTimeout(connectWebSocket, delay);
+                const scheduleReconnect = () => {
+                    reconnectAttempts += 1;
+                    const delay = Math.min(1000 * 2 ** (reconnectAttempts - 1), 10000);
+                    reconnectTimer = setTimeout(connectWebSocket, delay);
+                };
+                // Seat tokens are minted per session, so one the broker no longer knows can never open again.
+                if (!socketOpened) {
+                    seatTokenRejected(COLLAB_DATA.userToken).then((rejected) => {
+                        if (sessionEnded) return;
+                        if (rejected) {
+                            // Only a controller can relaunch; a viewer's seat may have been reclaimed while the session runs.
+                            if (COLLAB_DATA.userRole === 'controller') {
+                                document.getElementById('disconnection-detail').textContent = t('disconnect.relaunch');
+                            }
+                            handleControllerDisconnect();
+                        } else {
+                            scheduleReconnect();
+                        }
+                    });
+                    return;
+                }
+                scheduleReconnect();
             };
             ws.onerror = (err) => console.error('[WS] WebSocket error:', err);
         }
@@ -3006,7 +3080,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         });
 
-        emulatorMenuBtn.classList.toggle('hidden', !showsMenuButton(COLLAB_DATA));
+        updateEmulatorMenuButton = () => {
+            emulatorMenuBtn.classList.toggle('hidden', !showsMenuButton(COLLAB_DATA));
+        };
+        updateEmulatorMenuButton();
         emulatorMenuBtn.addEventListener('click', async () => {
             // One press in flight at a time: a double tap would open and
             // close the menu before the player saw it.
@@ -3209,6 +3286,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 case 'username_changed': content = t('systemMessages.usernameChanged', { old_username: escapeHTML(data.old_username), new_username: escapeHTML(data.new_username) }); break;
                 case 'gamepad_change': content = escapeHTML(data.message); break;
                 case 'mk_change': content = escapeHTML(data.message); break;
+                case 'game_swap_kept': content = t('gameSwap.keptNotice'); break;
             }
             msgEl.className = 'system-message';
             msgEl.innerHTML = `<span>${content}</span>`;
@@ -3230,6 +3308,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         }
     };
+
+    postSwapKeptNotice = () => appendChatMessage({ type: 'game_swap_kept' }, 'system');
 
     const handleUsernameSubmit = async (e) => {
         e.preventDefault();
@@ -3740,6 +3820,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         resetBtn.setAttribute('aria-expanded', String(open));
         if (open) placeResetPopover();
     };
+    closeResetPopover = () => setResetPopover(false);
     const setResetPending = () => {
         resetBtn.disabled = true;
         // applyTranslations runs later at startup and would put the idle
@@ -3749,9 +3830,21 @@ document.addEventListener('DOMContentLoaded', async () => {
         resetBtn.setAttribute('aria-label', t('coreOptionsReset.pending'));
         resetBtn.classList.add('pending');
     };
-    resetBtn.setAttribute('aria-label', t('coreOptionsReset.label'));
-    resetBtn.classList.toggle('hidden', !showsResetButton(COLLAB_DATA));
-    if (COLLAB_DATA.settingsResetPending) setResetPending();
+    const clearResetPending = () => {
+        resetBtn.disabled = false;
+        resetBtn.setAttribute('data-i18n-title', 'coreOptionsReset.tooltip');
+        resetBtn.title = t('coreOptionsReset.tooltip');
+        resetBtn.setAttribute('aria-label', t('coreOptionsReset.label'));
+        resetBtn.classList.remove('pending');
+    };
+    updateResetButton = () => {
+        const shown = showsResetButton(COLLAB_DATA);
+        resetBtn.classList.toggle('hidden', !shown);
+        if (COLLAB_DATA.settingsResetPending) setResetPending();
+        else clearResetPending();
+        if (!shown || COLLAB_DATA.settingsResetPending) setResetPopover(false);
+    };
+    updateResetButton();
     resetBtn.addEventListener('click', () => setResetPopover(!isResetPopoverOpen()));
     resetCancelBtn.addEventListener('click', () => {
         setResetPopover(false);
@@ -3763,6 +3856,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         resetConfirmBtn.disabled = false;
         setResetPopover(false);
         if (accepted) {
+            COLLAB_DATA.settingsResetPending = true;
+            // Supersedes an older fetch that would read the reset as not pending. Skipped
+            // while the overlay is up: during saving the context still reads "playing".
+            if (swapState === 'hidden') refreshGameContext();
             setResetPending();
         } else {
             alert(t('coreOptionsReset.error'));

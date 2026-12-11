@@ -41,9 +41,11 @@ injected absolute pointer the game takes clicks while the cursor stops moving.
 Surface SDL has no such path and is ScummVM's own default.
 """
 
+import errno
 import logging
 import os
 import re
+import shutil
 import subprocess
 import time
 from pathlib import Path, PurePosixPath
@@ -52,7 +54,7 @@ from typing import Any, Optional, Union
 
 from .. import imports, settings
 from . import extraction_cache
-from .base import Emulator, base_launch_env
+from .base import Emulator, EmulatorNotInstalledError, EmulatorNotRunnableError, base_launch_env
 from .extraction_cache import ExtractionCache
 
 log = logging.getLogger(__name__)
@@ -164,10 +166,12 @@ resized to the display after launch, SDL sees an ordinary resize and scales its
 output into it, letterboxing to keep the game's aspect on its own, and never
 sets the flag that triggers the grab. The cost is the title bar, which no tool
 in this image can remove (xdotool 3.2016 has no `windowstate`, and there is no
-wmctrl); a labwc window rule in the image would.
+wmctrl); only a window rule or maximize policy in the session's window manager
+would.
 
-`window_maximized` is deliberately not used either: labwc leaves the window at
-its own size regardless, so it fills nothing.
+`window_maximized` is deliberately not used either: the window manager is not
+guaranteed to honour it (labwc, in older images, left the window at its own
+size regardless), so it cannot be relied on to fill anything.
 """
 
 FILL_SCREEN_WAIT = float(os.environ.get("SCUMMVM_FILL_SCREEN_WAIT", "10"))
@@ -1708,6 +1712,10 @@ class Scummvm(Emulator):
             RuntimeError: When no ROM folder was resolved, an archive could
                 not be extracted, or ScummVM detects no game in it.
             RegisteredElsewhere: When another copy of the game holds its target.
+            EmulatorNotInstalledError: When the game needed registering and the
+                ScummVM binary is not there to do it.
+            EmulatorNotRunnableError: When the game needed registering and the
+                ScummVM binary is there but not executable.
         """
         self.stop()
         rom_dir = rom_path or self._rom_dir
@@ -1741,6 +1749,12 @@ class Scummvm(Emulator):
         language = language or gui_language
         target = target_for_path(rom_dir, language) or register_target(rom_dir, language)
         if target is None:
+            # `--add` swallows a missing binary, which would otherwise read as no game here.
+            binary = scummvm_bin()
+            if shutil.which(binary, path=base_launch_env().get("PATH")) is None:
+                if "/" in binary and os.path.isfile(binary):
+                    raise EmulatorNotRunnableError(binary, errno.EACCES)
+                raise EmulatorNotInstalledError(self.name, binary)
             raise RuntimeError(f"scummvm: no detectable game in {rom_dir}")
         self._target = target
 

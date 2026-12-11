@@ -21,6 +21,13 @@
                 <p data-i18n="waiting.message">The session is active. Waiting for the controller to resume the stream.</p>
             </div>
         </div>
+        <div id="game-swap-overlay" class="hidden" role="status" aria-live="polite" aria-hidden="true">
+            <div class="waiting-message">
+                <div class="spinner-large"></div>
+                <h2 id="game-swap-title"></h2>
+                <p id="game-swap-detail"></p>
+            </div>
+        </div>
         <div id="gesture-overlay" class="hidden"></div>
         <iframe id="session-frame" src="about:blank" data-src=""></iframe>
         <div id="chat-peek"></div>

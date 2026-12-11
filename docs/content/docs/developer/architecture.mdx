@@ -44,18 +44,20 @@ the save-state hooks, `swap_disc`, `memory_card_path`, `prepare_restore`,
 `save_and_exit`.
 
 The base class owns the process plumbing. `_spawn` starts the emulator in its
-own session with output captured to `log_path` and records its pid; `stop`
-sends SIGTERM to the process group and escalates to SIGKILL after
-`term_timeout`; `_forget` drops the handle and the pid record together so a
-graceful exit never leaves a stale record for the next broker to hunt.
+own session with output captured to `log_path` and records its pid and kernel
+start time (`/proc/<pid>/stat`); `stop` sends SIGTERM to the process group
+and escalates to SIGKILL after `term_timeout`; `_forget` drops the handle and
+the pid record together so a graceful exit never leaves a stale record for the
+next broker to hunt.
 
 Launchers differ in how they are driven:
 
 | Mechanism | Launchers |
 | --- | --- |
 | A control socket or stdin protocol | PCSX2 (PINE), RetroArch (stdin command protocol), shadPS4 (stdin IPC) |
-| xdotool hotkeys against the render window | Dolphin, PPSSPP, ScummVM (via its Global Main Menu, not a single hotkey), Flycast (Alt+F4 window-close triggers its own autosave, falling back to SIGTERM/SIGKILL), RPCS3 (a save-state hotkey at exit only; its PINE socket is for boot verification and title-id lookup) |
-| Command line flags and config pinning only, SIGTERM to stop | DuckStation, Cemu, Azahar, Eden, xemu, Xenia |
+| xdotool hotkeys against the render window | Dolphin, PPSSPP, ScummVM (via its Global Main Menu, not a single hotkey), Flycast (a WM_DELETE_WINDOW close request, sent by a small libX11 helper with Alt+F4 as its fallback, triggers its own autosave, falling back to SIGTERM/SIGKILL), RPCS3 (a save-state hotkey at exit only; its PINE socket is for boot verification and title-id lookup) |
+| Command line flags and config pinning only, SIGTERM to stop | DuckStation, Cemu, Azahar, Eden, Lichii, xbased, xemu, Xenia |
+| Selkies session mode API (`/api/session`) | Desktop (falls back to spawning `selkies-desktop` on pre-2.3.0 images) |
 
 ## Save data flow
 
@@ -69,13 +71,15 @@ the exit teardown has to finish regardless.
 emulators with a `memory_card_subtree`, serialised against the save routes
 with a lock.
 
-## Input routing
+## Input routing and session mode
 
 [`selkies`](/docs/developer/reference/selkies) builds the token map from the
 session (`{token: {role, slot, mk_control}}`) and POSTs it to the selkies
 control plane. selkies enforces it per streaming connection, so the broker
 never touches input itself; reassigning a gamepad in the room is a state change
-plus a push. Clearing the map on exit is what disconnects every stream.
+plus a push. Clearing the map on exit is what disconnects every stream. On
+Selkies 2.3.0+, the same module switches the built-in window manager between
+single-app mode and desktop mode over `/api/session`.
 
 ## Where things are configured
 

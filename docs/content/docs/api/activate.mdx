@@ -23,13 +23,29 @@ you get back an HTTP error, `409`, instead.
 
 A RetroArch launch also answers with `core`, the libretro core it booted,
 `core_tier`, that core's [tier](/docs/emulators/retroarch-cores#tiers), and
-`library_name`, the folder RetroArch sorts that core's saves and states into.
+`library_name`, the folder RetroArch sorts that core's saves and states into,
+and `core_rule`, why that core: `requested`, `fbneo_list`,
+`fallback` or `platform_default`.
 Every RetroArch client files the core's saves and states under that folder
 name, so RomM files the session's there too. For an untested or blocked
 core, the name is a guess: the folder the restored archive's manifest
 recorded for that core, else the core-info catalog's name. RetroArch can
 turn out to write somewhere else; the state GET's `X-State-Library` header
 names the folder each state actually came from.
+
+An `xbased` launch that restored an archive made by `xemu` also answers with
+`xbox_resign`, what the broker did to make xemu's save signatures xbased's:
+
+```json
+"xbox_resign": { "files": 12, "resigned": 9, "unverified": 1, "no_key": 2, "skipped_reason": null }
+```
+
+`files` counts the files under `UDATA` and `TDATA`, `resigned` the signatures
+replaced, `unverified` the files whose signature didn't check out with xemu's
+keys (left as they were), and `no_key` the files of other titles than the
+disc's (also left). `skipped_reason` says why nothing was re-signed, such as a
+missing xemu.toml, EEPROM or BIOS, or a CHD disc; the game still launches.
+See [xbased](/docs/emulators#xbased).
 
 `rom.path` can point to a single file or to a whole game folder. When it's a
 folder, the broker automatically picks the best disc image to boot: it
@@ -239,6 +255,20 @@ Launches the emulator in its own process group, with its output captured to
 its log file, and records its PID. It also mints the controller token and
 pushes the updated token map to selkies (the video/input streaming layer),
 so the stream will accept input from the controller.
+
+If the launch itself fails, the session is retired so the next activate can
+try again, and activate answers with a body whose `error` says why, plus
+`emulator` and a `message` you can show the player. A failed
+[swap-in](/docs/api/swap) answers with the same codes, but the room stays
+waiting instead of being retired:
+
+| Status | `error` | Meaning |
+| --- | --- | --- |
+| `500` | `emulator_not_installed` | The emulator's binary is missing: not in this image, or for shadPS4 no build downloaded yet. `binary` names what was looked for. |
+| `500` | `emulator_not_runnable` | The binary is there but cannot be executed (no exec bit, `noexec` mount). `binary` names it. |
+| `409` | `emulator_import_pending` | The emulator has an interrupted profile import on record (today only Lichii). `message` spells out the fix: in RomM, Administration > Streaming, click **Open desktop** for the container, start Lichii, click **Retry** when it asks to recover the unfinished import, then choose **Start fresh** or **Import**, and launch the game again. After those steps it also gives the manual alternative, `docker exec <container> rm -f /config/.local/share/lichii.migration/pending /config/.local/share/lichii.migration/journal`, which discards the recovery journal. See [Emulator setup](/docs/emulators/setup#lichii). |
+| `500` | `emulator_config_unwritable` | The broker could not read or write the emulator's config or data. `path` names the file when known, and `message` says what to check: PUID/PGID ownership, a read-only mount, or a full volume. A permission error outside the config roots (`$HOME`, default `/config`, and an absolute `XDG_CONFIG_HOME` or `XDG_DATA_HOME`), such as on a ROM or a helper tool, is `emulator_launch_failed` instead. |
+| `500` | `emulator_launch_failed` | Anything else. The broker log has the traceback. |
 </Step>
 <Step>
 If you sent `resume_slot`, a background watchdog waits for the game to

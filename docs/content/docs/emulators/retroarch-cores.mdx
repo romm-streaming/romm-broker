@@ -85,9 +85,156 @@ that platform," not as settled fact.
 | Platform | Core | Setup | Details |
 | --- | --- | --- | --- |
 | Neo Geo AES / MVS | `fbneo` | Required | `neogeo.zip` in the system dir, on top of a correct romset (the matching bundle of ROM files the arcade core expects for that game). |
-| Arcade, CPS1, CPS2, CPS3 | `fbneo` | Required | Needs correctly-built, MAME-compatible "non-merged" romsets: each game's own zip file, with the right BIOS files bundled inside it rather than shared across games. This is the hardest platform to get right, because a romset only works if it matches the exact MAME version FBNeo was built against, not just if it has the right files in it. |
+| Arcade, MAME, FBNeo, FBA | `fbneo` or `mame`, by folder and, on `arcade`, per ROM | Required | See [Arcade: FBNeo or MAME per ROM](#arcade-fbneo-or-mame-per-rom). The same romset rules as the row below apply to whichever core the set lands on. |
+| CPS1, CPS2, CPS3 | `fbneo` | Required | Needs correctly-built, MAME-compatible "non-merged" romsets: each game's own zip file, with the right BIOS files bundled inside it rather than shared across games. This is the hardest platform to get right, because a romset only works if it matches the exact MAME version FBNeo was built against, not just if it has the right files in it. |
 | Neo Geo CD | `neocd` | Required | Neo Geo CD BIOS plus font ROM. Not on libretro's flat BIOS hub table, so double-check the exact filename yourself before assuming one. |
 | Neo Geo Pocket / Color | `mednafen_ngp` | None | Fully HLE'd. |
+
+### Arcade: FBNeo or MAME per ROM
+
+RomM 5.5 split arcade by emulator family, so the folder a set sits in decides
+its core first:
+
+| RomM folder (platform) | Core | Per ROM |
+| --- | --- | --- |
+| `mame/` | `mame` (current libretro MAME) | No |
+| `fbneo/`, `fba/` | `fbneo` | No |
+| `arcade/` | `fbneo` or `mame`, picked per ROM (below) | Yes |
+| `cps1/`, `cps2/`, `cps3/` (RomM before 5.5) | `fbneo` | No |
+
+`arcade/` holds unsorted sets, and on RomM 5.5 also the old `cps*`,
+`system16`, `model1` and similar folders, so it picks per ROM from the romset
+name (the ROM file name without its extension, lowercased: `mslug.zip` is
+`mslug`). The broker never opens the file for this, and a path with a
+non-printable character in it (a line break, say) gets the platform default. First match wins:
+
+1. `requested`: a core RomM sends for this game, from its `config.yml`
+   (below).
+2. `fbneo_list`: the set is in FBNeo's own arcade DAT, shipped with the broker
+   as `fbneo_sets.json`. Clones count by their own name. These boot on
+   `fbneo`, the platform default, so FBNeo states saved before this change
+   still list and load.
+3. `fallback`: everything else boots on `mame`.
+
+Activate answers `core_rule` with the rule that won, and the broker logs
+`activate: arcade core <core> for <set> (rule <rule>)`. When a picked core
+fails to launch or exits on its own, the log line names the set, the core and
+the rule, which is usually enough to spot a romset built for another MAME
+version.
+
+#### Choosing the core yourself, in RomM's config.yml
+
+You only need this when the automatic pick gets a game wrong, for example a
+set FBNeo lists but your romset was built for MAME, or a library built for an
+older MAME. Core choices live in RomM's `config.yml`, under the `platforms:`
+map of the streaming container that serves arcade, the same place as every
+other [core choice](#choosing-a-core). RomM re-reads the file before each
+launch, so an edit applies to the next launch with no restart.
+
+A full example, in context:
+
+```yaml
+streaming:
+  enabled: true
+  containers:
+    - host: https://romm.DOMAIN.com/streaming
+      broker_host: http://10.0.1.56:3000
+      protocol: webstation
+      subfolder: /streaming
+      broker_secret: "change-me"
+      platforms:
+        mame: retroarch:mame2003_plus   # every game in mame/, e.g. a MAME 0.78 library
+        fbneo: retroarch                # every game in fbneo/, on its default (fbneo)
+        arcade:
+          emulator: retroarch           # no core: here, so the per-ROM pick stays on
+          core_overrides:               # one game at a time, keyed by romset name
+            tekken: mame2003_plus       # arcade/tekken.zip boots on mame2003_plus
+            mslug: mame                 # arcade/mslug.zip boots on mame instead of fbneo
+```
+
+There are three ways to choose, from broadest to narrowest:
+
+| You want | Write | Applies to |
+| --- | --- | --- |
+| One core for a whole folder | `mame: retroarch:mame2003_plus` (or the block form with `core:`) | Every game in that folder |
+| The automatic pick on `arcade/` | `arcade: retroarch`, or a block with no `core:` | Each `arcade/` game, by the rules above |
+| One core for one game | an entry under `core_overrides` in the `arcade:` block | Only that game; the rest keep the pick |
+
+##### Setting the core for one game, step by step
+
+1. **Find the romset name.** It is the ROM's file name without its
+   extension, lowercased. The folder it sits in doesn't matter:
+   `arcade/Tekken.zip`, `arcade/tekken.7z` and `arcade/tekken/tekken.zip` are
+   all `tekken`. Use this name as the key, not the game's title. Case doesn't matter:
+   `Tekken` and `tekken` are the same key.
+2. **Check which core it boots today**, and which cores you can choose.
+   The cores route tells you both:
+
+   ```bash
+   curl -H 'X-Broker-Secret: <shared secret>' \
+     'http://localhost:3000/streaming/api/retroarch/cores?platform=arcade&rom=/romm/library/roms/arcade/tekken.zip'
+   ```
+
+   `rom_core` and `rule` in the reply are the core this game boots on with no
+   override and why (`fbneo_list` or `fallback`). `cores` lists every core
+   you can name on `arcade`, with its tier: `fbneo` (default), `mame`
+   (vetted), and older MAME and FBA cores such as `mame2003_plus`,
+   `mame2010` and `fbalpha2012` as `untested`.
+3. **Add the override.** Under the container's `platforms:` map, make
+   `arcade:` a block (`emulator: retroarch`) and add the game under
+   `core_overrides:` as `<romset>: <core>`. If `arcade:` is still the
+   one-line form (`arcade: retroarch`), turn it into the block form first: a
+   one-line value can't hold `core_overrides`.
+4. **Save `config.yml` and launch the game.** No restart of RomM or the
+   broker is needed.
+5. **Check it took.** The broker logs
+   `activate: arcade core mame2003_plus for tekken (rule requested)`.
+   `requested` means the core came from RomM's `config.yml`; `fbneo_list`
+   or `fallback` means your override didn't reach the broker (see below).
+
+To undo it, delete the line. The next launch goes back to the automatic pick.
+
+##### Rules worth knowing
+
+- **Most specific wins.** For an `arcade/` game: its `core_overrides` entry,
+  then a `core:` on the `arcade` platform, then the broker's pick (FBNeo's list,
+  else `mame`), then `fbneo`.
+- **Don't put a `core:` on `arcade` itself** unless you want every arcade
+  game on one core: it switches the per-ROM pick off for all of them.
+  `core_overrides` entries still beat it.
+- **`core_overrides` belongs on `arcade` only.** The `mame/`, `fbneo/` and
+  `fba/` folders always boot one core per folder; to change it, give that
+  platform a core (`mame: retroarch:mame2003_plus`).
+- **Use a core the platform offers.** A name with anything other than
+  lowercase letters, digits and `_` is skipped with a RomM warning naming the
+  game, and that game keeps the pick. A valid name `arcade` doesn't offer
+  fails the launch with a 422 naming the core.
+- **Untested cores launch, with a warning.** See [Tiers](#tiers).
+- **Saves and states follow the core.** After you move a game to another
+  core, its in-game save carries over, but save states made on the old core
+  don't load on the new one (RomM's picker lists only the new core's
+  states). Switching back brings them back. See
+  [Saves and states when switching cores](#saves-and-states-when-switching-cores).
+- **Several containers serving `arcade`** must have the same
+  `core_overrides`, or RomM won't pool them together.
+- **RomM version.** `core_overrides` needs a RomM build with the RomM side of
+  romm-broker#125, which is still in progress. An older RomM logs
+  `unknown option` and ignores the key, so the game keeps the automatic pick.
+  Until then, the one way to put a single game on another core is to move it
+  to the `mame/` folder (RomM 5.5 or newer) and give `mame` the core you want.
+
+##### When the override doesn't seem to work
+
+| What you see | Why | Fix |
+| --- | --- | --- |
+| Log says `rule fbneo_list` or `rule fallback` | RomM didn't send your core: the key doesn't match the romset, the entry sits under another platform, or this RomM predates `core_overrides` | Check the romset name against step 1, check the entry is under `arcade:` on the container that served the launch, and check RomM's log for a warning |
+| RomM logs a warning naming the game | The core name has a character other than lowercase letters, digits or `_` | Fix the spelling, for example `mame2003_plus`, not `MAME 2003-Plus` |
+| The launch fails with a 422 naming the core | `arcade` doesn't offer that core | Pick one from the cores route in step 2 |
+| The game launches on the new core but shows a black screen or exits | The romset doesn't match that core's MAME version | The exit log line names the set, core and rule; pick the core your romset was built for |
+| Your old save states are gone | They belong to the old core | Remove the override to get them back |
+
+The set list is regenerated with `scripts/sync_fbneo_sets.py --write [--ref <sha>]`
+from a pinned libretro/FBNeo commit, recorded in `fbneo_sets.source.json`.
 
 ## Atari
 
@@ -197,7 +344,8 @@ The other platforms refuse a `.srm`:
 | Core (platforms) | Where the save is |
 | --- | --- |
 | `flycast` (dc) | VMU files in the system folder, `dc/vmu_save_<port>.bin`, per game. The broker pins `flycast_per_content_vmus` to `All VMUs`; its shared-by-default setting would leak saves between games |
-| `fbneo` (arcade, cps1, cps2, cps3, neogeoaes, neogeomvs) | `fbneo/<driver>.fs` or `.nv`, named for the driver |
+| `fbneo` (arcade, fbneo, fba, cps1, cps2, cps3, neogeoaes, neogeomvs) | `fbneo/<driver>.fs` or `.nv`, named for the driver |
+| `mame` (mame, arcade) | `mame/nvram/<set>/` (the game's NVRAM, where most games keep their high scores) and `mame/cfg/<set>.cfg` |
 | `mednafen_ngp` (neo-geo-pocket, neo-geo-pocket-color) | `<game>.flash` |
 | `handy` (lynx) | `<game>.eeprom` |
 | `bluemsx` (msx, msx2) | `<game>.sram` |
@@ -375,7 +523,11 @@ platform to plain `retroarch`.
   folder it sorts saves and states into, only the catalog's guess for an
   untested or blocked core, and `null` for a name activate would leave
   out); leave `platform` off to get every platform at once. It needs the `X-Broker-Secret` header, and a
-  platform RetroArch has no core for answers `404`.
+  platform RetroArch has no core for answers `404`. Each platform also
+  answers `per_rom`, true where the core can differ per ROM (`arcade`). Add
+  `rom=<path>` with a platform to get `rom_core`, the core activate would boot
+  that ROM on, and `rule`; `default` stays the platform's own core. `rom`
+  without a platform answers `422`, here and on import-spec.
 - `scripts/sync_core_info.py --tiers [--platform <slug>]` prints each
   core's tier and display name from the command line, for every platform
   or just one.
@@ -425,7 +577,7 @@ Generated by `scripts/sync_core_info.py --docs`; run it after changing
 | `amiga` | `puae` | - | - | 43 |
 | `amiga-cd32` | `puae` | - | - | 88 |
 | `appleii` | `applewin` | - | - | 18 |
-| `arcade` | `fbneo` | - | - | 81 |
+| `arcade` | `fbneo` | `mame` | - | 80 |
 | `arcadia-2001` | `amiarcadia` | - | - | 97 |
 | `atari-jaguar-cd` | `virtualjaguar` | - | - | 41 |
 | `atari-st` | `hatari` | - | - | 52 |
@@ -446,6 +598,8 @@ Generated by `scripts/sync_core_info.py --docs`; run it after changing
 | `epoch-super-cassette-vision` | `emuscv` | - | - | 63 |
 | `fairchild-channel-f` | `freechaf` | - | - | 97 |
 | `famicom` | `mesen` | - | - | 7 |
+| `fba` | `fbneo` | - | - | 81 |
+| `fbneo` | `fbneo` | - | - | 81 |
 | `fds` | `mesen` | - | - | 5 |
 | `gamegear` | `genesis_plus_gx` | - | - | 60 |
 | `gb` | `gambatte` | - | - | 20 |
@@ -455,6 +609,7 @@ Generated by `scripts/sync_core_info.py --docs`; run it after changing
 | `intellivision` | `freeintv` | - | - | 63 |
 | `jaguar` | `virtualjaguar` | - | - | 64 |
 | `lynx` | `handy` | - | - | 5 |
+| `mame` | `mame` | - | - | 81 |
 | `model3` | `supermodel` | - | - | 55 |
 | `msx` | `bluemsx` | - | - | 56 |
 | `msx2` | `bluemsx` | - | - | 56 |

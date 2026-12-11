@@ -46,7 +46,7 @@ from typing import Any, Optional, Union
 
 from .. import imports, settings
 from . import extraction_cache
-from .base import Emulator, base_launch_env, scrubbed_env, xdg_data_dir
+from .base import Emulator, EmulatorNotInstalledError, base_launch_env, scrubbed_env, xdg_data_dir
 from .extraction_cache import ExtractionCache
 
 log = logging.getLogger(__name__)
@@ -1499,7 +1499,7 @@ class Shadps4(Emulator):
             resume_slot: Ignored with a log line; shadPS4 has no save states.
 
         Raises:
-            RuntimeError: When no binary is found under `VERSIONS_DIR`.
+            EmulatorNotInstalledError: When no binary is found under `VERSIONS_DIR`.
         """
         self.stop()
         self._graceful_exit = None
@@ -1511,7 +1511,12 @@ class Shadps4(Emulator):
             )
         binary = _resolve_binary()
         if binary is None:
-            raise RuntimeError(f"no shadps4 binary found under {VERSIONS_DIR}")
+            raise EmulatorNotInstalledError(
+                self.name,
+                str(VERSIONS_DIR),
+                f"no shadPS4 build found under {VERSIONS_DIR}; "
+                "download one from the shadPS4 launcher in desktop mode",
+            )
         ext = rom_path.suffix.lower()
         if ext in _CACHED_EXTS:
             boot = _extract_and_cache_pkg(rom_path, self)

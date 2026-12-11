@@ -1,6 +1,6 @@
 ---
 title: "Inside the image"
-description: "How docker-webstation installs the broker, templates nginx, and starts it as an s6 service."
+description: "How docker-webstation installs the broker, templates and runs nginx, and starts the broker as an s6 service."
 ---
 
 This page is for anyone maintaining the image or debugging a container that
@@ -76,16 +76,24 @@ pipeline also regenerates the image's own `README.md` and
 
 ## Boot sequence
 
-The image is built on `baseimage-selkies`, so the desktop, nginx, PulseAudio
-and selkies are already running as services from the base image. The `romm`
-branch adds two more, as s6 units (s6 is the process supervisor linuxserver
-images use to start and manage services):
+The image is built on `baseimage-selkies`. From selkies 2.3.0 on, the base
+runs selkies as the session's compositor and window manager (its built-in WM,
+with Xwayland on `:0` and the Wayland socket `wayland-0`), plus the bundled
+PulseAudio. It no longer ships nginx, labwc or openbox, so the `romm` branch
+installs nginx itself and adds three s6 units (s6 is the process supervisor
+linuxserver images use to start and manage services):
 
 ### `init-romm-config`
 
-Runs after `init-selkies-config` and before `init-selkies-end`:
+Runs after `init-selkies-config` and before `init-selkies-end`. It owns
+everything nginx needs, since the base no longer sets nginx up:
 
 ```bash
+NGINX_CONFIG=/etc/nginx/sites-available/default
+CPORT="${CUSTOM_PORT:-3000}"
+CHPORT="${CUSTOM_HTTPS_PORT:-3001}"
+CWS="${CUSTOM_WS_PORT:-8082}"
+
 # ensure master token is set
 if [ -z "${SELKIES_MASTER_TOKEN}" ]; then
   SELKIES_MASTER_TOKEN=$(openssl rand -hex 24)
@@ -98,10 +106,21 @@ SFOLDER="${SUBFOLDER:-/streaming/}"
 SFOLDER="/${SFOLDER#/}"
 SFOLDER="${SFOLDER%/}/"
 printf "%s" "${SFOLDER}stream/" > /run/s6/container_environment/SELKIES_SUBFOLDER
-printf "%s" "http://127.0.0.1:${CUSTOM_WS_PORT:-8082}${SFOLDER}stream" > /run/s6/container_environment/SELKIES_CONTROL_URL
+printf "%s" "http://127.0.0.1:${CWS}${SFOLDER}stream" > /run/s6/container_environment/SELKIES_CONTROL_URL
+
+# nginx owns the public ports, svc-selkies reads these for its own listeners
+printf "127.0.0.1" > /run/s6/container_environment/SELKIES_ADDR
+printf "%s" "${CWS}" > /run/s6/container_environment/CUSTOM_PORT
+printf "0" > /run/s6/container_environment/CUSTOM_HTTPS_PORT
+
+# self-signed cert in /config/ssl (first boot only), then the nginx config
+cp /defaults/default.conf ${NGINX_CONFIG}
+sed -i -e "s/3000/${CPORT}/g" -e "s/3001/${CHPORT}/g" -e "s/CWS/${CWS}/g" \
+  -e "s|SUBFOLDER|${SFOLDER}|g" ${NGINX_CONFIG}
+# DISABLE_IPV6 strips the [::] listeners; PASSWORD writes /etc/nginx/.htpasswd
+# and turns on basic auth for CUSTOM_USER (default abc)
 
 # modify nginx ports for broker
-NGINX_CONFIG=/etc/nginx/sites-available/default
 if [[ "${BROKER_DEV_MODE,,}" == "true" ]]; then
   sed -i "s/BROKERWEB/5173/g" ${NGINX_CONFIG}
 else
@@ -109,23 +128,63 @@ else
 fi
 ```
 
+(Abridged; the full script also generates the certificate and handles
+`DISABLE_IPV6` and `PASSWORD`.)
+
 - `SELKIES_MASTER_TOKEN` is the bearer token the broker uses to authenticate
   when it pushes token maps to selkies. It's generated fresh each boot unless
   you set it yourself, and it's shared with both services through the
   container environment so they always agree on the same value.
-- selkies runs under `SUBFOLDER` + `stream/`, and `SELKIES_CONTROL_URL` is the
-  base address the broker uses to reach it, both for status checks and for
-  pushing token maps. The broker tries `<control url>/api/tokens` first, then
-  `/tokens`, and remembers whichever one worked for next time.
+- selkies listens only on `127.0.0.1:8082` (`CUSTOM_WS_PORT`), under
+  `SUBFOLDER` + `stream/`, with no HTTPS listener of its own. nginx owns the
+  public ports 3000 and 3001. `SELKIES_CONTROL_URL` is the base address the
+  broker uses to reach selkies, both for status checks and for pushing token
+  maps. The broker tries `<control url>/api/tokens` first, then `/tokens`, and
+  remembers whichever one worked for next time.
 - The broker uses `<control url>/api/session` (selkies 2.3.0 and later) to
   switch between the desktop and a single app. Without that route, it starts
   `selkies-desktop` itself. Players can make the same switch from the
   right-click menu (`SELKIES_SESSION_SWITCH`, on by default), and the broker
-  switches back to a single app between sessions.
+  switches back to a single app between sessions, closing desktop apps
+  (`SELKIES_SHELL_ID` or `XDG_CURRENT_DESKTOP=selkies`) while sparing
+  `autostart` processes, `dbus-daemon` and D-Bus-activated session services
+  (`DBUS_STARTER_BUS_TYPE`). If switching out of desktop mode fails, the broker
+  leaves the shell alone rather than fighting Selkies' supervisor.
 - The nginx template's `BROKERWEB` placeholder is filled in with whichever
   port serves the room page: 8000 in normal mode (uvicorn, the web server that
   runs the broker, serving the built frontend) or 5173 in dev mode (the vite
   dev server).
+
+### `svc-nginx`
+
+Starts after `init-services` and runs `nginx -g 'daemon off;'` in the
+foreground, after clearing any nginx workers a previous run left behind.
+
+### The session environment
+
+selkies writes the environment it starts the session's apps in to
+`$XDG_RUNTIME_DIR/selkies-session-env.json` (`/config/.XDG` by default). When
+selkies has the session mode API, the broker launches every emulator with its
+own environment plus whatever that file adds:
+
+- In Wayland mode (default), `DISPLAY` and `WAYLAND_DISPLAY` come from the
+  file, falling back to `:0` and `wayland-0` when it names none. The broker's
+  own inherited display values are not used.
+- In X11 mode (`XDG_SESSION_TYPE=x11` in the session file, or
+  `SELKIES_WAYLAND=false` / `PIXELFLUX_WAYLAND=false`), `WAYLAND_DISPLAY` is
+  removed and `DISPLAY` comes from the session file, falling back to the
+  broker's inherited X11 `DISPLAY` before `:0`.
+- `XAUTHORITY` comes from the session file when present.
+- `LD_PRELOAD` and `PATH` are merged rather than replaced: the file's preload
+  entries (selkies' input interposer, the fake libudev that gamepads depend on,
+  v4l2) come first, then any the broker carries, and session `PATH` entries
+  such as `~/.local/bin` are kept beside the broker's `PATH` and `/usr/games`.
+  The fake libudev no longer replaces the system `libudev.so.1`, so it only
+  works through this preload.
+- Secret-shaped variables are stripped from both sides.
+
+Without the session mode API the file is ignored, since it persists on the
+config volume and can be stale.
 
 ### `svc-broker`
 
@@ -159,19 +218,21 @@ The broker runs as the `abc` user, using whatever `PUID` and `PGID` you set.
 That's the same user the desktop and the emulators run as, so everything
 under `/config` has one owner. When it starts, the broker also cleans up any
 emulator process a previous broker left running, using the pid record at
-`BROKER_PID_FILE`.
+`BROKER_PID_FILE` (which stores the kernel process start time from
+`/proc/<pid>/stat` so reaping still matches wrapper scripts and `AppRun`
+launchers after they `exec` the emulator binary, while refusing recycled pids).
 
 ## nginx layout
 
-`/defaults/default.conf` is nginx's config file. `SUBFOLDER` gets filled into
-it at boot, and it serves everything under that one prefix, on port 3000
+`/defaults/default.conf` is nginx's config template. `init-romm-config` copies
+it to `/etc/nginx/sites-available/default` at boot and fills `SUBFOLDER` into
+it, and it serves everything under that one prefix, on port 3000
 (HTTP). It also listens on port 3001 (HTTPS, self-signed), which you can ignore: use
 port 3000 only.
 
 | Location | Upstream | Purpose |
 | --- | --- | --- |
-| `SUBFOLDER` + `stream/` | static files | the selkies web client |
-| `SUBFOLDER` + `stream/api` | selkies (`CUSTOM_WS_PORT`, default 8082) | the stream websocket and selkies control API, unlimited body size |
+| `SUBFOLDER` + `stream/` | selkies on `127.0.0.1:8082` (`CUSTOM_WS_PORT`) | the selkies web client (compiled into the selkies binary), the stream websocket and the control API, unlimited body size |
 | `SUBFOLDER` + `api/` | broker on 8000 | the REST API, 512 MB body limit for state files and save archives |
 | `SUBFOLDER` + `ws/` | broker on 8000 | the collab room websocket |
 | `SUBFOLDER` | `BROKERWEB` (8000 or 5173) | the room page and its assets |
