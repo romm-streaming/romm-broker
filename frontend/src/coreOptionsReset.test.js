@@ -49,3 +49,27 @@ test('a network failure is false, not a throw', async () => {
     };
     assert.equal(await requestCoreOptionsReset(fetchImpl, 't'), false);
 });
+
+import { resetPopoverPosition } from './coreOptionsReset.js';
+
+const intersects = (pos, size, vh, r) => {
+    const top = vh - pos.bottom - size.height;
+    return pos.left < r.right && pos.left + size.width > r.left && top < r.bottom && top + size.height > r.top;
+};
+
+test('solo 1280x577: the popover stays off the Controls button', () => {
+    const size = { width: 280, height: 185 };
+    const btn = { left: 1074, right: 1102, top: 537, bottom: 565 };
+    const row = { left: 1036, right: 1064, top: 473, bottom: 533 };
+    const pos = resetPopoverPosition(btn, row, size, { width: 1280, height: 577 });
+    assert.equal(intersects(pos, size, 577, row), false);
+    assert.ok(pos.left >= 8 && pos.left + size.width <= 1280 - 8);
+});
+
+test('normal layout: the popover sits right of the reset button', () => {
+    const size = { width: 280, height: 185 };
+    const btn = { left: 400, right: 428, top: 700, bottom: 728 };
+    const row = { left: 300, right: 330, top: 640, bottom: 690 };
+    const pos = resetPopoverPosition(btn, row, size, { width: 1920, height: 1080 });
+    assert.deepEqual(pos, { left: 436, bottom: 1080 - 728 });
+});

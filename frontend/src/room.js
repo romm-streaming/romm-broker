@@ -8,7 +8,7 @@ import {
     parseTouchOpacity,
 } from './touchOpacity.js';
 import { showsMenuButton, toggleEmulatorMenu } from './emulatorMenu.js';
-import { showsResetButton, requestCoreOptionsReset } from './coreOptionsReset.js';
+import { showsResetButton, requestCoreOptionsReset, resetPopoverPosition } from './coreOptionsReset.js';
 import { slotsOf } from './gamepadSlots.js';
 import {
     BUTTONS as REMAP_BUTTONS,
@@ -3725,12 +3725,15 @@ document.addEventListener('DOMContentLoaded', async () => {
     const resetCancelBtn = document.getElementById('core-options-reset-cancel');
     const isResetPopoverOpen = () => !resetPopover.classList.contains('hidden');
     const placeResetPopover = () => {
-        const btn = resetBtn.getBoundingClientRect();
-        const width = resetPopover.offsetWidth;
-        const fitsRight = btn.right + POPOVER_GAP + width + POPOVER_GAP <= window.innerWidth;
-        const left = fitsRight ? btn.right + POPOVER_GAP : btn.left - POPOVER_GAP - width;
-        resetPopover.style.left = `${Math.max(POPOVER_GAP, left)}px`;
-        resetPopover.style.bottom = `${Math.max(POPOVER_GAP, window.innerHeight - btn.bottom)}px`;
+        const pos = resetPopoverPosition(
+            resetBtn.getBoundingClientRect(),
+            document.getElementById('stream-buttons').getBoundingClientRect(),
+            {width: resetPopover.offsetWidth, height: resetPopover.offsetHeight},
+            {width: window.innerWidth, height: window.innerHeight},
+            POPOVER_GAP,
+        );
+        resetPopover.style.left = `${pos.left}px`;
+        resetPopover.style.bottom = `${pos.bottom}px`;
     };
     const setResetPopover = (open) => {
         resetPopover.classList.toggle('hidden', !open);
