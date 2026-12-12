@@ -8,7 +8,6 @@ docs
 tests
 scripts
 docker/tests
-docker/README.md
 frontend/dist
 **/node_modules
 **/__pycache__

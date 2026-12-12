@@ -18,12 +18,15 @@ webstation_broker/       FastAPI app (pip installable, console script webstation
   screenshot.py          save-state thumbnail capture over the selkies screenshot API
   callback.py            exit-time save archive upload to the parent
   settings.py            environment-driven configuration
+  compat.py              RomM version detection and the features gated on it
   main.py                console-script entrypoint; refuses to start without BROKER_SECRET or dev mode
   app.py                 application factory, SUBFOLDER mount, orphan reaping on start
   emulators/             one launcher per emulator, all subclassing emulators.base.Emulator
 frontend/                vite vanilla-JS room interface
 scripts/                 check_broker.py (monitoring check), sync_core_info.py (core catalog upkeep, dev only)
 tests/                   pytest suite; launchers are stubbed, nothing needs a display
+  compat/                the calls each supported RomM release makes, replayed against the app
+docker/                  the container image: Dockerfile, overlay under root/, smoke tests, build scripts
 docs/                    this site (Fumadocs, static export to GitHub Pages)
 ```
 
@@ -40,7 +43,9 @@ uv pip install -e . pytest pytest-asyncio "ruff==0.16.1"
 ```
 
 CI runs the same lint, builds the app factory to catch import errors, runs
-the tests, and runs the frontend's `npm test`. Dependencies are deliberately
+the tests, and runs the frontend's `npm test`. A pull request that can reach
+the image also builds it and runs the smoke tests against it; see
+[Image pipeline](/docs/developer/image-pipeline). Dependencies are deliberately
 few: FastAPI, uvicorn, httpx, Pillow (for save-state screenshots) and pyfatx
 (for xemu's FATX images).
 
@@ -63,6 +68,9 @@ few: FastAPI, uvicorn, httpx, Pillow (for save-state screenshots) and pyfatx
   comments: why a slot is parked, why a card is wiped before a launch, why a
   pid is recorded. Preserve that when you touch code; it is what keeps the
   next person from undoing a fix.
+- **The HTTP API only grows.** RomM installs trail the broker, so a field or
+  route is never removed, renamed or repurposed. See
+  [RomM compatibility](/docs/developer/compatibility).
 - **No em dashes** in prose, docs or docstrings.
 - **Conventional commits.** `feat:` and `fix:` subjects drive the release
   bump; see [Releases](/docs/releases).
@@ -78,4 +86,6 @@ Launching an emulator needs the container's display and binaries, so the
 tests stub the launchers. For end-to-end work run the image in
 [dev mode](/docs/container/dev-mode) with the checkout mounted at `/broker`;
 uvicorn reloads on every edit and the room page is served by vite with hot
-reload.
+reload. For a change under `docker/`, build the image and run its smoke tests
+as described in
+[Image pipeline](/docs/developer/image-pipeline#building-locally).

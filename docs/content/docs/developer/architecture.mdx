@@ -81,6 +81,28 @@ plus a push. Clearing the map on exit is what disconnects every stream. On
 Selkies 2.3.0+, the same module switches the built-in window manager between
 single-app mode and desktop mode over `/api/session`.
 
+## Which RomM is calling
+
+The image follows the broker while RomM installs trail behind, so
+[`compat`](/docs/developer/reference/compat) works out which RomM launched a
+game: from the `X-RomM-Version` header when the request carries one, otherwise
+from one cached `GET` to the heartbeat of the RomM named in the launch
+callback. Anything it cannot learn is treated as the newest RomM, so detection
+never fails a launch. The version is stored on the session's game and reported
+by status and the room context, and a behaviour an older RomM would mishandle
+is gated through `compat.FEATURES`, never by comparing versions inline. See
+[RomM compatibility](/docs/developer/compatibility).
+
+## The image
+
+`docker/` holds the image the broker ships in: one Dockerfile, the overlay
+under `docker/root/` (the s6 services, the nginx template, emulator defaults)
+and a smoke suite that boots the built image. The Dockerfile installs the
+broker and the room frontend from the same checkout, so a commit names both.
+[Inside the image](/docs/container/image-internals) covers what runs at boot,
+and [Image pipeline](/docs/developer/image-pipeline) how it is built, tested
+and published.
+
 ## Where things are configured
 
 [`settings`](/docs/developer/reference/settings) reads the broker-wide

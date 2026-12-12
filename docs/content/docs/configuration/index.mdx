@@ -25,6 +25,8 @@ container somewhere other than `/streaming/`.
 | `BROKER_PID_FILE` | `/config/broker-emulator.json` | Where the running emulator's process ID is recorded, so if the broker restarts it can still find and stop that emulator. |
 | `BROKER_SAVE_UPLOAD_PATH` | `/api/webstation/saves` | The path added to the callback URL when exit uploads the save archive. |
 | `BROKER_SAVE_UPLOAD_TIMEOUT` | `30` | How many seconds exit is allowed to spend uploading the save. |
+| `BROKER_ROMM_PROBE_TIMEOUT` | `2.0` | How many seconds the broker waits when it asks RomM which version it is, once per launch at most. A RomM that doesn't answer in time is treated as current, so this can delay a launch but never fail one. See [RomM compatibility](/docs/developer/compatibility). |
+| `BROKER_ROMM_PROBE_TTL` | `300` | How many seconds a RomM version answer is remembered before the broker asks again. A failed attempt is remembered just as long, so a RomM that is down is asked once per this many seconds, not once per launch. |
 | `BROKER_EMULATOR_WATCH_INTERVAL` | `15` | How many seconds apart the broker checks that the open session's emulator is still running. It logs one line per session when the emulator exits while the session is open (see [The game froze mid-session](/docs/troubleshooting#the-game-froze-mid-session-and-the-emulator-is-gone)). `0` turns the check off. |
 | `BROKER_GAME_SWAP_TIMEOUT` | `600` | How many seconds a room waits between a [game swap-out and its swap-in](/docs/api/swap). If no game is swapped in by then, the broker ends the room. |
 | `BROKER_STATE_FILE_MAX_BYTES` | `268435456` | The largest a single state file (a save-state snapshot) is allowed to be on the state-file routes, 256 MiB. RomM enforces the same limit on its side, so raising just this one only shifts which side rejects the file first. |
@@ -52,7 +54,7 @@ in the logs.
 
 ## Selkies and window-manager settings
 
-The `linuxserver/webstation:romm` container runs Selkies 2.3.0+ with its
+The container runs Selkies 2.3.0+ with its
 built-in window manager (`SELKIES_WM=true`). None of these are required in
 normal use, but they control display mode, desktop switching, and window
 behavior in the container:
@@ -76,14 +78,15 @@ broker itself, and are the ones most often set in `docker-compose.yml`:
 
 | Env var | Default | Purpose |
 | --- | --- | --- |
-| `SELKIES_FRAMERATE` | `8-240` | Stream frame rate: initial value (`60`), allowed range (`30-60`), or both (`60,30-60`; `60,60-60` locks to 60 fps). See [Playing on a TV or streaming stick](/docs/deployment/tv-and-weak-clients). |
+| `SELKIES_FRAMERATE` | `60,30-60` | Stream frame rate: initial value (`60`), allowed range (`30-60`), or both (`60,30-60`; `60,60-60` locks to 60 fps). See [Playing on a TV or streaming stick](/docs/deployment/tv-and-weak-clients). |
 | `SELKIES_ENCODER` | `h264enc,h265enc,vp8enc,vp9enc,av1enc,jpeg` | Allowed video encoders in preference order. Restrict to `h264enc,jpeg` for clients that only hardware-decode H.264. |
-| `SELKIES_RATE_CONTROL_MODE` | `cbr,crf` | Rate control modes offered (`cbr` = constant bitrate, `crf` = constant quality). `webstation:romm` defaults to `cbr` first. |
+| `SELKIES_RATE_CONTROL_MODE` | `cbr` | Rate control modes offered (`cbr` = constant bitrate, `crf` = constant quality). The image sets `cbr` only; set `cbr,crf` to offer both. |
 | `SELKIES_VIDEO_BITRATE` | `8000` | Target video bitrate in kbps (`15000` = 15 Mbps) in CBR mode (and congestion-control cap in CRF mode). Accepts a range like `SELKIES_FRAMERATE`. |
 | `SELKIES_VIDEO_CRF` | encoder default | Constant-quality target when using `crf` rate control. |
 | `SELKIES_MODE` / `SELKIES_ENABLE_DUAL_MODE` | `websockets` / `false` | Streaming transport (`websockets` or `webrtc`). Setting any `SELKIES_TURN_*`, `SELKIES_STUN_*`, `SELKIES_RTC_CONFIG_JSON`, `SELKIES_WEBRTC_PUBLIC_IP`, or Cloudflare TURN variable automatically switches the default to `webrtc` with dual mode on. |
 | `DRINODE` / `DRI_NODE` | auto (`/dev/dri/renderD128`) | Pin the GPU render node (`DRINODE`, used by the Wayland compositor) and encode node (`DRI_NODE`, used by VA-API/NVENC) on multi-GPU hosts. |
 | `AUTO_GPU` | `true` | Auto-pick the render GPU (`true`, `false`, or a vendor/driver token such as `intel`, `amd`, `nvidia`, `i915`, `xe`, `amdgpu`). |
+| `SELKIES_FRAME_ANCESTORS` | `'self' <BROKER_FRAME_ANCESTORS>`, or `*` | Which pages may show the stream page in a frame. Unset or empty, the image sets it from `BROKER_FRAME_ANCESTORS`, or to `*` when that is unset too, in place of Selkies' own default `'self'`, because the stream is framed by the room, which RomM frames in turn. Set it only to override that. |
 | `NO_GAMEPAD` / `NO_WEBCAM` | unset | Set to any value to disable the virtual gamepad or virtual webcam `/dev` nodes and their `LD_PRELOAD` interposers. |
 | `CUSTOM_PORT` / `CUSTOM_WS_PORT` | `3000` / `8082` | Public HTTP port nginx listens on, and internal loopback port Selkies listens on behind nginx. |
 | `DISABLE_IPV6` | unset | Set to any value to drop IPv6 (`[::]`) listeners from nginx and Selkies. |

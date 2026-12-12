@@ -8,8 +8,7 @@ If you're running one of the per-emulator broker mods
 `xemu-romm-integration`, `rpcs3-romm-integration`, `eden-romm-integration`),
 those are deprecated. This broker replaces all of
 them. It runs inside a single
-[docker-webstation](https://github.com/linuxserver/docker-webstation)
-container and handles every platform itself, instead of you running a
+[webstation container](/docs/container) and handles every platform itself, instead of you running a
 separate container per emulator.
 
 In RomM's `config.yml`, each per-emulator container had its own `platform:`
@@ -56,7 +55,7 @@ no path setting because the container mounts the library at `/romm/library`,
 the same as RomM. If yours can't, see [Mounting the library somewhere
 else](/docs/container#mounting-the-library-somewhere-else).
 
-Set up docker-webstation with this broker installed. If your old
+Set up the [webstation container](/docs/container). If your old
 per-emulator containers mounted the library at a path other than
 `/romm/library`, keep that path and set `library_path` to it, so your save
 and state history (which is tied to that path) doesn't reset. Make sure

@@ -1,6 +1,6 @@
 ---
 title: "Inside the image"
-description: "How docker-webstation installs the broker, templates and runs nginx, and starts the broker as an s6 service."
+description: "How the image installs the broker, templates and runs nginx, and starts the broker as an s6 service."
 ---
 
 This page is for anyone maintaining the image or debugging a container that
@@ -8,27 +8,23 @@ won't start. Nothing here needs configuring in normal use.
 
 ## How the broker gets in
 
-The Dockerfile's runtime stage (the final stage of the image build) installs
-the broker from a GitHub release tarball. That's the source code archive
-GitHub generates automatically for every release, so nobody has to manually
-attach a file to a release for the image to use it:
+The image is built from this repository. The last stage of `docker/Dockerfile`
+copies the broker and the room frontend out of the same checkout the image is
+built from, so the broker inside an image is exactly the commit that image was
+built at:
 
 ```dockerfile
-ARG BROKER_RELEASE
+ARG VERSION
 # ...
+RUN \
+  --mount=type=bind,source=pyproject.toml,target=/src/pyproject.toml \
+  --mount=type=bind,source=webstation_broker,target=/src/webstation_broker \
+  --mount=type=bind,source=frontend,target=/src/frontend \
   echo "**** install broker ****" && \
   mkdir -p /tmp/broker && \
-  if [ -z ${BROKER_RELEASE+x} ]; then \
-    BROKER_RELEASE=$(curl -sX GET "https://api.github.com/repos/romm-streaming/romm-broker/releases/latest" \
-    | jq -er '.tag_name'); \
-  fi && \
-  curl -o \
-    /tmp/broker.tar.gz -L \
-    "https://github.com/romm-streaming/romm-broker/archive/${BROKER_RELEASE}.tar.gz" && \
-  tar xf \
-    /tmp/broker.tar.gz -C \
-    /tmp/broker/ --strip-components=1 && \
-  pip install /tmp/broker --break-system-packages && \
+  cp -r /src/. /tmp/broker/ && \
+  echo "${VERSION}" > /usr/share/webstation/versions.d/romm-broker && \
+  pip install -c /tmp/broker-constraints.txt /tmp/broker --break-system-packages && \
   cd /tmp/broker/frontend && \
   npm install && \
   SUBFOLDER=/streaming/ npm run build && \
@@ -36,7 +32,7 @@ ARG BROKER_RELEASE
   cp -r dist /usr/share/webstation-broker/www
 ```
 
-Three things fall out of that:
+(Abridged.) Three things fall out of that:
 
 - **The Python package is installed system-wide with pip** (Python's package
   manager), which registers the `webstation-broker` console script the
@@ -50,38 +46,33 @@ Three things fall out of that:
   was built with. To use a different prefix, rebuild the image, or use
   [dev mode](/docs/container/dev-mode), where vite serves the page live
   instead of from a pre-built copy.
-- **`BROKER_RELEASE` pins the tag.** If it's not set, the build uses the
-  latest GitHub release. linuxserver's pipeline sets it to whatever release it
-  found (more on that below), so every published image corresponds to exactly
-  one tag, and the version pip records inside the image matches it.
+- **`VERSION` names the build.** The workflow sets it to the release tag for a
+  release and to `dev-<short sha>` for a `dev` build. It is written to the versions
+  manifest, so `webstation-versions` inside a running container tells you
+  which broker you have. This is the last `RUN` step in the Dockerfile, so a
+  broker change does not reinstall the emulators above it.
 
 ## How a release reaches the image
 
-docker-webstation's `romm` branch is configured with
-`external_type: github_stable`, pointed at `romm-streaming/romm-broker`. A
-scheduled GitHub Actions workflow (`external_trigger_scheduler.yml`) runs and
-does the following:
+Merging the release pull request creates the `vX.Y.Z` tag, and the same
+workflow run then builds the image from that tag, tests it, and moves `latest`
+and `vX.Y.Z` to it. Every change on `master` that can reach the image gets
+the same treatment under the `dev` tags. A weekly job rebuilds the latest release to pick up package
+updates and publishes only if something changed. There's no manual step.
 
-1. Reads the latest release tag from the broker's GitHub releases.
-2. Reads the `build_version` label off the currently published
-   `ghcr.io/linuxserver/webstation:romm` manifest.
-3. If the two differ, and no build is already running, it starts the Jenkins
-   pipeline, which builds the image with `BROKER_RELEASE` set to the new tag
-   and publishes it.
-
-So publishing a broker release (see [Releases](/docs/releases)) is all it
-takes for a new image to appear. There's no manual step on the image side. The
-pipeline also regenerates the image's own `README.md` and
-`package_versions.txt`.
+The tags are listed under [Releases](/docs/releases#image-tags), and the
+workflows are described in
+[Image pipeline](/docs/developer/image-pipeline).
 
 ## Boot sequence
 
 The image is built on `baseimage-selkies`. From selkies 2.3.0 on, the base
 runs selkies as the session's compositor and window manager (its built-in WM,
 with Xwayland on `:0` and the Wayland socket `wayland-0`), plus the bundled
-PulseAudio. It no longer ships nginx, labwc or openbox, so the `romm` branch
-installs nginx itself and adds three s6 units (s6 is the process supervisor
-linuxserver images use to start and manage services):
+PulseAudio. It no longer ships nginx, labwc or openbox, so this image
+installs nginx itself and adds its own s6 units (s6 is the process supervisor
+linuxserver images use to start and manage services). These three matter for
+boot:
 
 ### `init-romm-config`
 
