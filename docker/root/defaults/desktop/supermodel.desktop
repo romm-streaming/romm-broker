@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Supermodel
+GenericName=Sega Model 3 Emulator
+Comment=Play Sega Model 3 arcade games
+Exec=/usr/bin/supermodel %f
+Icon=input-gaming
+Terminal=false
+Type=Application
+StartupNotify=false
+Categories=Game;Emulator;
+PrefersNonDefaultGPU=true

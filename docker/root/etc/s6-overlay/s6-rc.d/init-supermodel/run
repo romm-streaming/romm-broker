@@ -1,0 +1,25 @@
+#!/usr/bin/with-contenv bash
+
+# Supermodel reads Config, NVRAM and Saves from its working directory, which the
+# broker sets to its own data root. This runs on every start, before the broker:
+# the desktop autostart is only copied into a new /config.
+if [[ "${XDG_DATA_HOME:-}" == /* ]]; then
+  DATA="${XDG_DATA_HOME}/supermodel"
+else
+  DATA="${HOME:-/config}/.local/share/supermodel"
+fi
+s6-setuidgid abc mkdir -p "${DATA}/Config" "${DATA}/NVRAM" "${DATA}/Saves"
+if [[ ! -e "${DATA}/Config/Supermodel.ini" && ! -L "${DATA}/Config/Supermodel.ini" ]]; then
+  s6-setuidgid abc cp /defaults/Supermodel.ini "${DATA}/Config/"
+fi
+# a user's own copy of any of these is kept
+for f in Config/Games.xml Config/Music.xml Assets; do
+  if [[ ! -e "${DATA}/${f}" && ! -L "${DATA}/${f}" ]]; then
+    s6-setuidgid abc ln -s "/opt/supermodel/${f}" "${DATA}/${f}"
+  fi
+done
+# a failure here must not stop the container, but should not be silent either
+if [[ ! -e "${DATA}/Config/Supermodel.ini" || ! -e "${DATA}/Config/Games.xml" || ! -d "${DATA}/NVRAM" \
+      || ! -e "${DATA}/Assets/p1crosshair.bmp" || ! -e "${DATA}/Assets/p2crosshair.bmp" ]]; then
+  echo "[supermodel] WARNING: ${DATA} is not set up, Model 3 games will not start"
+fi
