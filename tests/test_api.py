@@ -22,7 +22,18 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketState
 
-from webstation_broker import api, callback, imports, room, saves, screenshot, selkies, session, settings
+from webstation_broker import (
+    api,
+    callback,
+    compat,
+    imports,
+    room,
+    saves,
+    screenshot,
+    selkies,
+    session,
+    settings,
+)
 from webstation_broker.app import create_app
 from webstation_broker.emulators import (
     base,
@@ -4404,3 +4415,181 @@ def test_json_answers_carry_no_csp(page_client: TestClient, monkeypatch: pytest.
 
     assert "Content-Security-Policy" not in headers
     assert "Content-Security-Policy-Report-Only" not in headers
+
+
+_STATUS_KEYS = {
+    "last_exit", "active", "session_id", "phase", "game_id", "emulator", "rom", "rom_file",
+    "multiplayer", "emulator_alive", "boot_failed", "extraction_phase", "supports_states",
+    "supports_game_swap", "state_slot", "started_at", "user", "viewers",
+}
+"""Every key status carried before it reported the RomM version."""
+
+_CONTEXT_KEYS = {
+    "sessionId", "userRole", "userToken", "userPublicId", "userPermission", "username",
+    "gameName", "controllerName", "multiplayer", "emulator", "phase", "supportsSettingsReset",
+    "settingsResetPending", "iframeSrc",
+}
+"""Every key context carried before it reported the RomM version."""
+
+
+def _romm_answers(monkeypatch: pytest.MonkeyPatch, version: str) -> list[httpx.Request]:
+    """Stand a RomM heartbeat up behind the version probe.
+
+    Args:
+        monkeypatch: The test's monkeypatch.
+        version: The version the heartbeat reports.
+
+    Returns:
+        The probes made, appended to as they arrive.
+    """
+    seen: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"SYSTEM": {"VERSION": version}})
+
+    monkeypatch.setattr(compat, "_transport", httpx.MockTransport(answer))
+    return seen
+
+
+def test_a_version_header_on_activate_is_reported_with_its_flags(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The version RomM names on activate is echoed, with each feature on or off for it."""
+    monkeypatch.setattr(
+        compat, "FEATURES", {"old": compat.parse("5.4.0"), "new": compat.parse("5.5.0")}
+    )
+    seen = _romm_answers(monkeypatch, "9.9.9")
+    body = {
+        "session_id": "sess-1",
+        "emulator": "fake",
+        "user": {"id": 1, "username": "ana", "display_name": "Ana"},
+        "rom": {"id": 5, "name": "Game", "platform": "ps2", "path": str(_rom(broker_dirs))},
+    }
+
+    response = client.post(
+        f"{API}/session/activate", json=body, headers={"X-RomM-Version": "5.4.0"}
+    )
+    status = client.get(f"{API}/session/status").json()
+
+    assert response.status_code == 200
+    assert seen == []
+    assert status["romm_version"] == "5.4.0"
+    assert status["features"] == {"old": True, "new": False}
+    assert status["features"] == compat.flags(compat.parse("5.4.0"))
+
+
+def test_without_a_header_the_callback_origin_is_asked(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A RomM that sends no version is asked over its heartbeat, at the origin it called from."""
+    monkeypatch.setattr(compat, "FEATURES", {"new": compat.parse("5.5.0")})
+    seen = _romm_answers(monkeypatch, "5.4.1")
+
+    assert _activate(client, broker_dirs).status_code == 200
+    status = client.get(f"{API}/session/status").json()
+
+    assert [str(r.url) for r in seen] == ["http://testserver/api/heartbeat"]
+    assert status["romm_version"] == "5.4.1"
+    assert status["features"] == {"new": False}
+
+
+def test_an_explicit_callback_origin_is_the_one_asked(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A split-origin deployment is asked at the base URL it gave, not where the request came from."""
+    seen = _romm_answers(monkeypatch, "5.4.1")
+
+    _activate(client, broker_dirs, callback={"base_url": "http://romm.internal:8080"})
+
+    assert [str(r.url) for r in seen] == ["http://romm.internal:8080/api/heartbeat"]
+
+
+def test_an_unreachable_romm_does_not_hold_up_the_launch(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With nothing answering the probe the game still launches, and nothing is gated."""
+    monkeypatch.setattr(compat, "FEATURES", {"new": compat.parse("5.5.0")})
+
+    response = _activate(client, broker_dirs)
+    status = client.get(f"{API}/session/status").json()
+
+    assert response.status_code == 200
+    assert status["emulator_alive"] is True
+    assert status["romm_version"] == "unknown"
+    assert status["features"] == {"new": True}
+
+
+def test_a_probe_that_blows_up_does_not_reach_the_launch(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Even a bug in detection leaves the launch alone: the version is just unknown."""
+
+    async def explode(base_url: str, header: Optional[str] = None) -> compat.Version:
+        """Fail in a way detection does not expect.
+
+        Args:
+            base_url: The RomM origin.
+            header: The version header.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("detection bug")
+
+    monkeypatch.setattr(compat, "romm_version", explode)
+
+    response = _activate(client, broker_dirs)
+
+    assert response.status_code == 200
+    assert client.get(f"{API}/session/status").json()["romm_version"] == "unknown"
+
+
+def test_status_and_context_keep_every_key_they_had(
+    client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator]
+) -> None:
+    """Reporting the version is additive: no key an older RomM or room reads went away."""
+    token = _activate(client, broker_dirs).json()["url"].split("token=")[1]
+
+    status = client.get(f"{API}/session/status").json()
+    context = client.get(f"{API}/session/context", params={"token": token}).json()
+
+    assert set(status) >= _STATUS_KEYS
+    assert set(context) >= _CONTEXT_KEYS
+
+
+def test_context_tells_the_room_the_version_and_flags(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The room page gets the same version and flags status reports."""
+    monkeypatch.setattr(compat, "FEATURES", {"new": compat.parse("5.5.0")})
+    _romm_answers(monkeypatch, "5.4.1")
+    token = _activate(client, broker_dirs).json()["url"].split("token=")[1]
+
+    context = client.get(f"{API}/session/context", params={"token": token}).json()
+
+    assert context["rommVersion"] == "5.4.1"
+    assert context["features"] == {"new": False}
+
+
+def test_status_with_no_session_is_unchanged(client: TestClient) -> None:
+    """With nothing running there is no RomM to name, and the shape stays as it was."""
+    assert set(client.get(f"{API}/session/status").json()) == {"active", "last_exit"}

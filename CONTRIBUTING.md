@@ -119,6 +119,29 @@ makes a malformed one a docs regression too.
 - **Factor repeated fixture construction into typed helpers** once it appears
   three or more times in a file.
 
+## RomM compatibility
+
+The broker ships in an image that RomM installs pin and upgrade on their own
+schedule, so one broker has to work with every RomM release still in the field.
+
+- **The HTTP API is additive.** Add a field or a route; never remove one,
+  rename one, or change what an existing one means. A RomM that has not heard
+  of a new field ignores it, and one that still reads an old field keeps
+  finding it.
+- **Gate a behaviour an older RomM can't handle on a feature, not a version.**
+  Name it in `compat.FEATURES` with the first RomM release that handles it, and
+  ask `compat.supports("<feature>", version)` at the one place the behaviour
+  diverges. Never compare version numbers inline: the table is the single list
+  of what differs between releases.
+- **An unknown version is the newest.** When detection fails nothing is gated,
+  so a gate may only ever switch a workaround on for a RomM positively known to
+  be old. It must never be what makes a launch fail.
+- **Don't edit a recording to make it pass.** `tests/compat/fixtures/romm-<version>/`
+  holds the calls that release makes, recorded from its source, and
+  `tests/compat/test_replay.py` replays them. A failure there is a RomM in the
+  field breaking: fix the broker or add a `FEATURES` entry. A new RomM release
+  gets a new directory; an old one is only removed when its support is dropped.
+
 ## Security invariants
 
 Each of these is a bug this project shipped once. A regression on any of them

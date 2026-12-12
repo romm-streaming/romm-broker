@@ -1,0 +1,20 @@
+{
+  "name": "Pull the screenshot captured with a state",
+  "source": "backend/handler/streaming/states.py:275 (fetch_state_screenshot); caller states.py:688",
+  "method": "GET",
+  "path": "/streaming/api/session/state-screenshot",
+  "headers": {
+    "X-Broker-Secret": "{secret}"
+  },
+  "query": {
+    "slot": "10"
+  },
+  "reads": {},
+  "response_body": "binary PNG (must start with the PNG magic bytes)",
+  "accepts_status": [
+    200,
+    404
+  ],
+  "needs_session": true,
+  "notes": "Sent right after a successful state-file GET. 404 = no captured frame (silent). A body that is not a PNG is ignored. Depends on a prior save-state. Path carries RomM's default webstation subfolder '/streaming' (config `subfolder`, protocol.py:149-168); it matches the broker's default SUBFOLDER/PREFIX. X-Broker-Secret is only sent when a broker_secret is configured. Sent with stdlib urllib, which also adds Host, User-Agent, Accept-Encoding: identity and Connection: close."
+}

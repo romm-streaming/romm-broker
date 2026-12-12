@@ -1,0 +1,30 @@
+{
+  "name": "Push (wipe-then-replace) the whole Slot-1 memory card",
+  "source": "backend/handler/streaming/memory_cards.py:102 (push_card); callers memory_cards.py:218 (hydrate_card_to_broker), memory_cards.py:343 (wipe_session_card)",
+  "method": "PUT",
+  "path": "/streaming/api/session/memory-card",
+  "headers": {
+    "Content-Type": "application/zip",
+    "Content-Length": "{content_length}",
+    "X-Broker-Secret": "{secret}"
+  },
+  "query": {
+    "emulator": "pcsx2",
+    "platform": "ps2"
+  },
+  "body": {
+    "content_type": "application/zip",
+    "bytes": "{memory_card_zip}"
+  },
+  "reads": {
+    "status": "str"
+  },
+  "expect_values": {
+    "status": "ok"
+  },
+  "accepts_status": [
+    200
+  ],
+  "needs_session": false,
+  "notes": "Raw zip request body (not JSON, not multipart). NOT sent for SNES/RetroArch, same gating as memory-card-get. Sent before activate (hydrate) and after exit (wipe, with an empty zip archive as the body). Success is exactly body.status == 'ok'; anything else, including any non-2xx, is a logged failure that returns False (never raises here; a failed hydrate aborts the claim). Path carries RomM's default webstation subfolder '/streaming' (config `subfolder`, protocol.py:149-168); it matches the broker's default SUBFOLDER/PREFIX. X-Broker-Secret is only sent when a broker_secret is configured. Sent with stdlib urllib, which also adds Host, User-Agent, Accept-Encoding: identity and Connection: close."
+}

@@ -1,0 +1,25 @@
+{
+  "name": "Load state from a slot",
+  "source": "backend/handler/streaming/commands.py:155 (load_state); caller endpoints/streaming.py:1496",
+  "method": "POST",
+  "path": "/streaming/api/session/load-state",
+  "headers": {
+    "X-Broker-Secret": "{secret}",
+    "Content-Type": "application/json",
+    "Content-Length": "{content_length}"
+  },
+  "json": {
+    "slot": 10
+  },
+  "reads": {
+    "loaded": "bool"
+  },
+  "expect_values": {
+    "loaded": true
+  },
+  "accepts_status": [
+    200
+  ],
+  "needs_session": true,
+  "notes": "Success is bool(body.get('loaded', False)); falsy/absent or any error becomes a 502 to the player. Depends on emulator state: a state must exist in the working slot. Timeout 60s. Path carries RomM's default webstation subfolder '/streaming' (config `subfolder`, protocol.py:149-168); it matches the broker's default SUBFOLDER/PREFIX. X-Broker-Secret is only sent when a broker_secret is configured. Sent with stdlib urllib, which also adds Host, User-Agent, Accept-Encoding: identity and Connection: close."
+}

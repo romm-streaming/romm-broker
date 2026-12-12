@@ -1,0 +1,17 @@
+{
+  "name": "Download one exported save archive",
+  "source": "backend/handler/streaming/webstation.py:544 (collect_export); caller saves.py:131",
+  "method": "GET",
+  "path": "/streaming/api/session/exports/0123456789abcdef-saves.zip",
+  "headers": {
+    "X-Broker-Secret": "{secret}"
+  },
+  "reads": {},
+  "response_body": "binary (zip), non-empty on 200",
+  "accepts_status": [
+    200,
+    404
+  ],
+  "needs_session": false,
+  "notes": "The name is whatever exports-list returned (quote()d with safe=''); the literal here is illustrative, a replay should substitute the listed name. Only exists after an exit that produced a save delta. 404 or any failure reads as 'nothing to collect' without raising. Cap 256 MB, timeout 60s. Path carries RomM's default webstation subfolder '/streaming' (config `subfolder`, protocol.py:149-168); it matches the broker's default SUBFOLDER/PREFIX. X-Broker-Secret is only sent when a broker_secret is configured. Sent with stdlib urllib, which also adds Host, User-Agent, Accept-Encoding: identity and Connection: close."
+}
