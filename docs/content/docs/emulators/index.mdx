@@ -818,9 +818,16 @@ SIGTERM reaches it as an SDL quit event and it writes NVRAM on the way out
 long it gets). The broker has no way to send it hotkeys under native Wayland,
 so it reports no save states: players use Supermodel's own F5 to save, F6 to
 change slot and F7 to load, including a state restored from the archive.
-A state is about 30 MB, so nine or ten full slots go over the 256 MiB
-[`SAVE_FILE_MAX_BYTES`](/docs/configuration) default, and then the exit saves
-nothing, NVRAM included. Raise it if players use most of the slots.
+The exit ships only the NVRAM and states the session wrote, since RomM 5.5.0
+and later merge it over the archive the launch restored. An older RomM keeps
+only the newest archive, so for one the broker also ships the restored NVRAM
+and states the player left alone, NVRAM first and then states newest first,
+up to the 256 MiB [`SAVE_FILE_MAX_BYTES`](/docs/configuration) default.
+A state is about 30 MB, so nine or ten full slots reach that limit either
+way: an older RomM gets the oldest states left out, and RomM 5.5 files the
+exit without the restored archive under it when the merge would pass its own
+limit. If players use most of the slots, raise the broker's limit and
+RomM's alike.
 
 Supermodel runs in a borderless window, which a window rule in the image
 opens maximized, and the game follows the window's size; the broker passes the

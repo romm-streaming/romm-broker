@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from .. import saves, settings
+from .. import compat, saves, settings
 from .base import Emulator, base_launch_env, xdg_data_dir
 
 log = logging.getLogger(__name__)
@@ -29,6 +29,8 @@ SUPERMODEL_BIN = os.environ.get("SUPERMODEL_BIN", "/opt/supermodel/supermodel")
 """The Supermodel binary (env `SUPERMODEL_BIN`, default `/opt/supermodel/supermodel`)."""
 SUPERMODEL_LOG_PATH = Path(os.environ.get("SUPERMODEL_LOG_PATH", "/config/supermodel.log"))
 """Log file the broker tails (env `SUPERMODEL_LOG_PATH`, default `/config/supermodel.log`)."""
+_MANIFEST_ROOM = 64 * 1024
+"""Bytes the exit restamp leaves under `SAVE_FILE_MAX_BYTES` for the archive's manifest."""
 
 
 def _display_size(env: dict[str, str]) -> Optional[str]:
@@ -142,11 +144,13 @@ class Supermodel(Emulator):
         self._spawn(cmd, env, cwd=self.save_root)
 
     def save_and_exit(self, slot: Optional[int]) -> dict[str, Any]:
-        """Stop Supermodel and, if it wrote anything, restamp all its NVRAM and states.
+        """Stop Supermodel; for an older RomM, also restamp what the exit has to carry.
 
-        The dump ships only files newer than the launch and the next launch
-        clears both subtrees, so a restored state the player did not re-save
-        would otherwise be lost.
+        The dump ships only files newer than the launch. A RomM that merges the
+        exit over the archive it restored keeps the rest, so only what the
+        session wrote goes up. An older one files the exit alone and the next
+        launch clears both subtrees, so a restored state the player did not
+        re-save would be lost: `_restamp_restored` carries those along.
 
         Args:
             slot: Ignored; states are saved with Supermodel's own F5.
@@ -155,19 +159,56 @@ class Supermodel(Emulator):
             `state_saved`, `state_slot`, `state_file` and `sram_flushed`, all None.
         """
         self.stop()
-        files = [p for sub in self.save_subtrees for p in (self.save_root / sub).rglob("*") if p.is_file()]
+        if not compat.supports("merges_exit_delta", compat.parse(self.romm_version)):
+            self._restamp_restored()
+        return {"state_saved": None, "state_slot": None, "state_file": None, "sram_flushed": None}
+
+    def _restamp_restored(self) -> None:
+        """Restamp the NVRAM and states the exit has to carry, if the session wrote anything.
+
+        The dump refuses the whole exit past `SAVE_FILE_MAX_BYTES`, and a state
+        is about 30 MB, so the restamp stops short of that: what the session
+        wrote first, then restored NVRAM, then restored states newest first. A
+        state left out is still in the RomM save it was restored from, but the
+        next launch restores this exit's save instead.
+        """
         # The dump's own slack: a volume with coarse timestamps can stamp a write before the launch time.
         cutoff = self._session_start - saves._BASELINE_MTIME_SLACK
-        try:
-            wrote = any(p.stat().st_mtime >= cutoff for p in files)
-        except OSError as exc:
-            log.warning("could not check saves for changes, restamping them all: %s", exc)
-            wrote = True
-        if wrote:
-            now = time.time()
-            for p in files:
-                try:
-                    os.utime(p, (now, now))
-                except OSError as exc:
-                    log.warning("could not restamp %s, may be dropped from the dump: %s", p, exc)
-        return {"state_saved": None, "state_slot": None, "state_file": None, "sram_flushed": None}
+        wrote = False
+        written: list[Path] = []
+        restored: list[tuple[Path, os.stat_result]] = []
+        total = 0
+        for p in saves._iter_save_files(self.save_root, self.save_subtrees):
+            try:
+                st = p.stat()
+            except OSError as exc:
+                log.warning("could not stat %s, counting it as written: %s", p, exc)
+                wrote = True
+                continue
+            if st.st_mtime >= cutoff:
+                wrote = True
+                written.append(p)
+                total += st.st_size
+            else:
+                restored.append((p, st))
+        if not wrote:
+            return
+        # The restore counts the manifest against the limit too.
+        budget = saves.SAVE_FILE_MAX_BYTES - _MANIFEST_ROOM
+        # Ties broken by path: restamped files come back from the zip with one shared mtime.
+        nvram = self.save_root / "NVRAM"
+        restored.sort(key=lambda e: (not e[0].is_relative_to(nvram), -e[1].st_mtime, e[0]))
+        chosen = list(written)
+        for p, st in restored:
+            if total + st.st_size > budget:
+                log.warning("leaving %s out of the dump, which would pass SAVE_FILE_MAX_BYTES", p)
+                continue
+            chosen.append(p)
+            total += st.st_size
+        # Written files too: the dump's baseline is taken after the launch, a little later than ours.
+        now = time.time()
+        for p in chosen:
+            try:
+                os.utime(p, (now, now))
+            except OSError as exc:
+                log.warning("could not restamp %s, may be dropped from the dump: %s", p, exc)

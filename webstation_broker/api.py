@@ -1571,6 +1571,7 @@ async def _launch_game(body: GameIn, request: Request, route: str) -> dict[str, 
     identity = emulator.import_identity or imports.SessionIdentity(None, "none")
     game["import_identity"] = {"value": identity.value, "source": identity.source}
     game["romm_version"] = romm
+    emulator.romm_version = romm
 
     log.info(
         "session %s %s: game %s, emulator=%s multiplayer=%s romm=%s",
