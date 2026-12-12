@@ -33,6 +33,15 @@ covers the helpers split out of `room.js` with a `*.test.js` beside them.
 There is no frontend lint or build step in CI, so if you touch `frontend/`,
 read your diff carefully and build it before opening the PR.
 
+A PR also runs `image-lint` (shellcheck, actionlint and ruff over the image's
+scripts, the workflows and the smoke suite). When it touches `docker/`,
+`webstation_broker/`, `frontend/`, `pyproject.toml`, `.dockerignore`,
+`image.yml` or `ci.yml`, it also
+builds the container image and runs the smoke suite against it, publishing
+nothing. A PR from a fork gets the lint only; a maintainer runs the image
+tests for it as described in
+[Image pipeline](https://romm-streaming.github.io/romm-broker/docs/developer/image-pipeline#fork-pull-requests).
+
 ## Code conventions
 
 ### Docstrings and type hints
@@ -142,6 +151,10 @@ schedule, so one broker has to work with every RomM release still in the field.
   field breaking: fix the broker or add a `FEATURES` entry. A new RomM release
   gets a new directory; an old one is only removed when its support is dropped.
 
+How detection works, a worked example of a gate, and the list of supported
+releases are in
+[RomM compatibility](https://romm-streaming.github.io/romm-broker/docs/developer/compatibility).
+
 ## Security invariants
 
 Each of these is a bug this project shipped once. A regression on any of them
@@ -169,6 +182,25 @@ blocks a PR.
 
 There's a dedicated walkthrough for this:
 [Adding an emulator](https://romm-streaming.github.io/romm-broker/docs/developer/adding-an-emulator).
+
+## Changing the image
+
+The container image is built from `docker/` in this repository: the
+Dockerfile, the overlay under `docker/root/`, and a smoke suite under
+`docker/tests/` that boots the built image. A change there gets a smoke test
+when it adds something a boot can check. Build and test locally with:
+
+```bash
+docker build -f docker/Dockerfile --build-arg VERSION=local -t romm-webstation:local .
+docker/scripts/run-local.sh romm-webstation:local
+```
+
+The build context is the repository root. Without the `*_IMAGE` build
+arguments it compiles Dolphin, Eden and Cemu, which takes hours; see
+[Image pipeline](https://romm-streaming.github.io/romm-broker/docs/developer/image-pipeline#building-locally)
+for how to reuse the cached builds, and for the workflows and tags. Files
+under `docker/` are GPL-3.0 (`docker/LICENSE`); the rest of the repository is
+AGPL-3.0.
 
 ## Documentation
 

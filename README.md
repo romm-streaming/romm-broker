@@ -16,13 +16,13 @@ save-data changes made during that session).
 
 Starting point: you already have RomM running and want to add emulators to it.
 
-Run the container, [linuxserver/docker-webstation](https://github.com/linuxserver/docker-webstation)
-on the `romm` branch:
+Run the container. The image is built from this repository's `docker/`
+folder and published to `ghcr.io/romm-streaming/romm-webstation`:
 
 ```yaml
 services:
   webstation:
-    image: lscr.io/linuxserver/webstation:romm
+    image: ghcr.io/romm-streaming/romm-webstation:latest
     container_name: webstation
     environment:
       - PUID=1000
@@ -101,7 +101,7 @@ page.
 | [Emulators](https://romm-streaming.github.io/romm-broker/docs/emulators) | what each launcher supports and its one-time desktop setup |
 | [REST API](https://romm-streaming.github.io/romm-broker/docs/api) | activate, join, save states, exit, save archives, status |
 | [Using the room](https://romm-streaming.github.io/romm-broker/docs/using-the-room) | the collab room from a player's side: chat, webcam, controller handoff |
-| [Developer guide](https://romm-streaming.github.io/romm-broker/docs/developer) | layout, conventions, adding an emulator, the generated Python reference |
+| [Developer guide](https://romm-streaming.github.io/romm-broker/docs/developer) | layout, conventions, adding an emulator, RomM compatibility, the image pipeline, the generated Python reference |
 
 ## Troubleshooting and help
 
@@ -126,12 +126,14 @@ webstation_broker/       FastAPI app (pip installable, console script webstation
   screenshot.py          save-state thumbnail capture over the selkies screenshot API
   callback.py            exit-time save archive upload to the parent
   settings.py            environment-driven configuration
+  compat.py              RomM version detection and the features gated on it
   main.py                console-script entrypoint; refuses to start without BROKER_SECRET or dev mode
   app.py                 application factory, SUBFOLDER mount, orphan reaping on start
   emulators/             one launcher per emulator, all subclassing emulators.base.Emulator
 frontend/                vite vanilla-JS room interface
 scripts/                 check_broker.py (monitoring check), sync_core_info.py (core catalog upkeep, dev only)
-tests/                   pytest suite
+tests/                   pytest suite; tests/compat replays the calls each supported RomM release makes
+docker/                  the container image: Dockerfile, overlay under root/, smoke tests, build scripts
 docs/                    the documentation site (Fumadocs, deployed to GitHub Pages)
 ```
 
@@ -148,6 +150,13 @@ type hints; ruff enforces both and the developer reference on the docs site is
 generated from them. To run the broker from source inside the container, set
 `BROKER_DEV_MODE=true` and mount the checkout at `/broker`; see
 [Dev mode](https://romm-streaming.github.io/romm-broker/docs/container/dev-mode).
+
+The image is built from `docker/Dockerfile` with the repository root as
+context, and `docker/scripts/run-local.sh <image>` runs the smoke tests
+against any image. Everything under `docker/` is GPL-3.0
+([docker/LICENSE](docker/LICENSE)), carried over from docker-webstation. See
+[Image pipeline](https://romm-streaming.github.io/romm-broker/docs/developer/image-pipeline)
+for the build, the workflows and the tags.
 
 Building the docs locally:
 
@@ -170,9 +179,9 @@ Versions follow semver (semantic versioning: three numbers, major.minor.patch,
 where a bigger change bumps a more significant number). release-please cuts
 each release automatically from `master`, based on the commit messages:
 a `feat:` commit bumps the minor number, a `fix:` commit bumps the patch
-number. Each release is also available as a source tarball (a compressed
-download of the source code) at
-`https://github.com/romm-streaming/romm-broker/archive/refs/tags/vX.Y.Z.tar.gz`.
+number. Each release also builds the container image and, once its smoke
+tests pass, moves the `latest` and `vX.Y.Z` tags to it; every change on
+`master` that can reach the image does the same for `dev`.
 See [Releases](https://romm-streaming.github.io/romm-broker/docs/releases) and
 [CHANGELOG.md](CHANGELOG.md).
 
