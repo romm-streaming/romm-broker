@@ -3,8 +3,9 @@
 #
 #   ghcr-delete-digest.sh OWNER PACKAGE sha256:...
 #
-# Used to drop a build candidate that failed its tests, so failed builds do
-# not pile up in the package. Needs GH_TOKEN with packages write on a package
+# Used to drop a build candidate that passed its tests but was not published
+# (a pull request build, say), so those do not pile up in the package. A
+# candidate that failed its tests is kept for debugging. Needs GH_TOKEN with packages write on a package
 # owned by the workflow's repository. Refuses to delete a version that has
 # tags, since that would take a published image with it.
 set -euo pipefail

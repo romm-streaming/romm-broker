@@ -1,7 +1,7 @@
 """EDEN_LEGACY and XEMU_LEGACY: the pre-AVX2 builds swapped in at boot.
 
 The swap downloads both builds from git.eden-emu.dev and Launchpad, so it runs
-in a container of its own and only with WEBSTATION_LEGACY_TESTS=1. pr.yml sets
+in a container of its own and only with WEBSTATION_LEGACY_TESTS=1. ci.yml sets
 it; release builds leave it off so an upstream outage cannot block a publish.
 """
 

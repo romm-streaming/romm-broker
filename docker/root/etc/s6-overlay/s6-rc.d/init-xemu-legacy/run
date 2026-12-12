@@ -77,10 +77,9 @@ if [[ ! -x "${LEGACY_DIR}/root/usr/bin/xemu" ]]; then
   echo "[xemu-legacy] WARNING: no legacy xemu available, keeping the bundled build"
   exit 0
 fi
-# the AppImage bundles libslirp but the PPA build links the system copy, which
-# images without libslirp0 (linuxserver/webstation:romm, images built before it
-# joined the Dockerfile) lack; on those it is fetched here, and dropped again
-# once the container runs an image that provides it
+# the AppImage bundles libslirp but the PPA build links the system copy. The
+# image installs libslirp0; should it ever go missing it is fetched here, and
+# a copy fetched earlier is dropped once the image provides it again
 if ldconfig -p | grep -q 'libslirp\.so\.0 '; then
   rm -rf "${LEGACY_DIR:?}/lib"
 elif [[ ! -e "${LEGACY_DIR}/lib/libslirp.so.0" ]]; then
@@ -114,8 +113,7 @@ fi
 printf '#!/bin/bash\nexport LD_LIBRARY_PATH=%s${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\nexec -a "$0" %s "$@"\n' \
   "${LEGACY_DIR}/lib" "${LEGACY_DIR}/root/usr/bin/xemu" > "${APPRUN}"
 chmod 755 "${APPRUN}"
-# webstation-versions reports the build that actually runs; images without the
-# manifest (linuxserver/webstation:romm) have nothing to update
+# webstation-versions reports the build that actually runs
 if [[ -d /usr/share/webstation/versions.d ]]; then
   cp "${LEGACY_DIR}/version" /usr/share/webstation/versions.d/xemu-legacy
 fi
