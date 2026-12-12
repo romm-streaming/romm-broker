@@ -242,6 +242,18 @@ created in that same folder to be the one games boot with.
 
 ## DuckStation
 
+The image builds DuckStation from its unmodified source, because the official
+builds only run as a mounted AppImage. DuckStation calls that an unofficial
+build and says so in a warning the first time it starts. The No button
+unlocks after ten seconds: tick "Do not show again" and choose No to carry on.
+Until that box is ticked, the warning comes back on every launch, RomM
+launches included.
+
+DuckStation is by Stenzek and contributors, under
+[CC-BY-NC-ND-4.0](https://creativecommons.org/licenses/by-nc-nd/4.0/). Its
+licence text and the commit it was built from are in
+`/home/duckstation/usr/share/doc/duckstation` inside the container.
+
 DuckStation runs a setup wizard the first time you launch it. Upload your
 BIOS, select it for the BIOS folder, and skip the game directory step. If your
 PlayStation BIOS is uploaded to the platform in RomM, you can skip the BIOS

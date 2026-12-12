@@ -58,7 +58,7 @@ fetch is logged and the game boots with whatever bundle is there, or none.
 
 | Env var | Default | Purpose |
 | --- | --- | --- |
-| `DUCKSTATION_BIN` | `/usr/bin/duckstation-qt` | DuckStation binary (image wrapper around `/opt/duckstation/AppRun`). |
+| `DUCKSTATION_BIN` | `/usr/bin/duckstation-qt` | DuckStation binary (a link to `/home/duckstation/AppRun`, the build the image compiles from source). |
 | `DUCKSTATION_LOG_PATH` | `/config/duckstation.log` | Where DuckStation's stdout/stderr is captured. |
 | `DUCKSTATION_STOP_WAIT` | `30` | SIGTERM grace before SIGKILL; the graceful shutdown serialises the resume state. |
 
