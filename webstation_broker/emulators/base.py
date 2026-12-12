@@ -1137,6 +1137,7 @@ class Emulator:
         platform: The RomM platform slug the session was activated for, or None.
         language: The language the rom was activated for, or None.
         gui_language: The player's own interface language, or None.
+        romm_version: The version of the RomM that launched the game, or None.
         requires_rom: Whether a launch needs a ROM; the desktop session does not.
         rom_cacheable: Whether the ROM cache may boot this emulator from a
             local copy of its ROM.
@@ -1213,6 +1214,13 @@ class Emulator:
     for a launch with no rom. Only a launcher with a translated interface has
     any use for it (ScummVM pins it in scummvm.ini and falls back to it when
     the rom carries no language of its own).
+    """
+    romm_version: Optional[str] = None
+    """The version the RomM that launched the game reported, as a string, or None.
+
+    Set by activate and swap-in once they have detected the version, so an exit can
+    pass it to `compat.supports` where what it ships depends on the RomM that
+    files it. None, like `unknown`, reads as the newest RomM.
     """
     requires_rom: bool = True
     """Whether a launch needs a ROM; the desktop session is the one that does not."""

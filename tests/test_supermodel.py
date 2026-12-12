@@ -130,13 +130,15 @@ def test_save_archive_round_trip_and_player_isolation(emu: Supermodel) -> None:
 
 
 @pytest.mark.parametrize("wrote", [0.0, -0.9, None])
-def test_exit_ships_restored_saves_the_session_did_not_rewrite(
+def test_exit_to_an_old_romm_ships_restored_saves_the_session_did_not_rewrite(
     emu: Supermodel, wrote: Optional[float]
 ) -> None:
-    """A restored state survives a session that only rewrote NVRAM; an idle session ships nothing.
+    """For a RomM that files the exit alone, a restored state survives a session that only rewrote NVRAM.
 
-    The -0.9 case is a volume that rounded the NVRAM write's mtime to before the launch.
+    An idle session ships nothing. The -0.9 case is a volume that rounded the
+    NVRAM write's mtime to before the launch.
     """
+    emu.romm_version = "5.4.1"
     old = time.time() - 3600
     for relative in ("NVRAM/eca.nv", "Saves/eca.st0"):
         path = emu.save_root / relative
@@ -189,3 +191,69 @@ def test_display_query_failure_keeps_ini_resolution(
     """Without an answer from xdotool the INI's resolution stands."""
     monkeypatch.setattr(subprocess, "run", Mock(side_effect=failure))
     assert supermodel._display_size({}) is None
+
+
+@pytest.mark.parametrize("romm_version", ["5.5.0", "5.5.2", "unknown", None])
+def test_exit_to_a_merging_romm_ships_only_what_the_session_wrote(
+    emu: Supermodel, romm_version: Optional[str]
+) -> None:
+    """A RomM that merges the exit over the restored archive gets the rewritten NVRAM alone."""
+    emu.romm_version = romm_version
+    old = time.time() - 3600
+    for relative in ("NVRAM/eca.nv", "Saves/eca.st0"):
+        path = emu.save_root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"restored")
+        os.utime(path, (old, old))
+    emu._session_start = baseline = time.time()
+    (emu.save_root / "NVRAM/eca.nv").write_bytes(b"rewritten at exit")
+    emu.save_and_exit(None)
+    report = saves.build_save_archive(emu.save_root, emu.save_subtrees, baseline=baseline)
+    assert {f["path"] for f in report["files"]} == {"NVRAM/eca.nv"}
+
+
+def test_exit_to_an_old_romm_restamps_states_newest_first_under_the_size_limit(
+    emu: Supermodel, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Restored NVRAM goes first, then states newest first; a state that would pass the limit stays out."""
+    monkeypatch.setattr(saves, "SAVE_FILE_MAX_BYTES", 25 + supermodel._MANIFEST_ROOM)
+    emu.romm_version = "5.4.1"
+    old = time.time() - 3600
+    restored = {
+        "NVRAM/scud.nv": (b"nvra", 0),
+        "Saves/eca.st0": (b"8 bytes0", 1),
+        "Saves/eca.st1": (b"8 bytes1", 2),
+        "Saves/eca.st2": (b"8 bytes2", 3),
+    }
+    for relative, (data, age) in restored.items():
+        path = emu.save_root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        os.utime(path, (old + age, old + age))
+    emu._session_start = baseline = time.time()
+    (emu.save_root / "NVRAM/eca.nv").write_bytes(b"5byte")
+    emu.save_and_exit(None)
+    identity = {"session_id": "s", "game_id": "g"}
+    report = saves.build_save_archive(emu.save_root, emu.save_subtrees, baseline=baseline, identity=identity)
+    assert report["error"] is None
+    assert saves.read_archive(report["zip_bytes"]).error is None
+    assert {f["path"] for f in report["files"]} == {
+        "NVRAM/eca.nv",
+        "NVRAM/scud.nv",
+        "Saves/eca.st2",
+        "Saves/eca.st1",
+    }
+
+
+def test_exit_to_an_old_romm_ships_a_write_from_just_before_the_dump_baseline(emu: Supermodel) -> None:
+    """The dump's baseline is taken after the launch, so a write between the two is restamped too."""
+    emu.romm_version = "5.4.1"
+    baseline = time.time()
+    emu._session_start = baseline - 1.5
+    nvram = emu.save_root / "NVRAM/eca.nv"
+    nvram.parent.mkdir(parents=True)
+    nvram.write_bytes(b"written")
+    os.utime(nvram, (baseline - 2.5, baseline - 2.5))
+    emu.save_and_exit(None)
+    report = saves.build_save_archive(emu.save_root, emu.save_subtrees, baseline=baseline)
+    assert {f["path"] for f in report["files"]} == {"NVRAM/eca.nv"}

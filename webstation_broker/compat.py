@@ -109,7 +109,11 @@ def parse(raw: Optional[str]) -> Version:
     )
 
 
-FEATURES: dict[str, Version] = {}
+FEATURES: dict[str, Version] = {
+    # RomM lays an exit's delta over the archive the launch restored, so the
+    # delta can leave out what the session did not change.
+    "merges_exit_delta": parse("5.5.0"),
+}
 """Each gated behaviour, with the first RomM version that handles it."""
 
 
