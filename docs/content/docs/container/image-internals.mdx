@@ -177,6 +177,22 @@ own environment plus whatever that file adds:
 Without the session mode API the file is ignored, since it persists on the
 config volume and can be stale.
 
+### Emulator setup units
+
+Three more one-shot units run after `init-romm-config` and before
+`init-selkies-end` on every start. Each prepares one emulator. When one cannot
+do its job it logs a warning and the boot carries on:
+
+| Unit | What it does |
+| --- | --- |
+| `init-eden-legacy` | With `EDEN_LEGACY=true`, swaps the bundled Eden for upstream's legacy AppImage of the same version, kept extracted under `/config`. Does nothing otherwise. |
+| `init-xemu-legacy` | With `XEMU_LEGACY=true`, swaps the bundled xemu for the baseline x86-64 build from the xemu maintainer's Ubuntu PPA, kept unpacked under `/config`. Does nothing otherwise. |
+| `init-supermodel` | Creates Supermodel's `Config`, `NVRAM` and `Saves` folders in its data root, copies in a default `Supermodel.ini`, and links `Games.xml`, `Music.xml` and `Assets` from `/opt/supermodel`. A copy you already have is kept. |
+
+If a legacy build cannot be downloaded, the unit uses one fetched on an
+earlier start, or keeps the bundled build when there is none. Both switches
+are listed under [Parameters](/docs/container#parameters).
+
 ### `svc-broker`
 
 This service starts after `init-services` and `svc-selkies`. It waits for
