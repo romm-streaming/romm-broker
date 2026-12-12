@@ -37,10 +37,11 @@ more than this, which is why the feature table below is empty today.
 is this?" once per game launch (an activate, or the swap-in of a
 [game swap](/docs/api/swap)), in this order:
 
-1. **The `X-RomM-Version` header.** When the launch request carries a
-   non-blank one, its value is used as is and RomM is not asked anything,
-   even when the value turns out not to be a version. No RomM release sends
-   it yet; the broker reads it so a future one can skip the probe.
+1. **The `X-RomM-Version` header.** When the launch request carries one
+   that reads as `MAJOR.MINOR.PATCH`, it is used and RomM is not asked
+   anything. A value that is not a version is ignored and the heartbeat is
+   asked instead. No RomM release sends the header yet; the broker reads it
+   so a future one can skip the probe.
 2. **The heartbeat.** Otherwise the broker makes one `GET` to
    `<callback base_url>/api/heartbeat`, the same RomM origin the launch
    callback names, and reads `SYSTEM.VERSION` from the answer. The answer is
@@ -53,9 +54,10 @@ is this?" once per game launch (an activate, or the swap-in of a
    reports `development`), the version is `compat.NEWEST`, which compares
    above every real version and prints as `unknown`.
 
-Detection never fails a launch. A failed probe is cached for the same TTL, so
-a RomM that is down costs one probe per TTL and not one per launch, and is
-logged once per outage with the exception type and HTTP status only. The
+Detection never fails a launch. A failed probe is cached for
+`BROKER_ROMM_PROBE_RETRY` seconds (default `30`), so a RomM that is down is
+not asked on every launch and one that was still starting is asked again
+soon. An outage is logged once per outage with the exception type and HTTP status only. The
 exception text is left out on purpose: httpx writes the full request URL into
 it, credentials included.
 

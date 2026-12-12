@@ -223,15 +223,18 @@ async def romm_version(base_url: str, header: Optional[str] = None) -> Version:
         base_url: The RomM origin, as given in the launch callback. Its
             heartbeat is asked when there is no header.
         header: The version RomM sent with the request, when it sent one.
-            Used as is, without asking.
+            Used without asking when it reads as a version.
 
     Returns:
         The version, or `NEWEST` when it could not be learned. A heartbeat
-        answer, good or bad, is kept for `ROMM_PROBE_TTL` seconds, so a RomM
-        that is down costs one probe per TTL and not one per launch.
+        answer is kept for `ROMM_PROBE_TTL` seconds and a failed probe for
+        `ROMM_PROBE_RETRY`, so a RomM that is down is not asked on every
+        launch and one that was still starting is asked again soon.
     """
-    if header is not None and header.strip():
-        return parse(header)
+    if header is not None:
+        sent = parse(header)
+        if sent is not NEWEST:
+            return sent
 
     base = base_url.rstrip("/")
     now = time.monotonic()
@@ -239,12 +242,14 @@ async def romm_version(base_url: str, header: Optional[str] = None) -> Version:
     if cached is not None and now < cached[0]:
         return cached[1]
 
+    keep = settings.ROMM_PROBE_TTL
     try:
         version = parse(await _probe(base))
     except Exception as exc:
         # Everything, not just the errors `_probe` names: a failure here must
-        # cost one probe per TTL, never a launch.
+        # cost a probe, never a launch.
         version = NEWEST
+        keep = settings.ROMM_PROBE_RETRY
         if base not in _unreachable:
             _unreachable.add(base)
             # The exception's own text is left out: httpx writes the full
@@ -252,7 +257,7 @@ async def romm_version(base_url: str, header: Optional[str] = None) -> Version:
             status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
             log.warning(
                 "version probe: could not read the RomM version from %s (%s%s), "
-                "treating it as current",
+                "reporting it as unknown and gating nothing",
                 _loggable(base),
                 type(exc).__name__,
                 f" {status}" if status is not None else "",
@@ -261,5 +266,9 @@ async def romm_version(base_url: str, header: Optional[str] = None) -> Version:
         _unreachable.discard(base)
         log.debug("version probe: %s reports %s", _loggable(base), version)
 
-    _cache[base] = (now + settings.ROMM_PROBE_TTL, version)
+    # Keys come from the launch callback, so origins no longer in use must
+    # not stay for the life of the process.
+    for stale in [key for key, (expires, _) in _cache.items() if expires <= now]:
+        del _cache[stale]
+    _cache[base] = (now + keep, version)
     return version

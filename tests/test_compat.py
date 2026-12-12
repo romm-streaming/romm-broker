@@ -423,3 +423,64 @@ async def test_a_romm_that_trickles_its_answer_is_cut_off_at_the_timeout(
 
     assert version is compat.NEWEST
     assert time.monotonic() - started < 5
+
+
+async def test_a_failed_probe_is_asked_again_sooner_than_a_good_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A RomM that was still starting is not read as newest for the whole TTL.
+
+    Args:
+        monkeypatch: The test's monkeypatch.
+    """
+    now = [1000.0]
+    monkeypatch.setattr(compat.time, "monotonic", lambda: now[0])
+    answers: list[Handler] = [_refused, _heartbeat("5.4.1"), _heartbeat("9.9.9")]
+    seen = _serve(monkeypatch, lambda request: answers[len(seen) - 1](request))
+
+    assert await compat.romm_version(BASE) is NEWEST
+    now[0] += settings.ROMM_PROBE_RETRY - 1
+    assert await compat.romm_version(BASE) is NEWEST
+    assert len(seen) == 1
+
+    now[0] += 2
+    assert await compat.romm_version(BASE) == parse("5.4.1")
+    now[0] += settings.ROMM_PROBE_RETRY + 1
+    assert await compat.romm_version(BASE) == parse("5.4.1")
+    assert len(seen) == 2
+
+
+async def test_expired_answers_are_dropped_when_a_new_one_is_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cache is keyed by callback origin, so stale origins must not pile up.
+
+    Args:
+        monkeypatch: The test's monkeypatch.
+    """
+    now = [1000.0]
+    monkeypatch.setattr(compat.time, "monotonic", lambda: now[0])
+    _serve(monkeypatch, _heartbeat("5.4.1"))
+
+    await compat.romm_version("http://one.test")
+    await compat.romm_version("http://two.test")
+    now[0] += settings.ROMM_PROBE_TTL + 1
+    await compat.romm_version("http://three.test")
+
+    assert set(compat._cache) == {"http://three.test"}
+
+
+@pytest.mark.parametrize("header", ["latest", "5.4", "v", "development"])
+async def test_a_header_that_is_not_a_version_falls_back_to_the_heartbeat(
+    monkeypatch: pytest.MonkeyPatch, header: str
+) -> None:
+    """A header the broker cannot read must not switch every workaround off.
+
+    Args:
+        monkeypatch: The test's monkeypatch.
+        header: The unreadable value RomM sent.
+    """
+    seen = _serve(monkeypatch, _heartbeat("5.4.1"))
+
+    assert await compat.romm_version(BASE, header) == parse("5.4.1")
+    assert len(seen) == 1
