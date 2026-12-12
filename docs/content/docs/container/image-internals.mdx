@@ -223,13 +223,19 @@ do its job it logs a warning and the boot carries on:
 | --- | --- |
 | `init-eden-legacy` | With `EDEN_LEGACY=true`, swaps the bundled Eden for upstream's legacy AppImage of the same version, kept extracted under `/config`. Does nothing otherwise. |
 | `init-xemu-legacy` | With `XEMU_LEGACY=true`, swaps the bundled xemu for the baseline x86-64 build from the xemu maintainer's Ubuntu PPA, kept unpacked under `/config`. Does nothing otherwise. |
-| `init-supermodel` | Creates `Config`, `NVRAM` and `Saves` under Supermodel's data root (`$XDG_DATA_HOME/supermodel`, or `~/.local/share/supermodel` when that is unset), copies a default `Supermodel.ini` into `Config`, and links `Config/Games.xml`, `Config/Music.xml` and `Assets` from `/opt/supermodel`. A copy you already have is kept. |
+| `init-supermodel` | Creates `Config`, `NVRAM` and `Saves` under Supermodel's data root (`$XDG_DATA_HOME/supermodel` when that is an absolute path, otherwise `/config/.local/share/supermodel`), copies a default `Supermodel.ini` into `Config`, and links `Config/Games.xml`, `Config/Music.xml` and `Assets` from `/opt/supermodel`. A copy you already have is kept. |
 
 If a legacy build cannot be downloaded, the unit uses one fetched on an
 earlier start, even if it is older than the bundled build, or keeps the
 bundled build when there is none. `init-xemu-legacy` also keeps the bundled
 build when the PPA build needs a library the image lacks. Both switches are
 listed under [Parameters](/docs/container#parameters).
+
+The image's one other unit is `svc-shadps4-nofuse`, a service that starts
+after `init-services` and runs as `abc`. AppImages need FUSE and the container
+has none, so every five seconds it looks in the shadPS4 launcher's versions
+folder and unpacks any newly downloaded build, leaving the bare binary under
+the AppImage's name.
 
 ## nginx layout
 
