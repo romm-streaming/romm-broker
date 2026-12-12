@@ -22,6 +22,7 @@ from .retroarch import Retroarch
 from .rpcs3 import Rpcs3
 from .scummvm import Scummvm
 from .shadps4 import Shadps4
+from .supermodel import Supermodel
 from .xbased import Xbased
 from .xemu import Xemu
 from .xenia import Xenia
@@ -31,6 +32,7 @@ REGISTRY: dict[str, type[Emulator]] = {
     "duckstation": Duckstation,
     "dolphin": Dolphin,
     "flycast": Flycast,
+    "supermodel": Supermodel,
     "cemu": Cemu,
     "azahar": Azahar,
     "eden": Eden,
