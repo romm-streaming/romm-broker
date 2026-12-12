@@ -25,15 +25,24 @@ curl -X POST "http://localhost:3000/streaming/api/session/swap-out?slot=0" \
   -H 'X-Broker-Secret: <shared secret>'
 ```
 
-The broker saves a state first, with the game still running. If that state
-doesn't save, nothing else happens: the answer is `502`, the game keeps
-running and the room is unchanged. Only once the state is confirmed does the
-broker stop the emulator, dump the save files and upload the archive, the
-same way [exit](/docs/api/exit) does. The upload is filed under the outgoing
-game (see [Game ids](#game-ids)).
+When the emulator keeps a state (`swap_keeps_state` on the
+[status](/docs/api/status) route), the broker saves one first, with the game
+still running. If that state doesn't save, nothing else happens: the answer
+is `502`, the game keeps running and the room is unchanged. Only once the
+state is confirmed does the broker stop the emulator, dump the save files and
+upload the archive, the same way [exit](/docs/api/exit) does. The upload is
+filed under the outgoing game (see [Game ids](#game-ids)).
 
-The answer is the exit report with `"status": "swapped_out"` and
-`"phase": "swapping"`. The session is now between two games: `status`
+Any other emulator is swapped out without a state: the room still sees the
+`saving` step, then the game is stopped, dumped and uploaded as on an exit
+with no slot. The game starts fresh next time; its in-game saves ride the
+archive. A save dump that fails is reported in the answer, not raised, as on
+exit.
+
+The answer is the exit report with `"status": "swapped_out"`,
+`"phase": "swapping"` and `"state_kept"`, whether a state of the outgoing
+game was kept (on a stateless swap-out, only when the emulator wrote its own
+resume state on the way out). The session is now between two games: `status`
 reports `"phase": "swapping"` and no game. The swapped-out game's state stays
 readable on `GET /api/session/state-file` until the next game launches, so
 RomM can file it in the library.
@@ -41,9 +50,8 @@ RomM can file it in the library.
 | Answer | Meaning |
 | --- | --- |
 | `200` | Saved, stopped, archived. The room is waiting for `swap-in`. |
-| `400` | The running emulator can't take part in a game swap (`supports_game_swap` is off). |
 | `409` | No session, a swap already in progress, the emulator isn't running, or another session operation is running. |
-| `502` | The state didn't save. The current game keeps running. |
+| `502` | The state didn't save on an emulator that keeps one. The current game keeps running. |
 
 ## Swap in
 
@@ -126,8 +134,10 @@ after the first also sends `room_id`. Exit and swap-out reports and
 
 ## Which emulators can swap
 
-`supports_game_swap` on the [status](/docs/api/status) route says whether the
-running game can be swapped out. It's on for RetroArch (on every core that
-saves states) and PCSX2, with their live save-integrity check still pending,
-and off for every other emulator. See the [support matrix](/docs/emulators).
-RomM shows its picker disabled, with a reason, when it's off.
+Every game can be swapped out, so `supports_game_swap` on the
+[status](/docs/api/status) route is true for every running game.
+`swap_keeps_state` says whether the swap saves a state first: on for
+RetroArch (on every core that saves states) and PCSX2, with their live
+save-integrity check still pending, and off for every other emulator. See the
+[support matrix](/docs/emulators). [Capabilities](/docs/api/status#capabilities)
+gives the same flag for a game that isn't running yet.
