@@ -350,6 +350,11 @@ ENV TITLE="Webstation" \
     SUBFOLDER="/streaming/" \
     DOOMWADDIR="/config"
 
+# ES-DE is pinned, not looked up: its package host has no listing to query.
+# The digest guards against a replaced file. Bump both ARGs together.
+ARG ESDE_VERSION=3.5.0
+ARG ESDE_SHA256=abc2999a12385f85775bd3f986fa891c76b69df3791f7c12e4c783cf3c3630f5
+
 RUN --mount=type=secret,id=github_token --mount=type=bind,source=docker/scripts/gh-api.sh,target=/gh-api \
   mkdir -p /usr/share/webstation/versions.d && \
   echo "**** add icon ****" && \
@@ -617,10 +622,11 @@ RUN --mount=type=secret,id=github_token --mount=type=bind,source=docker/scripts/
     /usr/bin/xemu && \
  echo "**** install esde ****" && \
   mkdir /tmp/esde && \
-  echo "https://gitlab.com/es-de/emulationstation-de/-/package_files/288156961/download" > /usr/share/webstation/versions.d/es-de && \
-  curl -o \
+  echo "${ESDE_VERSION} sha256:${ESDE_SHA256}" > /usr/share/webstation/versions.d/es-de && \
+  curl -fo \
     /tmp/esde/esde.app -L \
-    "https://gitlab.com/es-de/emulationstation-de/-/package_files/288156961/download" && \
+    "https://packages.es-de.org/release/${ESDE_VERSION}/ES-DE_x64.AppImage" && \
+  echo "${ESDE_SHA256}  /tmp/esde/esde.app" | sha256sum -c - && \
   cd /tmp/esde && \
   chmod +x esde.app && \
   ./esde.app --appimage-extract && \
