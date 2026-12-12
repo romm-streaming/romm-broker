@@ -1,0 +1,21 @@
+{
+  "name": "Exit the session, saving a state",
+  "source": "backend/handler/streaming/webstation.py:499 (exit_session); callers commands.py:81 (save_and_exit), commands.py:203 (stop, save=True)",
+  "method": "POST",
+  "path": "/streaming/api/session/exit",
+  "headers": {
+    "X-Broker-Secret": "{secret}"
+  },
+  "query": {
+    "slot": "0"
+  },
+  "reads": {
+    "state_saved": "bool?",
+    "state_slot": "int?"
+  },
+  "accepts_status": [
+    200
+  ],
+  "needs_session": true,
+  "notes": "POST with no body (so no Content-Type/Content-Length from RomM). Authenticated by X-Broker-Secret only; RomM sends no `token`. stop() always sends slot=0; save-and-exit sends the player's slot (0 by default, else a validated slot such as 10). `state_saved` truthy means a state was captured; `state_slot` is used only when it is an int (else the requested slot stands), and RomM then pulls state-file for that slot AFTER this call returns. Any dict reply marks the exit as settled; any error returns None and is swallowed. Timeout is STREAMING_SAVE_TIMEOUT. Path carries RomM's default webstation subfolder '/streaming' (config `subfolder`, protocol.py:149-168); it matches the broker's default SUBFOLDER/PREFIX. X-Broker-Secret is only sent when a broker_secret is configured. Sent with stdlib urllib, which also adds Host, User-Agent, Accept-Encoding: identity and Connection: close."
+}

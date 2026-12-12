@@ -1,0 +1,25 @@
+{
+  "name": "Swap the mounted disc",
+  "source": "backend/handler/streaming/commands.py:172 (swap_disc); callers endpoints/streaming.py:1542, states.py:852",
+  "method": "POST",
+  "path": "/streaming/api/session/swap-disc",
+  "headers": {
+    "X-Broker-Secret": "{secret}",
+    "Content-Type": "application/json",
+    "Content-Length": "{content_length}"
+  },
+  "json": {
+    "path": "{rom_path}"
+  },
+  "reads": {
+    "status": "str"
+  },
+  "expect_values": {
+    "status": "ok"
+  },
+  "accepts_status": [
+    200
+  ],
+  "needs_session": true,
+  "notes": "NOT sent for SNES: only for platforms in RomM's _DISC_SWAP_PLATFORMS on a webstation container, with a multi-disc rom. `path` is f'{library_path}/{rom_file.full_path}' of the target disc file. Success is exactly body.status == 'ok'; anything else is a 502 to the player. Depends on emulator state (running disc-based game). Timeout 120s. Path carries RomM's default webstation subfolder '/streaming' (config `subfolder`, protocol.py:149-168); it matches the broker's default SUBFOLDER/PREFIX. X-Broker-Secret is only sent when a broker_secret is configured. Sent with stdlib urllib, which also adds Host, User-Agent, Accept-Encoding: identity and Connection: close."
+}

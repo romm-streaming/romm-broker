@@ -1,0 +1,28 @@
+{
+  "name": "Import spec discovery (what the emulator accepts as a declared import)",
+  "source": "backend/handler/streaming/webstation.py:159 (require_import_spec); callers endpoints/streaming.py:391,990, saves.py:357,574,604, states.py:163",
+  "method": "GET",
+  "path": "/streaming/api/session/import-spec",
+  "headers": {
+    "X-Broker-Secret": "{secret}"
+  },
+  "query": {
+    "emulator": "retroarch",
+    "platform": "snes"
+  },
+  "reads": {
+    "kinds": "list",
+    "state_channel": "str",
+    "state_slot": "int?"
+  },
+  "reads_nested": {
+    "kinds[].kind": "str"
+  },
+  "accepts_status": [
+    200,
+    404,
+    422
+  ],
+  "needs_session": false,
+  "notes": "Query is urlencode()d. `core=<name>` is added only when the platform config names a core, and `experimental_cores=1` only together with it. `kinds` must be a list of objects each with a str `kind`, and `state_channel` must be exactly one of 'archive', 'push', 'none', or the whole reply is discarded as unreadable; a non-int `state_slot` reads as None. RomM only uses kinds 'save' and 'state'. 404 = broker predates imports and 422 = emulator/core refused: both are cached as 'no imports' without raising. 5xx/429/unreachable fall back to a cached last answer or raise 503 to the player; other 4xx read as 'no imports'. Reply is cached 30s per container/emulator/platform/core. Path carries RomM's default webstation subfolder '/streaming' (config `subfolder`, protocol.py:149-168); it matches the broker's default SUBFOLDER/PREFIX. X-Broker-Secret is only sent when a broker_secret is configured. Sent with stdlib urllib, which also adds Host, User-Agent, Accept-Encoding: identity and Connection: close."
+}

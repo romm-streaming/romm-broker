@@ -1,0 +1,27 @@
+{
+  "name": "Join a running multiplayer session",
+  "source": "backend/handler/streaming/webstation.py:472 (join); caller endpoints/streaming.py:1381",
+  "method": "POST",
+  "path": "/streaming/api/session/join",
+  "headers": {
+    "X-Broker-Secret": "{secret}",
+    "Content-Type": "application/json",
+    "Content-Length": "{content_length}"
+  },
+  "json": {
+    "user": {
+      "id": 2,
+      "username": "player2",
+      "display_name": "player2"
+    },
+    "permission": "participant"
+  },
+  "reads": {
+    "url": "str"
+  },
+  "accepts_status": [
+    200
+  ],
+  "needs_session": true,
+  "notes": "permission is always the literal 'participant'. `url` is read with .get(..., '') but an empty/absent value is surfaced to the player as 502 'The session refused the join', so it is required for success. Best-effort transport: any broker error returns None (same 502). Path carries RomM's default webstation subfolder '/streaming' (config `subfolder`, protocol.py:149-168); it matches the broker's default SUBFOLDER/PREFIX. X-Broker-Secret is only sent when a broker_secret is configured. Sent with stdlib urllib, which also adds Host, User-Agent, Accept-Encoding: identity and Connection: close."
+}
