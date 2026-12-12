@@ -1,4 +1,15 @@
 name: release
+# The run that merges release-please's pull request is the one that builds
+# and publishes the stable image, so it is named for that; every other push
+# only refreshes the release pull request. A run name is fixed before any job
+# starts, so it goes by the commit message (a merge commit names the
+# release-please branch, a squash keeps the pull request title) and cannot
+# carry the version.
+run-name: >-
+  ${{ (contains(github.event.head_commit.message, 'release-please--branches--')
+  || startsWith(github.event.head_commit.message, 'chore(master): release '))
+  && format('image stable (release) {0}', github.sha)
+  || format('release-please {0}', github.sha) }}
 
 on:
   push:
