@@ -20,10 +20,9 @@
 # Nothing in the source is patched. DuckStation is CC-BY-NC-ND-4.0, which does
 # not allow modified builds to be distributed, and that includes the modal an
 # unofficial build shows at startup: warnAboutUnofficialBuild()
-# (src/duckstation-qt/autoupdaterdialog.cpp) stays, and is silenced the way upstream
-# intends for a local build -- the install lives under /home (their rule for
-# developer builds) and the "do not show again" setting is seeded at boot by
-# root/etc/s6-overlay/s6-rc.d/init-duckstation-warning.
+# (src/duckstation-qt/autoupdaterdialog.cpp) stays, and the image does not
+# answer it for the user. The install lives under /home because that is the
+# only place upstream honours the dialog's own "Do not show again" box.
 set -euo pipefail
 
 version=${1:?a v0.1-* tag}

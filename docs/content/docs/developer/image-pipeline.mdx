@@ -157,8 +157,9 @@ and never start a container. It starts a container with a known
   the broker launches it, and must reach its emulator thread: four threads
   means it is parked in a startup dialog, which is what an official build
   does when it refuses to run from an extracted tree. The install must sit
-  under `/home`, where upstream lets its unofficial-build warning be
-  silenced, and a fresh `/config` must already carry that confirmation.
+  under `/home`, the only place upstream honours the "Do not show again"
+  box on its unofficial-build warning, and a fresh `/config` must not
+  arrive with that warning already answered.
 - **Legacy builds.** Without `EDEN_LEGACY` and `XEMU_LEGACY` the bundled
   Eden and xemu are left alone. A second container with both set swaps in
   the downloaded builds, keeps xemu's argv[0] as `/opt/xemu/AppRun` so the

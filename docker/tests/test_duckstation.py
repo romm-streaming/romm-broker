@@ -21,8 +21,8 @@ import pytest
 
 from conftest import Station
 
-# upstream's unofficial-build check only honours its own "do not show again"
-# setting when the install sits under /home, so that is where the tree lives
+# upstream's unofficial-build warning only honours its own "Do not show again"
+# box when the install sits under /home, so that is where the tree lives
 INSTALL = "/home/duckstation"
 LAUNCHER = "/usr/bin/duckstation-qt"
 BINARY = f"{INSTALL}/usr/bin/duckstation-qt"
@@ -73,26 +73,25 @@ def test_ships_the_project_license_and_source(station: Station) -> None:
     assert "github.com/stenzek/duckstation" in source and "commit" in source, source
 
 
-def test_unofficial_build_warning_is_already_confirmed(station: Station) -> None:
-    """A fresh /config must not stop at the unofficial-build modal.
-
-    warnAboutUnofficialBuild() blocks with its close button removed and its No
-    button disabled for ten seconds, which an unattended session cannot answer.
-    """
-    out = station.sh(f"cat {SETTINGS} 2>/dev/null")
-    assert "UnofficialBuildWarningConfirmed = true" in out, f"{SETTINGS}: {out}"
+def test_unofficial_build_warning_is_left_to_the_user(station: Station) -> None:
+    """A fresh /config must not arrive with upstream's unofficial-build warning already answered."""
+    out = station.sh(f"cat {SETTINGS} 2>/dev/null || true")
+    assert "UnofficialBuildWarningConfirmed" not in out, f"{SETTINGS}: {out}"
 
 
 def test_emulator_starts_without_a_rom(station: Station) -> None:
     """Launch it the way the broker does and expect an emulator, not a modal.
 
     The settings this seeds are what makes the run deterministic on a runner:
-    no GPU, so the software renderer, and the first-run wizard off. Without a
+    no GPU, so the software renderer, the first-run wizard off, and the
+    unofficial-build warning confirmed, since nobody is there to click it. Without a
     boot filename no -batch flag, and no game list scan, is allowed upstream.
     """
     station.sh("pkill -9 -x AppRun; pkill -9 -x duckstation-qt; true")
     station.sh(
-        "printf '[Main]\\nSetupWizardIncomplete = false\\n\\n[GPU]\\nRenderer = Software\\n' >> "
+        f"mkdir -p $(dirname {SETTINGS}); "
+        "printf '[Main]\\nSetupWizardIncomplete = false\\n\\n[GPU]\\nRenderer = Software\\n\\n"
+        "[UI]\\nUnofficialBuildWarningConfirmed = true\\n' >> "
         f"{SETTINGS}; lsiown -R abc:abc /config/.local"
     )
     try:
