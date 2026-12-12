@@ -15,4 +15,4 @@ case "${XDG_DATA_HOME:-}" in
   *) data="${HOME}/.local/share/supermodel" ;;
 esac
 cd "${data}"
-SDL_VIDEODRIVER=wayland exec /opt/supermodel/supermodel "${args[@]}"
+SDL_VIDEODRIVER=wayland,x11 exec /opt/supermodel/supermodel "${args[@]}"

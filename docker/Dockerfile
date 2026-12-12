@@ -525,10 +525,12 @@ RUN --mount=type=secret,id=github_token --mount=type=bind,source=docker/scripts/
     /opt/flycast/AppRun \
     /usr/bin/flycast && \
   echo "**** install supermodel ****" && \
-  SUPERMODEL_URL=$(/gh-api "repos/trzy/Supermodel/releases/latest" \
-    | jq -er 'first(.assets[] | select(.name | endswith("-linux.tar.gz")) | .browser_download_url)') && \
+  SUPERMODEL_ASSET=$(/gh-api "repos/trzy/Supermodel/releases/latest" \
+    | jq -er 'first(.assets[] | select(.name | endswith("-linux.tar.gz")) | "\(.digest | select(startswith("sha256:")) | ltrimstr("sha256:")) \(.browser_download_url)")') && \
+  SUPERMODEL_URL="${SUPERMODEL_ASSET#* }" && \
   echo "${SUPERMODEL_URL}" > /usr/share/webstation/versions.d/supermodel && \
   curl -fsSL "${SUPERMODEL_URL}" -o /tmp/supermodel.tar.gz && \
+  echo "${SUPERMODEL_ASSET%% *}  /tmp/supermodel.tar.gz" | sha256sum -c - && \
   mkdir -p /opt/supermodel && \
   tar -xzf /tmp/supermodel.tar.gz --no-same-owner --strip-components=1 -C /opt/supermodel && \
   test -x /opt/supermodel/supermodel && \

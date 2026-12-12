@@ -36,7 +36,7 @@ def test_wrapper_runs_from_data_dir_with_absolute_rom(tmp_path: Path, xdg: str) 
         str(tmp_path / "eca.zip"),
         "-fullscreen",
         "/roms/scud.zip",
-        "wayland",
+        "wayland,x11",
     ]
 
 
