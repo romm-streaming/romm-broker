@@ -149,7 +149,10 @@ jobs:
             # of overwriting the image release builds read.
             recipe=$({
               awk -v n="${name}" '/^FROM / { on = ($0 ~ (" AS " n "-(build|out)$")) } on' docker/Dockerfile
-              cat docker/scripts/gh-api.sh docker/scripts/emulator-version.sh docker/scripts/lichii-release.sh docker/scripts/lichii-install.sh docker/scripts/duckstation-build.sh
+              cat docker/scripts/gh-api.sh docker/scripts/emulator-version.sh docker/scripts/lichii-release.sh docker/scripts/lichii-install.sh
+              # Only DuckStation's stage mounts this one; hashing it for the
+              # others would recompile them all whenever it changes.
+              if [ "${name}" = duckstation ]; then cat docker/scripts/duckstation-build.sh; fi
             } | sha256sum | cut -c1-8)
             image="${repo}:${name}-$(printf '%s' "${version}" | tr -c 'A-Za-z0-9_.-' '-')-${recipe}"
             echo "${name}=${image}" >> "$GITHUB_OUTPUT"
