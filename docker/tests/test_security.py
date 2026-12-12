@@ -10,6 +10,7 @@ import time
 import uuid
 
 import pytest
+
 from conftest import STARTUP_TIMEOUT, Station, start_container, stop_container, wait_for_health
 
 # selkies 2.3.0 runs the window manager in process, so there is no separate WM

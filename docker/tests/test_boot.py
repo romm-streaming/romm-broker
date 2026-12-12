@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import json
+import os
 import re
 import shlex
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
+
 from conftest import Station
 
 # Services the romm overlay and the selkies base must both bring up. If one of
@@ -173,7 +179,7 @@ def test_broker_package_installed(station: Station) -> None:
     assert re.fullmatch(r"\d+\.\d+\.\d+", out.strip()), f"unexpected broker version {out!r}"
 
 
-# Built in their own images and cached by upstream version (build.yml), so
+# Built in their own images and cached by upstream version (image.yml), so
 # they can be older than the runtime image they are copied into. A library
 # the base dropped or bumped a soname on shows up here, not at launch.
 COMPILED_EMULATORS = ("/usr/local/bin/dolphin-emu", "/usr/bin/eden", "/usr/bin/Cemu")
@@ -190,7 +196,7 @@ def test_compiled_emulator_links(station: Station, binary: str) -> None:
 def test_lichii_installed(station: Station) -> None:
     """Lichii is unpacked under /opt/lichii, recorded, and links.
 
-    The version entry is what moves package_versions.txt, and with it the
+    The version entry is what moves the package hash, and with it the
     published tag, when a new Lichii release lands. The wrapper only execs
     AppRun, so the binary behind it is checked with ldd instead of launched:
     the tarball bundles Qt and most libraries but takes libGL, libusb and
@@ -224,3 +230,52 @@ def test_xbased_installed(station: Station) -> None:
     assert r.returncode == 0, f"ldd xbased failed: {r.stdout}{r.stderr}"
     unresolved = [line.strip() for line in r.stdout.splitlines() if "not found" in line]
     assert not unresolved, f"xbased has unresolved libraries: {unresolved}"
+
+
+def _broker_source_digest_script() -> str:
+    """Python that prints one sha256 over the broker package under the cwd.
+
+    Only the file types the package installs (pyproject's package-data), so
+    the checkout and site-packages are comparable.
+    """
+    return (
+        "import hashlib, pathlib; h = hashlib.sha256(); "
+        "[h.update(p.as_posix().encode() + b'\\0' + p.read_bytes()) "
+        "for p in sorted(pathlib.Path('webstation_broker').rglob('*')) "
+        "if p.is_file() and p.suffix in ('.py', '.json', '.zip')]; print(h.hexdigest())"
+    )
+
+
+def test_broker_ref_recorded(station: Station) -> None:
+    """The image names the broker it carries, and the label and the manifest agree."""
+    inspect = subprocess.run(
+        ["docker", "image", "inspect", station.image, "--format", "{{json .Config.Labels}}"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    label = json.loads(inspect.stdout)["io.romm-streaming.webstation.broker-ref"]
+    assert label
+    assert station.sh("cat /usr/share/webstation/versions.d/romm-broker").strip() == label
+
+
+@pytest.mark.skipif(
+    os.environ.get("WEBSTATION_SAME_CHECKOUT") != "1",
+    reason="only meaningful for an image built from this checkout; set WEBSTATION_SAME_CHECKOUT=1",
+)
+def test_broker_matches_this_checkout(station: Station) -> None:
+    """The broker installed in the image is, file for file, the one in this checkout.
+
+    The image installs the broker from its build context. A version number
+    cannot prove that, since every commit between two releases shares one, so
+    this compares the package's contents.
+    """
+    script = _broker_source_digest_script()
+    repo = Path(__file__).parents[2]
+    here = subprocess.run(
+        [sys.executable, "-c", script], cwd=repo, capture_output=True, text=True, check=True
+    ).stdout.strip()
+    locate = "import webstation_broker, pathlib; print(pathlib.Path(webstation_broker.__file__).parents[1])"
+    site = station.sh(f"python3 -c {shlex.quote(locate)}").strip()
+    there = station.sh(f"cd {shlex.quote(site)} && python3 -c {shlex.quote(script)}").strip()
+    assert there == here

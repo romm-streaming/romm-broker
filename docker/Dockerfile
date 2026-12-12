@@ -11,15 +11,15 @@ ARG LICHII_IMAGE=lichii-out
 FROM ghcr.io/linuxserver/baseimage-selkies:ubunturesolute AS lichii-build
 
 # Lichii follows its latest GitHub release like the other emulators, with
-# guards in ci/scripts/lichii-release.sh: no drafts or prereleases, at least
+# guards in docker/scripts/lichii-release.sh: no drafts or prereleases, at least
 # a day old, and the tarball must match the sha256 digest GitHub lists for the
 # asset. LICHII_VERSION set to a known-good tag skips the lookup.
 ARG LICHII_VERSION
 RUN --mount=type=secret,id=github_token \
-  --mount=type=bind,source=ci/scripts/gh-api.sh,target=/ci/gh-api.sh \
-  --mount=type=bind,source=ci/scripts/emulator-version.sh,target=/ci/emulator-version.sh \
-  --mount=type=bind,source=ci/scripts/lichii-release.sh,target=/ci/lichii-release.sh \
-  --mount=type=bind,source=ci/scripts/lichii-install.sh,target=/ci/lichii-install.sh \
+  --mount=type=bind,source=docker/scripts/gh-api.sh,target=/ci/gh-api.sh \
+  --mount=type=bind,source=docker/scripts/emulator-version.sh,target=/ci/emulator-version.sh \
+  --mount=type=bind,source=docker/scripts/lichii-release.sh,target=/ci/lichii-release.sh \
+  --mount=type=bind,source=docker/scripts/lichii-install.sh,target=/ci/lichii-install.sh \
   echo "**** install lichii ****" && \
   LICHII_VERSION=${LICHII_VERSION:-$(/ci/emulator-version.sh lichii)} && \
   LICHII_RELEASE=$(/ci/lichii-release.sh "${LICHII_VERSION}") && \
@@ -96,8 +96,8 @@ RUN \
 
 ARG DOLPHIN_VERSION
 RUN --mount=type=secret,id=github_token \
-  --mount=type=bind,source=ci/scripts/gh-api.sh,target=/ci/gh-api.sh \
-  --mount=type=bind,source=ci/scripts/emulator-version.sh,target=/ci/emulator-version.sh \
+  --mount=type=bind,source=docker/scripts/gh-api.sh,target=/ci/gh-api.sh \
+  --mount=type=bind,source=docker/scripts/emulator-version.sh,target=/ci/emulator-version.sh \
   echo "**** build dolphin ****" && \
   DOLPHIN_VERSION=${DOLPHIN_VERSION:-$(/ci/emulator-version.sh dolphin)} && \
   mkdir /root-out && \
@@ -183,7 +183,7 @@ RUN \
     zlib1g-dev
 
 ARG EDEN_VERSION
-RUN --mount=type=bind,source=ci/scripts/emulator-version.sh,target=/ci/emulator-version.sh \
+RUN --mount=type=bind,source=docker/scripts/emulator-version.sh,target=/ci/emulator-version.sh \
   echo "**** build eden ****" && \
   mkdir -p /root-out/usr/bin && \
   mkdir -p /root-out/usr/share/icons/hicolor/scalable/apps/ && \
@@ -269,8 +269,8 @@ RUN \
 
 ARG CEMU_VERSION
 RUN --mount=type=secret,id=github_token \
-  --mount=type=bind,source=ci/scripts/gh-api.sh,target=/ci/gh-api.sh \
-  --mount=type=bind,source=ci/scripts/emulator-version.sh,target=/ci/emulator-version.sh \
+  --mount=type=bind,source=docker/scripts/gh-api.sh,target=/ci/gh-api.sh \
+  --mount=type=bind,source=docker/scripts/emulator-version.sh,target=/ci/emulator-version.sh \
   echo "**** build cemu ****" && \
   CEMU_VERSION=${CEMU_VERSION:-$(/ci/emulator-version.sh cemu)} && \
   mkdir -p /root-out/usr/bin && \
@@ -343,21 +343,6 @@ FROM ${LICHII_IMAGE} AS lichii
 # runtime stage
 FROM ghcr.io/linuxserver/baseimage-selkies:ubunturesolute
 
-# set version label
-ARG BUILD_DATE
-ARG VERSION
-ARG BROKER_RELEASE
-ARG VCS_REF
-LABEL build_version="romm-webstation version:- ${VERSION} Build-date:- ${BUILD_DATE}"
-LABEL maintainer="thelamer"
-LABEL org.opencontainers.image.title="romm-webstation"
-LABEL org.opencontainers.image.version="${VERSION}"
-LABEL org.opencontainers.image.revision="${VCS_REF}"
-LABEL org.opencontainers.image.created="${BUILD_DATE}"
-LABEL org.opencontainers.image.source="https://github.com/romm-streaming/romm-webstation"
-LABEL org.opencontainers.image.documentation="https://romm-streaming.github.io/romm-broker/"
-LABEL io.romm-streaming.webstation.broker-ref="${BROKER_RELEASE}"
-
 ENV TITLE="Webstation" \
     SELKIES_RATE_CONTROL_MODE=cbr \
     SELKIES_FRAMERATE="60,30-60" \
@@ -365,7 +350,7 @@ ENV TITLE="Webstation" \
     SUBFOLDER="/streaming/" \
     DOOMWADDIR="/config"
 
-RUN --mount=type=secret,id=github_token --mount=type=bind,source=ci/scripts/gh-api.sh,target=/gh-api \
+RUN --mount=type=secret,id=github_token --mount=type=bind,source=docker/scripts/gh-api.sh,target=/gh-api \
   mkdir -p /usr/share/webstation/versions.d && \
   echo "**** add icon ****" && \
   curl -o \
@@ -687,31 +672,6 @@ RUN --mount=type=secret,id=github_token --mount=type=bind,source=ci/scripts/gh-a
     /usr/local/bin/ && \
   chmod +x \
     /usr/local/bin/flips && \
-  echo "**** install broker ****" && \
-  mkdir -p /tmp/broker && \
-  if [ -z ${BROKER_RELEASE+x} ]; then \
-    BROKER_RELEASE=$(/gh-api "repos/romm-streaming/romm-broker/releases/latest" \
-    | jq -er '.tag_name'); \
-  fi && \
-  echo "${BROKER_RELEASE}" > /usr/share/webstation/versions.d/romm-broker && \
-  curl -o \
-    /tmp/broker.tar.gz -L \
-    "https://github.com/romm-streaming/romm-broker/archive/${BROKER_RELEASE}.tar.gz" && \
-  tar xf \
-    /tmp/broker.tar.gz -C \
-    /tmp/broker/ --strip-components=1 && \
-  echo "opentelemetry-api<1.46" > /tmp/broker-constraints.txt && \
-  pip install -c /tmp/broker-constraints.txt /tmp/broker --break-system-packages && \
-  cd /tmp/broker/frontend && \
-  npm install && \
-  SUBFOLDER=/streaming/ npm run build && \
-  mkdir -p /usr/share/webstation-broker && \
-  cp -r dist /usr/share/webstation-broker/www && \
-  printf '%s\n' \
-    "Image:        romm-webstation ${VERSION}" \
-    "romm-broker:  ${BROKER_RELEASE}" \
-    "Build date:   ${BUILD_DATE}" \
-    > /build_version && \
   echo "**** make extracted appimages readable by abc ****" && \
   chmod -R a+rX /opt && \
   echo "**** cleanup ****" && \
@@ -730,13 +690,56 @@ RUN --mount=type=secret,id=github_token --mount=type=bind,source=ci/scripts/gh-a
     /var/lib/apt/lists/* \
     /var/tmp/* 
 
+# Declared after the emulator layer so a new version or build date does not
+# invalidate it.
+ARG BUILD_DATE
+ARG VERSION=local
+ARG VCS_REF
+LABEL build_version="romm-webstation version:- ${VERSION} Build-date:- ${BUILD_DATE}"
+LABEL maintainer="thelamer"
+LABEL org.opencontainers.image.title="romm-webstation"
+LABEL org.opencontainers.image.version="${VERSION}"
+LABEL org.opencontainers.image.revision="${VCS_REF}"
+LABEL org.opencontainers.image.created="${BUILD_DATE}"
+LABEL org.opencontainers.image.source="https://github.com/romm-streaming/romm-broker"
+LABEL org.opencontainers.image.documentation="https://romm-streaming.github.io/romm-broker/"
+LABEL io.romm-streaming.webstation.broker-ref="${VERSION}"
+
+# The broker and the room frontend come from this repository, not a release
+# tarball, so the image always carries the commit it was built from. A layer
+# of its own: a broker change does not reinstall the emulators above.
+RUN --mount=type=bind,source=pyproject.toml,target=/src/pyproject.toml \
+  --mount=type=bind,source=webstation_broker,target=/src/webstation_broker \
+  --mount=type=bind,source=frontend,target=/src/frontend \
+  echo "**** install broker ****" && \
+  mkdir -p /tmp/broker && \
+  cp -r /src/. /tmp/broker/ && \
+  echo "${VERSION}" > /usr/share/webstation/versions.d/romm-broker && \
+  echo "opentelemetry-api<1.46" > /tmp/broker-constraints.txt && \
+  pip install -c /tmp/broker-constraints.txt /tmp/broker --break-system-packages && \
+  cd /tmp/broker/frontend && \
+  npm install && \
+  SUBFOLDER=/streaming/ npm run build && \
+  mkdir -p /usr/share/webstation-broker && \
+  cp -r dist /usr/share/webstation-broker/www && \
+  printf '%s\n' \
+    "Image:        romm-webstation ${VERSION}" \
+    "romm-broker:  ${VERSION}" \
+    "Build date:   ${BUILD_DATE}" \
+    > /build_version && \
+  echo "**** cleanup ****" && \
+  rm -rf \
+    /config/.cache \
+    /config/.npm \
+    /tmp/*
+
 # add local files and files from build stages
 COPY --from=cemu / /
 COPY --from=dolphin / /
 COPY --from=eden / /
 COPY --from=lichii / /
 COPY --from=xbased-out / /
-COPY /root /
+COPY docker/root /
 
 # ports and volumes
 EXPOSE 3001

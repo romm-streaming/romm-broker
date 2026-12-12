@@ -8,7 +8,7 @@ Environment knobs (all optional except the image):
 
   WEBSTATION_IMAGE            image reference to test (required)
   WEBSTATION_SECRET           BROKER_SECRET handed to the container (default ci-secret)
-  WEBSTATION_ARTIFACTS        where screenshots and logs land (default ci/artifacts)
+  WEBSTATION_ARTIFACTS        where screenshots and logs land (default docker/tests/artifacts)
   WEBSTATION_STARTUP_TIMEOUT  seconds to wait for /api/health (default 240)
   WEBSTATION_KEEP             set to 1 to leave the container running after the run
 """

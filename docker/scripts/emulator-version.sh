@@ -3,7 +3,7 @@
 #
 #   emulator-version.sh dolphin|eden|cemu|lichii
 #
-# build.yml runs this to name the cached emulator image before it builds
+# image.yml runs this to name the cached emulator image before it builds
 # anything; the Dockerfile runs it only when no version was passed in, which
 # is a plain local build. One lookup for both, so they cannot disagree.
 set -eu

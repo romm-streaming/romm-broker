@@ -29,10 +29,11 @@ ghcr.io/romm-streaming/romm-webstation
 | `dev` | The head of romm-broker's `master` branch, rebuilt on every change. |
 | `dev-<sha>-<pkg>` | Immutable. One exact build of that broker commit with that package set. |
 
-`<pkg>` is the first eight characters of the md5 of
-[`package_versions.txt`](package_versions.txt), a listing of every apt, pip
-and npm package in the image plus the version each emulator resolved to at
-build time. A weekly rebuild that changes nothing produces no new tag.
+`<pkg>` is the first eight characters of the md5 of the image's package
+listing: every apt, pip and npm package plus the version each emulator
+resolved to at build time. The listing is the `package_versions.txt` file in
+each build's `smoke-artifacts` download. A weekly rebuild that changes
+nothing produces no new tag.
 
 ## What is inside
 
@@ -150,100 +151,83 @@ browsers and one for the TV can run side by side with different values.
 
 ## How this image is built
 
-Everything runs on GitHub hosted runners under `.github/workflows/`. There
-are no self hosted builders and no personal access tokens to rotate: every
-workflow uses the repository's own `GITHUB_TOKEN`.
+The image lives in the broker's repository, under `docker/`, and installs the
+broker and the room frontend from the same checkout. One commit names both,
+so there is no broker release to wait for and no second repository to keep in
+step. Everything runs on GitHub hosted runners with the repository's own
+`GITHUB_TOKEN`.
+
+Until publishing moves here, the tags above are still produced by the
+workflows in the old `romm-webstation` repository. This repository builds
+and tests the image on pull requests and publishes nothing.
 
 ### The pipeline
 
-`build.yml` is the only workflow that touches the image, and it runs the
-same way whether a push to this repository, a broker release or commit, the
-weekly check or a pull request asked for it.
+`.github/workflows/image.yml` is the only workflow that touches the image.
 
 1. **Build** on one runner. The runner first reclaims disk with
-   `ci/scripts/free-disk.sh`, then builds the Dockerfile and pushes the
-   result to GHCR **by digest only**, with no tag. Nothing a user can pull
-   changes yet. Dolphin, Eden, Cemu and Lichii are the exception: each is
-   built once per upstream version into
-   `ghcr.io/romm-streaming/romm-webstation-emulators` and copied in from
+   `docker/scripts/free-disk.sh`, then builds `docker/Dockerfile` with the
+   repository root as context and pushes the result to GHCR **by digest
+   only**, with no tag. Nothing a user can pull changes yet. Dolphin, Eden,
+   Cemu and Lichii are the exception: each is built once per upstream version
+   into `ghcr.io/romm-streaming/romm-webstation-emulators` and copied in from
    there, so only a new emulator release pays for a compile.
 2. **Test** on a second runner. It pulls that digest, generates
    `package_versions.txt` for it with syft plus the in image versions
-   manifest, runs the smoke suite under `ci/` against a live container, and
-   runs a report only vulnerability scan on the SBOM. Screenshots, logs and
-   the package listing are uploaded as the `smoke-artifacts` download.
-3. **Publish** on a third runner, only if the tests passed. It points the real
-   tags at the tested digest with `docker buildx imagetools create`, which
-   is a manifest operation and uploads nothing. On stable builds it then
-   commits the new `package_versions.txt` to the default branch as the
-   `romm-streaming-ci` GitHub App, the only actor allowed past `main`'s
-   ruleset. `push.yml` ignores that file, so the commit does not rebuild
-   the image it describes. These commits also keep the repository active,
-   which stops GitHub disabling its scheduled workflows after 60 idle days.
+   manifest, runs the smoke suite under `docker/tests/` against a live
+   container, and runs a report only vulnerability scan on the SBOM.
+   Screenshots, logs and the package listing are uploaded as the
+   `smoke-artifacts` download.
+3. **Publish** on a third runner, only if the tests passed and the caller
+   asked for it. It points the real tags at the tested digest with
+   `docker buildx imagetools create`, which is a manifest operation and
+   uploads nothing.
 4. **Cleanup** deletes the untagged digest when a candidate passed its tests
-   but was deliberately not published: a dry run, a pull request, or a weekly
+   but was deliberately not published: a dry run, a pull request, or a
    rebuild that changed nothing. A candidate that **failed** its tests is left
    in place, untagged, so it can be pulled by digest and debugged; the test
    summary prints the command. Delete those by hand from the package's
    versions page once you are done with them.
 
-A stable build whose package hash matches what is already recorded is not
-published at all. That is how the weekly rebuild avoids churning tags when
-nothing moved.
-
-The publish job pushes directly to the default branch. If branch protection
-is turned on later it needs to allow the `github-actions[bot]` pushes, or the
-record step will fail while the tags have already moved.
+A stable build whose `vX.Y.Z-<pkg>` tag is already in the registry is not
+published again. That is how a rebuild avoids churning tags when nothing
+moved, and that tag is the only record of the hash: nothing is committed back
+to the repository.
 
 ### Triggers
 
 | Workflow | When | What |
 | --- | --- | --- |
-| `push.yml` | every push to `main` | Rebuilds and publishes both `latest` and `dev`, whether or not the package hash moved, because the Dockerfile or overlay changed. Documentation only changes and the bot's own `package_versions.txt` commits do not trigger it. |
-| `check-upstream.yml` | every fifteen minutes | Reads romm-broker's latest release and `master` head, compares each with the `broker-ref` label on `:latest` and `:dev`, and dispatches a build for whichever differs. Skips a channel that already has a build queued or running. |
-| `package-check.yml` | weekly, Sunday morning UTC | Dispatches a stable build of the current release so base image, apt and emulator updates get picked up. |
-| `pr.yml` | pull requests | Lints the shell, workflow and Python pieces, then runs the full build and smoke suite with publishing off. Fork PRs get the lint job only, because a fork's token cannot push the candidate for the test runner to pull; see [Fork pull requests](#fork-pull-requests). |
-| `build.yml` | by hand | `Actions > Build image > Run workflow`. Pick the channel, give a release tag or commit sha, and turn publish off for a dry run. |
+| `ci.yml` | pull requests | `image-lint` lints the shell, workflow and smoke suite pieces. `image` runs the full build and smoke suite with publishing off, when the pull request touches `docker/`, `webstation_broker/`, `frontend/`, `pyproject.toml` or the workflows. Fork PRs get the lint job only, because a fork's token cannot push the candidate for the test runner to pull; see [Fork pull requests](#fork-pull-requests). |
+| `image.yml` | by hand | `Actions > image > Run workflow`. Pick the channel and, for stable, give a release tag as the ref. Publish is off unless you turn it on. |
 
 ### Fork pull requests
 
-The `main` ruleset requires `lint` and `build / Test`. A fork PR only gets
-`lint`, so it cannot merge on its own. Running `build.yml` by hand does not
-fix that: it builds a branch of this repository (the default branch unless you
-pick another), not the PR, and reports a check named `Test`.
+A fork PR only gets the lint jobs; its `image / Test` check is skipped.
+Running `image.yml` by hand does not test it either: that builds a branch of
+this repository, not the PR.
 
 To run the full suite on the fork's exact commit, a maintainer copies that
 commit into a branch here and opens a draft PR from it. This is not a
-formality. An in-repo PR runs the workflow files, `ci/` scripts, `Dockerfile`
-and overlay from the PR's own commit, with `contents: write` and
-`packages: write`, so it can push to this repository and publish to GHCR.
-Read the whole fork diff, workflows and CI scripts included, before pushing
-it, and push the SHA you reviewed rather than whatever the fork head is now:
+formality. An in-repo PR runs the workflow files, `docker/scripts/`,
+`docker/Dockerfile` and overlay from the PR's own commit with
+`packages: write`, so it can push to GHCR. Read the whole fork diff,
+workflows and scripts included, before pushing it, and push the SHA you
+reviewed rather than whatever the fork head is now:
 
 ```sh
-gh pr view <n> -R romm-streaming/romm-webstation --json headRefOid
+gh pr view <n> -R romm-streaming/romm-broker --json headRefOid
 git fetch origin refs/pull/<n>/head
 git push origin <reviewed-sha>:refs/heads/fork-pr-<n>
-gh pr create -R romm-streaming/romm-webstation --draft --base main \
-  --head fork-pr-<n> --title "CI for #<n> (do not merge)" --body "Runs build / Test for #<n>."
+gh pr create -R romm-streaming/romm-broker --draft --base master \
+  --head fork-pr-<n> --title "ci: run image tests for #<n> (do not merge)" --body "Runs image / Test for #<n>."
 ```
 
-Check runs attach to the commit, so once `build / Test` passes on the draft
+Check runs attach to the commit, so once `image / Test` passes on the draft
 it also shows on the fork PR. Before merging, confirm the fork PR head is
 still `<reviewed-sha>` (`gh pr view <n> --json headRefOid`). If the fork has
-pushed again, or main moved and the PR had to be updated, review and push the
-new head the same way. Merge the fork PR, then close the draft and delete the
-`fork-pr-<n>` branch.
-
-Polling is what lets this repository live anywhere without a token from the
-broker repository. `check-upstream.yml` also accepts a `repository_dispatch`
-of type `broker-release` or `broker-push`, so romm-broker's own workflows
-can trigger it immediately later if that is ever wanted; the poll stays as
-the fallback.
-
-Every stable release gets built. For `master` the poll builds whatever HEAD
-is at the time it looks, so a burst of commits inside one window produces
-one dev image, and `dev` always ends up at the newest commit.
+pushed again, review and push the new head the same way. Merge the fork PR,
+then close the draft and delete the `fork-pr-<n>` branch.
 
 ### Runner disk
 
@@ -251,14 +235,14 @@ The image is about ten gigabytes uncompressed and the compiled emulators
 need several more during the build. A GitHub hosted runner guarantees about
 fourteen gigabytes free on its root disk, which is why the build and the
 tests run on separate runners and why every job starts with
-`ci/scripts/free-disk.sh`: it removes preinstalled toolchains nothing here
+`docker/scripts/free-disk.sh`: it removes preinstalled toolchains nothing here
 uses and, when the runner's second disk at `/mnt` has more room, moves
 docker's data root there. The script prints `df` before and after so each
 run log shows what it actually had to work with.
 
 ### Smoke tests
 
-`ci/` is a pytest suite that treats the image as a black box. It starts a
+`docker/tests/` is a pytest suite that treats the image as a black box. It starts a
 container with a known `BROKER_SECRET` and no GPU, exactly what a runner can
 offer, and checks:
 
@@ -292,43 +276,47 @@ offer, and checks:
 Run it against any image on a machine with docker:
 
 ```bash
-ci/run-local.sh ghcr.io/romm-streaming/romm-webstation:latest
-ci/run-local.sh romm-webstation:local -k desktop -v
-WEBSTATION_KEEP=1 ci/run-local.sh romm-webstation:local   # leave the container up afterwards
+docker/scripts/run-local.sh ghcr.io/romm-streaming/romm-webstation:latest
+docker/scripts/run-local.sh romm-webstation:local -k desktop -v
+WEBSTATION_KEEP=1 docker/scripts/run-local.sh romm-webstation:local   # leave the container up afterwards
 ```
 
-Screenshots and container logs land in `ci/artifacts/`. Adding a check means
+Screenshots and container logs land in `docker/tests/artifacts/`. Adding a check means
 adding a test file next to the others; anything importable from
 `conftest.py` gives you a running container, an HTTPS client with the
 secret, and `docker exec` inside it.
 
 ### Building locally
 
+From the repository root, which is the build context:
+
 ```bash
-docker build \
-  --build-arg BROKER_RELEASE=v0.10.0 \
-  --build-arg VERSION=v0.10.0 \
+docker build -f docker/Dockerfile \
+  --build-arg VERSION=local \
   --build-arg BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   -t romm-webstation:local .
-ci/scripts/package-versions.sh romm-webstation:local package_versions.txt
-ci/run-local.sh romm-webstation:local
+docker/scripts/run-local.sh romm-webstation:local
 ```
 
-`BROKER_RELEASE` takes a release tag or any commit sha from romm-broker. Left
-unset, the Dockerfile picks the latest release itself.
+The image carries the broker from your working tree, uncommitted changes
+included. `VERSION` is what it reports as its own and the broker's version.
+Without the `*_IMAGE` build arguments the build compiles Dolphin, Eden and
+Cemu, which takes hours; pass the cached images named in any recent `image`
+run summary to skip that, for example
+`--build-arg DOLPHIN_IMAGE=ghcr.io/romm-streaming/romm-webstation-emulators:dolphin-<version>-<recipe>`.
 
-## Repository layout
+## Layout
 
 ```
-Dockerfile               the image, single file, builder stages for Dolphin, Eden, Cemu and Lichii
-root/                    files layered over the base image: s6 services, nginx template,
+docker/Dockerfile        the image, single file, builder stages for Dolphin, Eden, Cemu and Lichii
+docker/root/             files layered over the base image: s6 services, nginx template,
                          emulator defaults, desktop launchers, the MOTD branding
-package_versions.txt     what the current :latest contains, committed by the pipeline
-ci/                      smoke tests and the scripts the workflows call
-.github/workflows/       build.yml, push.yml, check-upstream.yml, package-check.yml, pr.yml
+docker/tests/            smoke tests that boot the built image
+docker/scripts/          scripts the Dockerfile and the workflows call
+.github/workflows/       image.yml builds and tests; ci.yml calls it on pull requests
 ```
 
 ## License
 
-[GPL-3.0](LICENSE), carried over from docker-webstation. The broker itself is
-[AGPL-3.0](https://github.com/romm-streaming/romm-broker/blob/master/LICENSE).
+Everything under `docker/` is [GPL-3.0](LICENSE), carried over from
+docker-webstation. The broker itself is [AGPL-3.0](../LICENSE).

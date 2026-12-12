@@ -1,4 +1,4 @@
-# Lint settings for the smoke suite under ci/.
+# Lint settings for the smoke suite under docker/tests/.
 line-length = 110
 target-version = "py312"
 

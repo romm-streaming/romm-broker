@@ -11,7 +11,7 @@
 # carry the asset with a sha256 digest from GitHub; the Dockerfile checks the
 # download against it. A missing release, asset or digest exits non zero.
 #
-# GH_API and LICHII_NOW (epoch seconds) exist for ci/test_lichii_release.py.
+# GH_API and LICHII_NOW (epoch seconds) exist for docker/tests/test_lichii_release.py.
 set -eu
 
 here=$(dirname "$0")

@@ -13,8 +13,9 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import pytest
-from conftest import Station
 from PIL import Image, ImageStat
+
+from conftest import Station
 from test_auth import ws_probe
 
 STREAM_START_TIMEOUT = 90

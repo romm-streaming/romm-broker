@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-SCRIPTS = Path(__file__).parent / "scripts"
+SCRIPTS = Path(__file__).parent.parent / "scripts"
 ASSET = "lichii-linux-x86_64.tar.gz"
 NOW = datetime(2026, 11, 19, 12, 0, tzinfo=UTC)
 DIGEST = "a" * 64

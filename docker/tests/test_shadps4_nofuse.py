@@ -13,6 +13,7 @@ import time
 import uuid
 
 import pytest
+
 from conftest import Station
 
 VERSIONS = "/config/.local/share/shadPS4QtLauncher/versions"

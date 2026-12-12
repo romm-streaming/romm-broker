@@ -8,7 +8,7 @@
 # through with an empty jq input. CI passes the workflow token as the BuildKit
 # secret github_token; a local build without it falls back to anonymous.
 # The script is bind mounted, never copied, so it leaves nothing in a layer.
-# Outside a build (build.yml resolving emulator versions) it reads
+# Outside a build (image.yml resolving emulator versions) it reads
 # GITHUB_TOKEN from the environment instead.
 set -eu
 

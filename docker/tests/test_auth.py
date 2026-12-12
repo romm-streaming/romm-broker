@@ -13,6 +13,7 @@ import ssl
 
 import pytest
 import websockets
+
 from conftest import Station
 
 # Bodies and query strings are well formed on purpose: FastAPI validates the
