@@ -203,6 +203,13 @@ jobs:
         with:
           ref: ${{ env.BUILD_REF }}
 
+      # github.sha is the commit that triggered the run, which is not the
+      # one built when a ref was passed in.
+      - name: Read the commit that was checked out
+        id: rev
+        if: steps.cache.outputs.hit != 'true'
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Free disk space
         if: steps.cache.outputs.hit != 'true'
         run: docker/scripts/free-disk.sh
@@ -231,7 +238,7 @@ jobs:
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.version=${{ matrix.version }}
-            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.revision=${{ steps.rev.outputs.sha }}
           build-args: ${{ matrix.arg }}
           secrets: |
             github_token=${{ secrets.GITHUB_TOKEN }}

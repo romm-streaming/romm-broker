@@ -1125,7 +1125,7 @@ async def _detect_romm(base_url: str, request: Request) -> str:
     except Exception:
         # Detection only ever switches a workaround on; a bug in it must not
         # cost the player their launch.
-        log.exception("version probe: detection failed, treating RomM as current")
+        log.exception("version probe: detection failed, reporting RomM as unknown and gating nothing")
         return str(compat.NEWEST)
 
 
@@ -3408,7 +3408,7 @@ async def status() -> dict[str, Any]:
         session also carries `romm_version` (what the RomM that launched the
         game reported, `unknown` when it could not be learned, None while
         swapping) and `features` (each `compat.FEATURES` name, True when that
-        RomM handles it).
+        RomM handles it; all True while `romm_version` is None or `unknown`).
 
     Raises:
         HTTPException: 403 on a bad secret.
