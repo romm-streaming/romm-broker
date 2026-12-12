@@ -5,6 +5,7 @@ Every launcher subclasses `Emulator` from `base` and is keyed by its `name` in
 activate payload into a fresh instance.
 """
 
+import logging
 from typing import Optional
 
 from .azahar import Azahar
@@ -25,6 +26,8 @@ from .shadps4 import Shadps4
 from .xbased import Xbased
 from .xemu import Xemu
 from .xenia import Xenia
+
+log = logging.getLogger(__name__)
 
 REGISTRY: dict[str, type[Emulator]] = {
     "pcsx2": Pcsx2,
@@ -59,3 +62,17 @@ def get_emulator(name: str) -> Optional[Emulator]:
     """
     cls = REGISTRY.get(name)
     return cls() if cls else None
+
+
+def clear_ra_logins() -> None:
+    """Take every emulator's pinned RetroAchievements login off disk.
+
+    For the teardown paths that have no emulator object to ask: broker
+    startup and the orphan reap at activate. Each hook is meant never to
+    raise; one that does is logged and the rest still run.
+    """
+    for cls in REGISTRY.values():
+        try:
+            cls.clear_ra_login()
+        except Exception:
+            log.exception("%s: clearing the RetroAchievements login failed", cls.name)

@@ -4404,3 +4404,427 @@ def test_json_answers_carry_no_csp(page_client: TestClient, monkeypatch: pytest.
 
     assert "Content-Security-Policy" not in headers
     assert "Content-Security-Policy-Report-Only" not in headers
+
+
+# RetroAchievements login (romm-broker#110): pinned at activate, cleared on every teardown.
+
+RA_TOKEN = "Tok3nNeverLeaves.abc-XYZ_0123456789"
+"""A token shaped like a real Connect token, distinctive enough to grep for."""
+
+RA_LOGIN = {"username": "ana_ra", "token": RA_TOKEN}
+
+
+class _RaRecorder:
+    """Records the RetroAchievements hook calls one emulator class receives.
+
+    Attributes:
+        applied: Each login `apply_ra_login` was given, in order (None included).
+        cleared: How many times `clear_ra_login` ran.
+        order: `apply`, `launch` and `clear` in the order they happened.
+    """
+
+    def __init__(self) -> None:
+        """Start with nothing recorded."""
+        self.applied: list[Optional[base.RetroAchievementsLogin]] = []
+        self.cleared = 0
+        self.order: list[str] = []
+
+
+@pytest.fixture
+def ra_hooks(monkeypatch: pytest.MonkeyPatch, fake_emulator: list[FakeEmulator]) -> _RaRecorder:
+    """Record the fake emulator's RetroAchievements hook calls.
+
+    Args:
+        monkeypatch: Pytest's attribute patcher, undone when the test ends.
+        fake_emulator: Registers the fake emulator the hooks are patched onto.
+
+    Returns:
+        The recorder.
+    """
+    rec = _RaRecorder()
+    real_launch = FakeEmulator.launch
+
+    def apply(self: FakeEmulator, login: Optional[base.RetroAchievementsLogin]) -> None:
+        """Record the login.
+
+        Args:
+            self: The emulator.
+            login: The login activate handed over.
+        """
+        rec.applied.append(login)
+        rec.order.append("apply")
+
+    def clear(cls: type) -> None:
+        """Record the clear.
+
+        Args:
+            cls: The emulator class.
+        """
+        rec.cleared += 1
+        rec.order.append("clear")
+
+    def launch(self: FakeEmulator, rom_path: Optional[Path], resume_slot: Optional[int]) -> None:
+        """Record the launch, then launch as the fake does.
+
+        Args:
+            self: The emulator.
+            rom_path: The file to boot.
+            resume_slot: The slot to resume, or None.
+        """
+        rec.order.append("launch")
+        real_launch(self, rom_path, resume_slot)
+
+    monkeypatch.setattr(FakeEmulator, "apply_ra_login", apply)
+    monkeypatch.setattr(FakeEmulator, "clear_ra_login", classmethod(clear))
+    monkeypatch.setattr(FakeEmulator, "launch", launch)
+    return rec
+
+
+def test_activate_hands_the_login_to_the_emulator_before_launch(
+    client: TestClient, broker_dirs: dict[str, Path], ra_hooks: _RaRecorder
+) -> None:
+    """Activate applies the login right before launch, after clearing any earlier pin."""
+    assert _activate(client, broker_dirs, retroachievements=RA_LOGIN).status_code == 200
+
+    assert ra_hooks.applied == [base.RetroAchievementsLogin(username="ana_ra", token=RA_TOKEN)]
+    assert ra_hooks.order[-2:] == ["apply", "launch"]
+    assert "clear" in ra_hooks.order[: ra_hooks.order.index("apply")]
+
+
+@pytest.mark.parametrize("extra", [{}, {"retroachievements": None}])
+def test_activate_without_a_login_applies_none(
+    client: TestClient, broker_dirs: dict[str, Path], ra_hooks: _RaRecorder, extra: dict[str, Any]
+) -> None:
+    """Absent or null, activate still calls the hook, with None, so the emulator pins it empty."""
+    assert _activate(client, broker_dirs, **extra).status_code == 200
+
+    assert ra_hooks.applied == [None]
+
+
+def test_exit_clears_the_login(
+    client: TestClient, broker_dirs: dict[str, Path], ra_hooks: _RaRecorder
+) -> None:
+    """Exit clears the pinned login once the emulator is down."""
+    _activate(client, broker_dirs, retroachievements=RA_LOGIN)
+    before = ra_hooks.cleared
+
+    assert client.post(f"{API}/session/exit").status_code == 200
+
+    assert ra_hooks.cleared == before + 1
+
+
+def test_exit_clears_the_login_when_the_emulator_will_not_stop(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    ra_hooks: _RaRecorder,
+    fake_emulator: list[FakeEmulator],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An emulator that outlives its stop already read its login; the pin still goes."""
+    _activate(client, broker_dirs, retroachievements=RA_LOGIN)
+    monkeypatch.setattr(FakeEmulator, "stop", lambda self: None)
+    before = ra_hooks.cleared
+
+    assert client.post(f"{API}/session/exit").status_code == 200
+
+    assert fake_emulator[0].running is True
+    assert ra_hooks.cleared == before + 1
+
+
+def test_a_failed_launch_clears_the_login(
+    client: TestClient, broker_dirs: dict[str, Path], ra_hooks: _RaRecorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A launch that raises gets no exit, so the retire path clears the login itself."""
+    monkeypatch.setattr(FakeEmulator, "launch_fails", True)
+
+    response = _activate(client, broker_dirs, retroachievements=RA_LOGIN)
+
+    assert response.status_code == 500
+    assert RA_TOKEN not in response.text
+    assert session.SESSION is None
+    assert ra_hooks.order[-1] == "clear"
+    assert ra_hooks.applied[-1] is None
+
+
+def test_a_clear_hook_that_raises_does_not_break_exit(
+    client: TestClient, broker_dirs: dict[str, Path], ra_hooks: _RaRecorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A clear hook that raises anyway is logged; the exit still retires the session."""
+    _activate(client, broker_dirs)
+
+    def boom(cls: type) -> None:
+        """Fail the clear.
+
+        Args:
+            cls: The emulator class.
+
+        Raises:
+            OSError: Always.
+        """
+        raise OSError("disk gone")
+
+    monkeypatch.setattr(FakeEmulator, "clear_ra_login", classmethod(boom))
+
+    assert client.post(f"{API}/session/exit").status_code == 200
+    assert session.SESSION is None
+
+
+def test_broker_startup_clears_every_emulators_login(
+    monkeypatch: pytest.MonkeyPatch, broker_cfg_in_tmp: Path
+) -> None:
+    """A broker killed mid-session leaves a pin behind; startup takes it off disk."""
+    from webstation_broker.emulators import retroarch
+
+    monkeypatch.setattr(settings, "BROKER_SECRET", "s3cret")
+    broker_cfg_in_tmp.write_text(f'stdin_cmd_enable = "true"\ncheevos_token = "{RA_TOKEN}"\n')
+
+    with TestClient(create_app()):
+        pass
+
+    cfg = broker_cfg_in_tmp.read_text()
+    assert RA_TOKEN not in cfg
+    assert 'cheevos_token = ""' in cfg
+    assert retroarch.BROKER_CFG == broker_cfg_in_tmp
+
+
+def test_activate_clears_a_login_left_on_disk_before_launch(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    broker_cfg_in_tmp: Path,
+    fake_emulator: list[FakeEmulator],
+) -> None:
+    """A pin an orphaned session left behind is blanked at the next activate, whatever it launches."""
+    broker_cfg_in_tmp.write_text(f'cheevos_username = "ana_ra"\ncheevos_token = "{RA_TOKEN}"\n')
+
+    assert _activate(client, broker_dirs).status_code == 200
+
+    cfg = broker_cfg_in_tmp.read_text()
+    assert RA_TOKEN not in cfg and "ana_ra" not in cfg
+    assert 'cheevos_token = ""' in cfg
+
+
+@pytest.mark.parametrize(
+    "login",
+    [
+        {"username": "ana_ra", "token": 'Tok3n"\ncheevos_hardcore_mode_enable = "true'},
+        {"username": "ana_ra", "token": "Tok3n\n"},
+        {"username": "ana_ra", "token": ""},
+        {"username": "ana_ra", "token": "x" * 129},
+        {"username": "ana ra", "token": RA_TOKEN},
+        {"username": 'ana"', "token": RA_TOKEN},
+        {"username": "ana_ra"},
+        {"token": RA_TOKEN},
+        "Tok3nNotAnObject",
+    ],
+)
+def test_an_invalid_login_is_refused_without_echoing_the_token(
+    client: TestClient, broker_dirs: dict[str, Path], ra_hooks: _RaRecorder, login: Any
+) -> None:
+    """An invalid username or token is a 422 that quotes no part of the login, and nothing launches."""
+    response = _activate(client, broker_dirs, retroachievements=login)
+
+    assert response.status_code == 422
+    text = response.text
+    assert "Tok3n" not in text and "x" * 129 not in text
+    assert "retroachievements" in text
+    assert ra_hooks.applied == []
+    assert "launch" not in ra_hooks.order
+    assert session.SESSION is None
+
+
+def test_a_422_elsewhere_in_the_body_does_not_echo_the_login(
+    client: TestClient, broker_dirs: dict[str, Path], ra_hooks: _RaRecorder
+) -> None:
+    """A missing top-level field echoes the whole body by default; the login must not ride along."""
+    response = client.post(f"{API}/session/activate", json={"retroachievements": RA_LOGIN})
+
+    assert response.status_code == 422
+    assert RA_TOKEN not in response.text
+
+
+def test_a_422_with_no_login_keeps_its_input(client: TestClient) -> None:
+    """Only errors that could carry the login lose `input`; the rest keep FastAPI's shape."""
+    response = client.post(f"{API}/session/activate", json={"emulator": "fake", "multiplayer": "maybe"})
+
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["input"] == "maybe"
+
+
+def test_the_token_never_reaches_logs_status_or_the_exit_report(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    ra_hooks: _RaRecorder,
+    fake_emulator: list[FakeEmulator],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Grep every surface a session has for the token: logs, status, the exit report, LAST_EXIT."""
+    with caplog.at_level(logging.DEBUG):
+        activated = _activate(client, broker_dirs, retroachievements=RA_LOGIN)
+        status = client.get(f"{API}/session/status")
+        exited = client.post(f"{API}/session/exit")
+        after = client.get(f"{API}/session/status")
+
+    assert activated.status_code == status.status_code == exited.status_code == 200
+    for text in (activated.text, status.text, exited.text, after.text, caplog.text):
+        assert RA_TOKEN not in text
+    assert "retroachievements" not in status.json().get("user", {})
+    assert "retroachievements" not in exited.json()
+    assert RA_TOKEN not in repr(session.LAST_EXIT)
+    assert RA_TOKEN not in repr(ra_hooks.applied)
+
+
+@pytest.mark.parametrize("extra", [{}, {"retroachievements": RA_LOGIN}])
+def test_an_emulator_without_the_hooks_launches_the_same_either_way(
+    client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator], extra: dict[str, Any]
+) -> None:
+    """AC6: an emulator on the no-op defaults launches identically with or without a login."""
+    response = _activate(client, broker_dirs, **extra)
+
+    assert response.status_code == 200
+    assert fake_emulator[0].launched == (broker_dirs["roms"] / "Game.iso", None)
+    assert RA_TOKEN not in repr(vars(fake_emulator[0]))
+
+
+def test_the_session_record_never_holds_the_login(
+    client: TestClient, broker_dirs: dict[str, Path], ra_hooks: _RaRecorder
+) -> None:
+    """The session dict is what status and the room read; the login is the emulator hook's alone."""
+    _activate(client, broker_dirs, retroachievements=RA_LOGIN)
+
+    assert session.SESSION is not None
+    assert "retroachievements" not in session.SESSION
+    assert RA_TOKEN not in repr({k: v for k, v in session.SESSION.items() if k != "emulator_obj"})
+
+
+def _swap_to_waiting(
+    client: TestClient, broker_dirs: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Activate with a login, then swap the game out so the room waits for a swap-in.
+
+    Args:
+        client: The app client.
+        broker_dirs: The redirected ROM root and archive directories.
+        monkeypatch: Pytest's attribute patcher, undone when the test ends.
+    """
+    monkeypatch.setattr(FakeEmulator, "supports_game_swap", True)
+    monkeypatch.setattr(api, "TOKEN_CLEAR_GRACE_SECONDS", 0.0)
+    assert _activate(client, broker_dirs, retroachievements=RA_LOGIN).status_code == 200
+    emulator = session.current_game()["emulator_obj"]
+    emulator.state_file = broker_dirs["roms"].parent / "slot.state"
+    emulator.state_file.write_bytes(b"state")
+    assert client.post(f"{API}/session/swap-out", params={"slot": 0}).status_code == 200
+
+
+def _swap_in_body(broker_dirs: dict[str, Path], **extra: Any) -> dict[str, Any]:
+    """Build a swap-in body for the fake emulator.
+
+    Args:
+        broker_dirs: The redirected ROM root and archive directories.
+        **extra: Fields merged over the defaults.
+
+    Returns:
+        A `GameIn`-shaped body.
+    """
+    rom = broker_dirs["roms"] / "GameB.iso"
+    rom.write_bytes(b"iso")
+    rom_in = {"id": 6, "name": "GameB", "platform": "ps2", "path": str(rom)}
+    return {"emulator": "fake", "rom": rom_in, **extra}
+
+
+def test_swap_out_clears_the_login(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    ra_hooks: _RaRecorder,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ending the game at swap-out takes its pinned login off disk while the room waits."""
+    monkeypatch.setattr(FakeEmulator, "supports_game_swap", True)
+    monkeypatch.setattr(api, "TOKEN_CLEAR_GRACE_SECONDS", 0.0)
+    _activate(client, broker_dirs, retroachievements=RA_LOGIN)
+    emulator = session.current_game()["emulator_obj"]
+    emulator.state_file = broker_dirs["roms"].parent / "slot.state"
+    emulator.state_file.write_bytes(b"state")
+    before = ra_hooks.cleared
+
+    assert client.post(f"{API}/session/swap-out", params={"slot": 0}).status_code == 200
+
+    assert ra_hooks.cleared == before + 1
+    assert ra_hooks.order[-1] == "clear"
+
+
+def test_swap_in_with_a_login_pins_it_before_launch(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    ra_hooks: _RaRecorder,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Swap-in takes the same field as activate and hands it over right before launch."""
+    _swap_to_waiting(client, broker_dirs, monkeypatch)
+
+    body = _swap_in_body(broker_dirs, retroachievements=RA_LOGIN)
+    response = client.post(f"{API}/session/swap-in", json=body)
+
+    assert response.status_code == 200, response.text
+    assert ra_hooks.applied[-1] == base.RetroAchievementsLogin(username="ana_ra", token=RA_TOKEN)
+    assert ra_hooks.order[-2:] == ["apply", "launch"]
+    assert RA_TOKEN not in response.text
+    game = session.current_game()
+    assert game is not None and "retroachievements" not in game
+    assert RA_TOKEN not in repr({k: v for k, v in game.items() if k != "emulator_obj"})
+
+
+@pytest.mark.parametrize("extra", [{}, {"retroachievements": None}])
+def test_swap_in_without_a_login_blanks_it(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    ra_hooks: _RaRecorder,
+    monkeypatch: pytest.MonkeyPatch,
+    extra: dict[str, Any],
+) -> None:
+    """A swap-in without the field applies None, so the next game never inherits the last login."""
+    _swap_to_waiting(client, broker_dirs, monkeypatch)
+
+    response = client.post(f"{API}/session/swap-in", json=_swap_in_body(broker_dirs, **extra))
+
+    assert response.status_code == 200, response.text
+    assert ra_hooks.applied[-1] is None
+    assert ra_hooks.order[-2:] == ["apply", "launch"]
+
+
+def test_a_failed_swap_in_clears_the_login(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    ra_hooks: _RaRecorder,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A swap-in whose launch raises drops the game and clears the pin; the room keeps waiting."""
+    _swap_to_waiting(client, broker_dirs, monkeypatch)
+    monkeypatch.setattr(FakeEmulator, "launch_fails", True)
+
+    body = _swap_in_body(broker_dirs, retroachievements=RA_LOGIN)
+    response = client.post(f"{API}/session/swap-in", json=body)
+
+    assert response.status_code == 500
+    assert ra_hooks.order[-1] == "clear"
+    assert ra_hooks.applied[-1] is None
+    assert session.SESSION is not None
+    assert session.SESSION["phase"] == session.PHASE_SWAPPING
+
+
+def test_an_invalid_swap_in_login_is_refused_without_echoing_the_token(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    ra_hooks: _RaRecorder,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Swap-in validates the login like activate: a 422 that quotes none of it, and nothing launches."""
+    _swap_to_waiting(client, broker_dirs, monkeypatch)
+    launches = ra_hooks.order.count("launch")
+    bad = {"username": "ana_ra", "token": "Tok3n\n"}
+
+    body = _swap_in_body(broker_dirs, retroachievements=bad)
+    response = client.post(f"{API}/session/swap-in", json=body)
+
+    assert response.status_code == 422
+    assert "Tok3n" not in response.text
+    assert ra_hooks.order.count("launch") == launches

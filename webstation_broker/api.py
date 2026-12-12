@@ -19,23 +19,33 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Union
 from urllib.parse import urlsplit
 
 import anyio
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import BaseModel, Field, SecretStr, ValidationError, field_validator
 
 from . import callback, firmware, imports, memcard, saves, screenshot, selkies, session, settings
-from .emulators import REGISTRY, arcade_cores, get_emulator, retroarch, retroarch_cores, rom_cache
+from .emulators import (
+    REGISTRY,
+    arcade_cores,
+    clear_ra_logins,
+    get_emulator,
+    retroarch,
+    retroarch_cores,
+    rom_cache,
+)
 from .emulators.base import (
+    RA_CREDENTIAL_RE,
     STATE_HEAD_BYTES,
     CoreRejectedError,
     Emulator,
     EmulatorNotInstalledError,
     EmulatorNotRunnableError,
     ImportPendingError,
+    RetroAchievementsLogin,
     config_roots,
     reap_orphan,
 )
@@ -369,6 +379,49 @@ class CallbackIn(BaseModel):
     token: Optional[str] = None
 
 
+class RetroAchievementsIn(BaseModel):
+    """The controlling player's RetroAchievements login, as RomM stores it for them.
+
+    A refused value is kept out of the 422 reply by `app._validation_error`.
+
+    Attributes:
+        username: The RetroAchievements account name.
+        token: The Connect token, a `SecretStr` so it stays out of `repr`.
+    """
+
+    username: str
+    token: SecretStr
+
+    @field_validator("username", "token")
+    @classmethod
+    def _check_charset(cls, value: Union[str, SecretStr]) -> Union[str, SecretStr]:
+        """Refuse a value `RA_CREDENTIAL_RE` rejects, since it would be written into a config line.
+
+        Args:
+            value: The username, or the token as a `SecretStr`.
+
+        Returns:
+            The value, unchanged.
+
+        Raises:
+            ValueError: When it is empty, longer than 128 characters, or
+                carries anything outside letters, digits, `_`, `.` and `-`.
+                The message never quotes the value.
+        """
+        raw = value.get_secret_value() if isinstance(value, SecretStr) else value
+        if not RA_CREDENTIAL_RE.match(raw):
+            raise ValueError("must be 1 to 128 of A-Z, a-z, 0-9, '_', '.' or '-'")
+        return value
+
+    def login(self) -> RetroAchievementsLogin:
+        """The login as the emulator hooks take it.
+
+        Returns:
+            The username and the unwrapped token.
+        """
+        return RetroAchievementsLogin(username=self.username, token=self.token.get_secret_value())
+
+
 class FirmwareIn(BaseModel):
     """One firmware file RomM holds for the launched game's platform.
 
@@ -454,6 +507,7 @@ class GameIn(BaseModel):
         save: Save data to restore before launch, if any.
         callback: Where the exit save archive goes, if not derived from the request.
         firmware: The BIOS and firmware RomM holds for the rom's platform, if it sent any.
+        retroachievements: The controlling player's RetroAchievements login, if RomM has one.
     """
 
     emulator: str
@@ -468,6 +522,11 @@ class GameIn(BaseModel):
     when the rom itself carries no language: it is the only thing that says
     which of several detected variants this player wants. Unknown or absent
     values leave the emulator on its own default rather than failing the launch.
+    """
+    retroachievements: Optional[RetroAchievementsIn] = None
+    """The controlling player's RetroAchievements login, if they linked one in RomM.
+
+    Kept out of `user` and the session record, which `/session/status` echoes.
     """
     save: Optional[SaveIn] = None
     callback: Optional[CallbackIn] = None
@@ -1186,6 +1245,9 @@ async def _launch_game(body: GameIn, request: Request, route: str) -> dict[str, 
     # killed: nothing else holds a handle on it, and launching over the top
     # would leave two emulators sharing the screen and the audio sink.
     await anyio.to_thread.run_sync(reap_orphan)
+    # Whatever the reaped emulator (or a broker killed mid-session) pinned
+    # would otherwise still be on disk for the launch below to inherit.
+    await anyio.to_thread.run_sync(clear_ra_logins)
     await anyio.to_thread.run_sync(leave_desktop)
 
     emulator = get_emulator(body.emulator)
@@ -1517,7 +1579,8 @@ async def _launch_game(body: GameIn, request: Request, route: str) -> dict[str, 
             if name not in firmware_report["failed"]:
                 firmware_report["failed"].append(name)
 
-    payload = body.model_dump()
+    # The login is the emulator's alone; nothing the session keeps carries it.
+    payload = body.model_dump(exclude={"retroachievements"})
     payload["callback"] = _resolve_callback(body.callback, request)
     new_room = route == "activate"
     if new_room:
@@ -1550,9 +1613,15 @@ async def _launch_game(body: GameIn, request: Request, route: str) -> dict[str, 
     boot_file = rom_file
     if rom_path is not None and rom_file is not None:
         boot_file = await anyio.to_thread.run_sync(rom_cache.boot_path, rom_path, rom_file, emulator)
+    # On every launch, None included, so a launch without a login pins it empty.
+    emulator.apply_ra_login(body.retroachievements.login() if body.retroachievements else None)
     try:
         await anyio.to_thread.run_sync(emulator.launch, boot_file, resume_slot)
     except Exception as exc:
+        # Drop the held login and blank whatever launch already pinned, on
+        # both branches: a failed swap-in leaves the room without a game.
+        emulator.apply_ra_login(None)
+        await anyio.to_thread.run_sync(_clear_ra_login, emulator)
         if new_room:
             # Otherwise the session stays marked active with no emulator behind
             # it, and every retry 409s instead of reaching launch again.
@@ -1932,6 +2001,18 @@ async def _keep_archive(zip_bytes: bytes, name: str, session_id: str) -> Optiona
         return None
 
 
+def _clear_ra_login(emulator: Emulator) -> None:
+    """Run the emulator's `clear_ra_login`, logging rather than raising if it fails anyway.
+
+    Args:
+        emulator: The session's emulator.
+    """
+    try:
+        emulator.clear_ra_login()
+    except Exception:
+        log.exception("%s: clearing the RetroAchievements login failed", emulator.name)
+
+
 async def _end_game(
     save_slot: Optional[int],
     *,
@@ -1998,6 +2079,9 @@ async def _end_game(
         emulator.state_screenshot = frame
 
     stopped = await _confirm_stopped(emulator, sess["id"])
+    # First thing once the emulator is down, before anything else that could
+    # fail. Whether or not it went: one still running already read its login.
+    await anyio.to_thread.run_sync(_clear_ra_login, emulator)
     # Before the dump, since an app the player opened may still be writing saves.
     await anyio.to_thread.run_sync(leave_desktop)
     if stopped:

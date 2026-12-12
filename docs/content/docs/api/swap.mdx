@@ -56,9 +56,15 @@ curl -X POST http://localhost:3000/streaming/api/session/swap-in \
 
 The body is the [activate](/docs/api/activate) body without the room fields
 (`session_id`, `user`, `multiplayer`): `emulator`, `rom`, `gui_language`,
-`save`, `callback` and `firmware`. The game launches exactly as activate
-launches one, save restore and resume included, so the resume rule is the
-same as pressing Play on that game. The answer is the activate report with
+`save`, `callback`, `firmware` and `retroachievements`. The game launches
+exactly as activate launches one, save restore and resume included, so the
+resume rule is the same as pressing Play on that game.
+
+`retroachievements` is the player's login, as on
+[activate](/docs/api/activate#launch-with-a-retroachievements-login), and is
+pinned for this game only. A swap-in without it launches with the login
+blanked, never the previous game's. Swap-out, a swap-in that fails to launch
+and exit all take it off disk again. The answer is the activate report with
 `"phase": "playing"`; `selkies_tokens_pushed` is `null`, since the seats'
 stream tokens never changed.
 

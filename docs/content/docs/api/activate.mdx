@@ -66,6 +66,7 @@ The payload fields:
 | `callback` | no | `base_url` and `token` for the exit upload; see [Exit](/docs/api/exit). |
 | `firmware` | no | The BIOS and firmware files uploaded to the rom's platform in RomM. See [Launch with firmware](#launch-with-firmware). |
 | `multiplayer` | no | Set once on RomM's launch screen. It decides whether RomM advertises the session so others can join, and whether the room shows its chat, webcam and mic controls while the host is playing alone. |
+| `retroachievements` | no | The controller's RetroAchievements login, `{"username", "token"}`. See [Launch with a RetroAchievements login](#launch-with-a-retroachievements-login). |
 
 ## Launch a game with save data
 
@@ -172,6 +173,40 @@ empty. The report is `null` when the request had no `firmware` list (and
 `FIRMWARE_FALLBACK_DIRS` is unset) or when `FIRMWARE_SYNC_ENABLED` is off.
 With `FIRMWARE_FALLBACK_DIRS` set, a request without a `firmware` list reads
 the platform's folder from the library instead and reports it the same way.
+
+## Launch with a RetroAchievements login
+
+If the player linked a RetroAchievements account in RomM, RomM sends that
+account's username and Connect token, never the password:
+
+```json
+"retroachievements": { "username": "ryan_ra", "token": "<connect token>" }
+```
+
+RetroArch is the only emulator that uses it today. Every other emulator
+launches exactly the same with or without it.
+
+- **Pinned for the session.** The broker writes `cheevos_username`,
+  `cheevos_token` and an empty `cheevos_password` into the config it appends
+  on top of the user's `retroarch.cfg` (`broker.cfg`, readable by the broker's
+  user only), so RetroArch logs in with that account.
+- **Empty without one.** When the field is absent or `null`, the same three
+  keys are written empty. A login left in the user's own `retroarch.cfg`, or
+  by an earlier player, is never used.
+- **Taken off disk afterwards.** Exit, swap-out, a launch that fails
+  (activate or [swap-in](/docs/api/swap#swap-in)), the orphan reap at the next
+  activate and broker startup all blank the three keys again. A swap-in pins
+  its own login, or none, the same way.
+  RetroArch never writes them anywhere else: `config_save_on_exit` is pinned
+  off and the menu entries that save a config are hidden. Logging out from
+  RetroArch's own menu does not stick; RomM is the source of truth, and nothing
+  about the login is reported back.
+- **Validated.** Both values must match `^[A-Za-z0-9_.-]{1,128}$`, since they
+  are written into a quoted config line. Anything else is a `422` and nothing
+  launches. The `422` never quotes the login, and the token never appears in
+  the broker's logs, `/api/session/status` or the exit report.
+
+A broker older than this field ignores it, so RomM can send it to any broker.
 
 ## Launch the desktop
 
