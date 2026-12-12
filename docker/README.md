@@ -26,7 +26,8 @@ ghcr.io/romm-streaming/romm-webstation
 | `latest` | The newest stable romm-broker release, rebuilt weekly for package updates. |
 | `vX.Y.Z` | That broker release. Moves on weekly package rebuilds until the next release is cut. |
 | `vX.Y.Z-<pkg>` | Immutable. One exact build of that release with that package set. |
-| `dev` | The head of romm-broker's `master` branch, rebuilt on every change. |
+| `dev` | The head of romm-broker's `master` branch, rebuilt on every change that can reach the image. |
+| `dev-<sha>` | That commit's build. |
 | `dev-<sha>-<pkg>` | Immutable. One exact build of that broker commit with that package set. |
 
 `<pkg>` is the first eight characters of the md5 of the image's package
@@ -157,9 +158,9 @@ so there is no broker release to wait for and no second repository to keep in
 step. Everything runs on GitHub hosted runners with the repository's own
 `GITHUB_TOKEN`.
 
-Until publishing moves here, the tags above are still produced by the
-workflows in the old `romm-webstation` repository. This repository builds
-and tests the image on pull requests and publishes nothing.
+Pull requests build and test the image and publish nothing. A commit on
+`master` moves `dev`, a release moves `latest` and `vX.Y.Z`, and no tag moves
+before the smoke suite has passed on that exact digest.
 
 ### The pipeline
 
@@ -199,7 +200,10 @@ to the repository.
 | Workflow | When | What |
 | --- | --- | --- |
 | `ci.yml` | pull requests | `image-lint` lints the shell, workflow and smoke suite pieces. `image` runs the full build and smoke suite with publishing off, when the pull request touches `docker/`, `webstation_broker/`, `frontend/`, `pyproject.toml` or the workflows. Fork PRs get the lint job only, because a fork's token cannot push the candidate for the test runner to pull; see [Fork pull requests](#fork-pull-requests). |
-| `image.yml` | by hand | `Actions > image > Run workflow`. Pick the channel and, for stable, give a release tag as the ref. Publish is off unless you turn it on. |
+| `image-dev.yml` | push to `master` | Builds the commit and moves `dev`, `dev-<sha>` and `dev-<sha>-<pkg>` once it passes. Skipped for changes that only touch docs, Markdown or the broker's unit tests. Builds run one at a time; of the commits waiting, only the newest is built. |
+| `release.yml` | a release is cut | After release-please creates `vX.Y.Z`, builds that tag and moves `latest`, `vX.Y.Z` and `vX.Y.Z-<pkg>`. |
+| `package-check.yml` | Sundays 05:30 UTC | Rebuilds the latest release. Publishes only when the package hash changed. |
+| `image.yml` | by hand | `Actions > image > Run workflow`. Pick the channel and, for stable, give a release tag as the ref. Publish is off unless you turn it on. This is also how to retry a release whose build failed or was dropped from the queue: channel stable, the release tag as ref, publish and force on. |
 
 ### Fork pull requests
 

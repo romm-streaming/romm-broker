@@ -21,7 +21,11 @@
 #            re-upload
 #   cleanup  drops the untagged digest when a passing candidate was not published
 #
-# Called by ci.yml for pull requests (never publishes), or run by hand.
+# Called by ci.yml for pull requests (never publishes), image-dev.yml for
+# commits on master, release.yml for a new release and package-check.yml for
+# the weekly rebuild. Run it by hand for a dry run, or to publish a release
+# whose first build failed: channel stable, the release tag as ref, publish
+# and force on.
 #
 # Tags. stable: latest, vX.Y.Z, vX.Y.Z-<pkg>. dev: dev, dev-<sha7>,
 # dev-<sha7>-<pkg>. <pkg> is the package hash, eight hex digits over the
