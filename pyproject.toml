@@ -21,6 +21,9 @@ webstation-broker = "webstation_broker.main:run"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+# docker/tests is the image smoke suite: it needs a built image and has its
+# own pytest.ini, so a bare `pytest` here must not collect it.
+testpaths = ["tests"]
 
 [tool.setuptools.packages.find]
 include = ["webstation_broker*"]
