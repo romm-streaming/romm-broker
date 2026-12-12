@@ -2428,7 +2428,9 @@ def _readable_emulator() -> Emulator:
         The live session's emulator, or the retired one from the last exit.
 
     Raises:
-        HTTPException: 409 when there is neither a live session nor a retired one.
+        HTTPException: 404 when there is neither a live session nor a retired one,
+            the same "nothing here" answer as an empty slot: nothing is in
+            conflict, there is just no state to hand out.
     """
     game = session.current_game()
     if game is not None:
@@ -2438,7 +2440,7 @@ def _readable_emulator() -> Emulator:
     retired = session.LAST_EXIT
     if retired is None:
         log.debug("state read refused: no session to read a state from")
-        raise HTTPException(status_code=409, detail="no session to read a state from")
+        raise HTTPException(status_code=404, detail="no session to read a state from")
     return retired["emulator_obj"]
 
 
@@ -2749,10 +2751,10 @@ async def get_state_file() -> Response:
         and for a launcher that fronts many cores `X-State-Core` and `X-State-Library`.
 
     Raises:
-        HTTPException: 403 on a bad secret; 409 when there is no session to
-            read from or another session operation is in flight; 404 when the
-            slot has no state file; 500 when the file cannot be read; 413 when
-            it exceeds STATE_FILE_MAX_BYTES.
+        HTTPException: 403 on a bad secret; 409 when another session operation
+            is in flight; 404 when there is neither a live nor a retired session
+            to read from, or the slot has no state file; 500 when the file cannot
+            be read; 413 when it exceeds STATE_FILE_MAX_BYTES.
     """
     # Under the session lock so the read never starts on a slot an exit or a
     # push is part way through writing: half a state serves as a whole one, and
@@ -2814,9 +2816,9 @@ async def get_state_screenshot() -> Response:
         The frame as a PNG.
 
     Raises:
-        HTTPException: 403 on a bad secret; 409 when there is no session to
-            read from or another session operation is in flight; 404 when the
-            slot's state has no frame.
+        HTTPException: 403 on a bad secret; 409 when another session operation
+            is in flight; 404 when there is neither a live nor a retired session
+            to read from, or the slot's state has no frame.
     """
     with _session_operation("state-screenshot read"):
         emulator = _readable_emulator()
