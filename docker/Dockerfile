@@ -1,12 +1,13 @@
-# Dolphin, Eden and Cemu are compiled from source, which is most of the build
-# time, and Lichii is a large release download. CI builds each one once per
-# upstream version as its own small image (the *-out stages) and passes it in
-# through these; a plain local build leaves them at their defaults and builds
-# all four here.
+# Dolphin, Eden, Cemu, DuckStation and Lichii are compiled from source, which is
+# most of the build time, and Lichii is a large release download. CI builds each
+# one once per upstream version as its own small image (the *-out stages) and
+# passes it in through these; a plain local build leaves them at their defaults
+# and builds all five here.
 ARG DOLPHIN_IMAGE=dolphin-out
 ARG EDEN_IMAGE=eden-out
 ARG CEMU_IMAGE=cemu-out
 ARG LICHII_IMAGE=lichii-out
+ARG DUCKSTATION_IMAGE=duckstation-out
 
 FROM ghcr.io/linuxserver/baseimage-selkies:ubunturesolute AS lichii-build
 
@@ -334,11 +335,91 @@ RUN --mount=type=secret,id=github_token \
 FROM scratch AS cemu-out
 COPY --from=cemu-build /root-out/ /
 
+FROM ghcr.io/linuxserver/baseimage-selkies:ubunturesolute AS duckstation-build
+
+# Why DuckStation is the one emulator that is compiled rather than unpacked from
+# its AppImage: official Linux builds refuse to run unpacked at all, and say so
+# with an empty dialog that hangs the session. docker/scripts/duckstation-build.sh
+# holds the details (#210).
+RUN \
+  echo "**** install build deps ****" && \
+  apt-get update && \
+  apt-get install -y --no-install-recommends \
+    build-essential \
+    clang \
+    lld \
+    cmake \
+    curl \
+    extra-cmake-modules \
+    git \
+    jq \
+    libasound2-dev \
+    libcurl4-openssl-dev \
+    libdbus-1-dev \
+    libdecor-0-dev \
+    libegl-dev \
+    libevdev-dev \
+    libfontconfig-dev \
+    libfreetype-dev \
+    libgtk-3-dev \
+    libgudev-1.0-dev \
+    libharfbuzz-dev \
+    libinput-dev \
+    libopengl-dev \
+    libpipewire-0.3-dev \
+    libpulse-dev \
+    libssl-dev \
+    libudev-dev \
+    libva-dev \
+    libwayland-dev \
+    libx11-dev \
+    libx11-xcb-dev \
+    libxcb1-dev \
+    libxcb-composite0-dev \
+    libxcb-cursor-dev \
+    libxcb-damage0-dev \
+    libxcb-glx0-dev \
+    libxcb-icccm4-dev \
+    libxcb-image0-dev \
+    libxcb-keysyms1-dev \
+    libxcb-present-dev \
+    libxcb-randr0-dev \
+    libxcb-render0-dev \
+    libxcb-render-util0-dev \
+    libxcb-shape0-dev \
+    libxcb-shm0-dev \
+    libxcb-sync-dev \
+    libxcb-util-dev \
+    libxcb-xfixes0-dev \
+    libxcb-xinput-dev \
+    libxcb-xkb-dev \
+    libxext-dev \
+    libxkbcommon-x11-dev \
+    libxrandr-dev \
+    libxss-dev \
+    nasm \
+    ninja-build \
+    patchelf \
+    pkg-config \
+    zlib1g-dev
+
+ARG DUCKSTATION_VERSION
+RUN --mount=type=secret,id=github_token \
+  --mount=type=bind,source=docker/scripts/gh-api.sh,target=/ci/gh-api.sh \
+  --mount=type=bind,source=docker/scripts/emulator-version.sh,target=/ci/emulator-version.sh \
+  --mount=type=bind,source=docker/scripts/duckstation-build.sh,target=/ci/duckstation-build.sh \
+  mkdir /root-out && \
+  /ci/duckstation-build.sh "${DUCKSTATION_VERSION:-$(/ci/emulator-version.sh duckstation)}" /root-out
+
+FROM scratch AS duckstation-out
+COPY --from=duckstation-build /root-out/ /
+
 # Whichever the *_IMAGE args picked: a stage above, or a prebuilt image.
 FROM ${DOLPHIN_IMAGE} AS dolphin
 FROM ${EDEN_IMAGE} AS eden
 FROM ${CEMU_IMAGE} AS cemu
 FROM ${LICHII_IMAGE} AS lichii
+FROM ${DUCKSTATION_IMAGE} AS duckstation
 
 # runtime stage
 FROM ghcr.io/linuxserver/baseimage-selkies:ubunturesolute
@@ -491,23 +572,6 @@ RUN --mount=type=secret,id=github_token --mount=type=bind,source=docker/scripts/
   tar xf \
     /tmp/dosbox.tar.xz -C \
     /opt/dosbox --strip-components=1 && \
-  echo "**** install duckstation ****" && \
-  DUCKSTATION_ASSET=$(/gh-api "repos/stenzek/duckstation/releases/latest" \
-    | jq -ec '.assets[] | select(.name == "DuckStation-x64.AppImage")') && \
-  DUCKSTATION_URL=$(echo "${DUCKSTATION_ASSET}" | jq -er '.browser_download_url') && \
-  echo "${DUCKSTATION_URL} $(echo "${DUCKSTATION_ASSET}" | jq -er '.updated_at')" > /usr/share/webstation/versions.d/duckstation && \
-  curl -o \
-    /tmp/duck.app -L \
-    "${DUCKSTATION_URL}" && \
-  cd /tmp && \
-  chmod +x duck.app && \
-  ./duck.app --appimage-extract && \
-  mv \
-    squashfs-root \
-    /opt/duckstation && \
-  ln -s \
-    /opt/duckstation/AppRun \
-    /usr/bin/duckstation-qt && \
   echo "**** install flycast ****" && \
   FLYCAST_URL=$(/gh-api "repos/flyinghead/flycast/releases/latest" \
     | jq -er '.assets[] | select(.name | endswith(".AppImage")) | .browser_download_url') && \
@@ -756,6 +820,7 @@ RUN --mount=type=bind,source=pyproject.toml,target=/src/pyproject.toml \
 # add local files and files from build stages
 COPY --from=cemu / /
 COPY --from=dolphin / /
+COPY --from=duckstation / /
 COPY --from=eden / /
 COPY --from=lichii / /
 COPY --from=xbased-out / /

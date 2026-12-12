@@ -59,7 +59,7 @@ cd frontend && npm test                               # room helper tests (node 
 cd frontend && npm ci && npm run build                # room UI build, not covered by CI
 
 # The image. The build context is the repository root, and without the
-# *_IMAGE build args it compiles Dolphin, Eden and Cemu, which takes hours.
+# *_IMAGE build args it compiles Dolphin, Eden, Cemu and DuckStation, which takes hours.
 docker build -f docker/Dockerfile --build-arg VERSION=local -t romm-webstation:local .
 docker/scripts/run-local.sh romm-webstation:local     # smoke tests against any image
 ```
