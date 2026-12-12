@@ -5,7 +5,7 @@
 # gigabytes uncompressed and a GitHub hosted runner only guarantees fourteen
 # free:
 #
-#   emulators  resolves the Dolphin, Eden, Cemu and Lichii versions to build
+#   emulators  resolves the Dolphin, Eden, Cemu, Lichii and DuckStation versions to build
 #              and names a cached image for each in romm-webstation-emulators
 #   emulator   one per emulator: compiles it (Lichii: downloads and checks
 #              it) and pushes that image, unless the tag is already there.
@@ -62,7 +62,7 @@ on:
         type: string
         default: manual
       rebuild_emulators:
-        description: Build Dolphin, Eden, Cemu and Lichii again even if their cached images exist
+        description: Build Dolphin, Eden, Cemu, Lichii and DuckStation again even if their cached images exist
         type: boolean
         default: false
       legacy_tests:
@@ -119,6 +119,7 @@ jobs:
       eden: ${{ steps.refs.outputs.eden }}
       cemu: ${{ steps.refs.outputs.cemu }}
       lichii: ${{ steps.refs.outputs.lichii }}
+      duckstation: ${{ steps.refs.outputs.duckstation }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -135,7 +136,7 @@ jobs:
           set -euo pipefail
           repo="${IMAGE}-emulators"
           matrix='[]'
-          for name in dolphin eden cemu lichii; do
+          for name in dolphin eden cemu lichii duckstation; do
             if [[ "${name}" == lichii && -n "${LICHII_VERSION}" ]]; then
               version="${LICHII_VERSION}"
             else
@@ -148,7 +149,7 @@ jobs:
             # of overwriting the image release builds read.
             recipe=$({
               awk -v n="${name}" '/^FROM / { on = ($0 ~ (" AS " n "-(build|out)$")) } on' docker/Dockerfile
-              cat docker/scripts/gh-api.sh docker/scripts/emulator-version.sh docker/scripts/lichii-release.sh docker/scripts/lichii-install.sh
+              cat docker/scripts/gh-api.sh docker/scripts/emulator-version.sh docker/scripts/lichii-release.sh docker/scripts/lichii-install.sh docker/scripts/duckstation-build.sh
             } | sha256sum | cut -c1-8)
             image="${repo}:${name}-$(printf '%s' "${version}" | tr -c 'A-Za-z0-9_.-' '-')-${recipe}"
             echo "${name}=${image}" >> "$GITHUB_OUTPUT"
@@ -157,7 +158,7 @@ jobs:
           done
           echo "matrix=${matrix}" | tee -a "$GITHUB_OUTPUT"
 
-  # Always runs all four, so the jobs after it never see a skipped
+  # Always runs all five, so the jobs after it never see a skipped
   # dependency; a cache hit finishes in seconds. The concurrency group holds
   # a second build of the same emulator (stable and dev from one push) until
   # the first has pushed, and the re-check below then finds it.
@@ -319,6 +320,7 @@ jobs:
             EDEN_IMAGE=${{ needs.emulators.outputs.eden }}
             CEMU_IMAGE=${{ needs.emulators.outputs.cemu }}
             LICHII_IMAGE=${{ needs.emulators.outputs.lichii }}
+            DUCKSTATION_IMAGE=${{ needs.emulators.outputs.duckstation }}
           # Read by docker/scripts/gh-api.sh for the Dockerfile's version lookups.
           # A secret mount stays out of the layers and the cache key.
           secrets: |

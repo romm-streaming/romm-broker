@@ -18,7 +18,7 @@ are listed under [Releases](/docs/releases#image-tags).
 ## Layout
 
 ```
-docker/Dockerfile        the image, single file, builder stages for Dolphin, Eden, Cemu and Lichii
+docker/Dockerfile        the image, single file, builder stages for Dolphin, Eden, Cemu, Lichii and DuckStation
 docker/root/             files layered over the base image: s6 services, nginx template,
                          emulator defaults, desktop launchers, the MOTD branding
 docker/tests/            smoke tests that boot the built image
@@ -38,7 +38,7 @@ docker-webstation. The broker itself is AGPL-3.0.
 `.github/workflows/image.yml` is the only workflow that touches the image.
 The others call it.
 
-1. **Emulators.** Dolphin, Eden, Cemu and Lichii are not compiled as part of
+1. **Emulators.** Dolphin, Eden, Cemu, Lichii and DuckStation are not compiled as part of
    the image build. A resolve job names a cached image for each in
    `ghcr.io/romm-streaming/romm-webstation-emulators`, tagged with the
    upstream version and a hash of its build recipe, and one job per emulator
@@ -153,6 +153,12 @@ and never start a container. It starts a container with a known
   nginx the only public listener, dev mode is off, the selkies master token
   and the broker secret appear in no response or log, and a container
   started without `BROKER_SECRET` refuses to bring the broker up.
+- **DuckStation.** The emulator is launched in the session desktop the way
+  the broker launches it, and must reach its emulator thread: four threads
+  means it is parked in a startup dialog, which is what an official build
+  does when it refuses to run from an extracted tree. The install must sit
+  under `/home`, where upstream lets its unofficial-build warning be
+  silenced, and a fresh `/config` must already carry that confirmation.
 - **Legacy builds.** Without `EDEN_LEGACY` and `XEMU_LEGACY` the bundled
   Eden and xemu are left alone. A second container with both set swaps in
   the downloaded builds, keeps xemu's argv[0] as `/opt/xemu/AppRun` so the
@@ -188,8 +194,8 @@ docker/scripts/run-local.sh romm-webstation:local
 
 The image carries the broker from your working tree, uncommitted changes
 included. `VERSION` is what it reports as its own and the broker's version.
-Without the `*_IMAGE` build arguments the build compiles Dolphin, Eden and
-Cemu, which takes hours; pass the cached images named in any recent `image`
+Without the `*_IMAGE` build arguments the build compiles Dolphin, Eden, Cemu
+and DuckStation, which takes hours; pass the cached images named in any recent `image`
 run summary to skip that, for example
 `--build-arg DOLPHIN_IMAGE=ghcr.io/romm-streaming/romm-webstation-emulators:dolphin-<version>-<recipe>`.
 

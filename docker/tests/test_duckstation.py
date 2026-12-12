@@ -18,6 +18,7 @@ import subprocess
 import time
 
 import pytest
+
 from conftest import Station
 
 # upstream's unofficial-build check only honours its own "do not show again"

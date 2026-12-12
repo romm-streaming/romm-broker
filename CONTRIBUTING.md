@@ -196,7 +196,7 @@ docker/scripts/run-local.sh romm-webstation:local
 ```
 
 The build context is the repository root. Without the `*_IMAGE` build
-arguments it compiles Dolphin, Eden and Cemu, which takes hours; see
+arguments it compiles Dolphin, Eden, Cemu and DuckStation, which takes hours; see
 [Image pipeline](https://romm-streaming.github.io/romm-broker/docs/developer/image-pipeline#building-locally)
 for how to reuse the cached builds, and for the workflows and tags. Files
 under `docker/` are GPL-3.0 (`docker/LICENSE`); the rest of the repository is
