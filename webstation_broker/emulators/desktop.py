@@ -45,7 +45,6 @@ def leave_desktop(
     Returns:
         True when the desktop is down and no app is still running.
     """
-    switched = True
     try:
         mode = selkies.session_mode()
         if mode is None:
@@ -54,16 +53,19 @@ def leave_desktop(
             selkies.set_desktop_mode(False)
             log.info("desktop: switched back to the application alone")
     except selkies.SessionModeError as exc:
+        # Do not kill the desktop shell while selkies still believes desktop
+        # mode is active: its ShellSupervisor would immediately respawn the
+        # shell and count the kills as crashes.
         log.error("desktop: could not switch back to the application alone: %s", exc)
-        switched = False
+        return False
     # The second pass catches an app launched while the first was being taken.
     for _ in range(2):
         left_open = base.session_apps()
         if not left_open:
-            return switched
+            return True
         closed = base.kill_processes(left_open, term_timeout, kill_timeout, group=False)
         log.info("desktop: closed %d process(es) left in the session", closed)
-    return switched and not base.session_apps()
+    return not base.session_apps()
 
 
 class Desktop(Emulator):

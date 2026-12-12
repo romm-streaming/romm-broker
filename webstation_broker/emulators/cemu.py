@@ -742,6 +742,9 @@ class Cemu(Emulator):
         # itself. Export the root the broker resolved so the settings.xml and
         # pad profile it just wrote are the ones this launch reads.
         env = base_launch_env()
+        # Match the container's desktop entry: Cemu's GTK/wxWidgets UI runs
+        # under Xwayland to avoid Wayland surface and resize issues.
+        env["GDK_BACKEND"] = "x11"
         env["XDG_CONFIG_HOME"] = str(CONFIG_DIR.parent)
         env["XDG_DATA_HOME"] = str(DATA_DIR.parent)
         log.info("launching cemu (rom=%s, mlc=%s, config=%s)", rom_path, MLC_DIR, CONFIG_DIR)

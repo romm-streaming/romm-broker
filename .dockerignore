@@ -1,0 +1,15 @@
+# The image build reads pyproject.toml, webstation_broker/, frontend/ and
+# docker/ from the repository root; nothing else belongs in the context.
+.git
+.github
+.venv
+.superpowers
+docs
+tests
+scripts
+docker/tests
+frontend/dist
+**/node_modules
+**/__pycache__
+**/.pytest_cache
+**/.ruff_cache

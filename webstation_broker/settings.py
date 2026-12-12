@@ -132,6 +132,25 @@ GAME_SWAP_TIMEOUT = float(os.environ.get("BROKER_GAME_SWAP_TIMEOUT", "600"))
 `BROKER_GAME_SWAP_TIMEOUT` (default `600`); the room is ended after that.
 """
 
+ROMM_PROBE_TIMEOUT = float(os.environ.get("BROKER_ROMM_PROBE_TIMEOUT", "2.0"))
+"""Seconds allowed for asking RomM its version, from `BROKER_ROMM_PROBE_TIMEOUT` (default `2.0`).
+
+A RomM that does not answer in time gets nothing gated; see `compat`.
+"""
+
+ROMM_PROBE_TTL = float(os.environ.get("BROKER_ROMM_PROBE_TTL", "300"))
+"""Seconds a RomM version answer is kept, from `BROKER_ROMM_PROBE_TTL` (default `300`).
+
+A failed probe is kept for `ROMM_PROBE_RETRY` seconds instead.
+"""
+
+ROMM_PROBE_RETRY = float(os.environ.get("BROKER_ROMM_PROBE_RETRY", "30"))
+"""Seconds a failed RomM version probe is kept, from `BROKER_ROMM_PROBE_RETRY` (default `30`).
+
+Shorter than `ROMM_PROBE_TTL`, so a RomM that was still starting is asked
+again soon, and long enough that one that is down is not asked on every launch.
+"""
+
 EMULATOR_WATCH_INTERVAL = float(os.environ.get("BROKER_EMULATOR_WATCH_INTERVAL", "15"))
 """Seconds between checks that the session's emulator is still running, from
 `BROKER_EMULATOR_WATCH_INTERVAL` (default `15`); `0` turns the watch off.

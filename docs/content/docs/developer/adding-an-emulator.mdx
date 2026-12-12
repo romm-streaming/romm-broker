@@ -86,8 +86,9 @@ Nothing in the tests needs a display or a real binary.
 ### Update the image and the docs
 
 The container has to ship the binary: add it to the runtime stage of
-docker-webstation's `Dockerfile` on the `romm` branch, plus any default
-config and controller profile under `root/defaults/`. Then document the
+`docker/Dockerfile`, plus any default config and controller profile under
+`docker/root/defaults/`, and a smoke check under `docker/tests/` if a boot
+can verify it. See [Image pipeline](/docs/developer/image-pipeline). Then document the
 launcher here: its row in [Supported emulators](/docs/emulators), its
 variables under [Emulator settings](/docs/configuration/emulators), and its
 first-run steps under [Emulator setup](/docs/emulators/setup).

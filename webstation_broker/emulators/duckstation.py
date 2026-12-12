@@ -983,7 +983,7 @@ class Duckstation(Emulator):
         Preparing the data dir means patching settings.ini, then carrying an
         older archive's per-game memory card over to the pinned card. The
         binary comes from env `DUCKSTATION_BIN` (default
-        `/opt/duckstation/AppRun`). With `resume_slot` set, the resume state
+        `/usr/bin/duckstation-qt`). With `resume_slot` set, the resume state
         `_resume_state_for` claims for this disc is passed with `-statefile`;
         a resume with no state on disk is logged and boots clean. The disc is
         recorded on the instance so the exit can mark the state it writes as

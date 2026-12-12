@@ -293,10 +293,12 @@ def _mark_import_fresh() -> None:
         if (IMPORT_STATE_DIR / "pending").exists() or (IMPORT_STATE_DIR / "journal").exists():
             log.error(
                 "lichii: an interrupted profile import is on record in %s, refusing to launch; "
-                "recover or discard it from the Lichii GUI in desktop mode",
+                "open Lichii in desktop mode, click Retry to recover it, then Start fresh",
                 IMPORT_STATE_DIR,
             )
-            raise ImportPendingError(f"interrupted Lichii profile import in {IMPORT_STATE_DIR}")
+            raise ImportPendingError(
+                f"interrupted Lichii profile import in {IMPORT_STATE_DIR}", state_dir=IMPORT_STATE_DIR
+            )
         if (IMPORT_STATE_DIR / "complete").exists() or (IMPORT_STATE_DIR / "fresh").exists():
             return
         IMPORT_STATE_DIR.mkdir(parents=True, exist_ok=True)

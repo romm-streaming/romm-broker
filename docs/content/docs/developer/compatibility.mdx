@@ -1,0 +1,140 @@
+---
+title: "RomM compatibility"
+description: "How the broker stays compatible with older RomM releases: the additive API rule, version detection, feature gates and the recorded-call tests."
+---
+
+The image follows the broker's `master` and its releases, while RomM installs
+are pinned and upgraded on their owners' schedule. So one broker has to work
+with every RomM release still in the field, including ones older than itself.
+Three things keep that true: the API only grows, the broker finds out which
+RomM it is talking to, and the calls each supported RomM release makes are
+replayed against the current code on every pull request.
+
+## Supported RomM releases
+
+| RomM | Recorded calls |
+| --- | --- |
+| 5.4.1 | `tests/compat/fixtures/romm-5.4.1/` |
+| 5.4.0 | `tests/compat/fixtures/romm-5.4.0/` |
+
+A release is supported when it has a fixture directory. Newer RomM releases
+are expected to work, because the API is additive, and get a directory of
+their own once they are out. A release is only dropped deliberately, by
+removing its directory, its name from
+`test_every_supported_release_has_recordings` in `test_replay.py`, and any
+`FEATURES` entry that existed for it.
+
+## The API is additive
+
+Add a field or a route; never remove one, rename one, or change what an
+existing one means. A RomM that has not heard of a new field ignores it, and
+one that still reads an old field keeps finding it. Most changes need nothing
+more than this, which is why the feature table below is empty today.
+
+## Version detection
+
+[`compat.romm_version`](/docs/developer/reference/compat) answers "which RomM
+is this?" once per game launch (an activate, or the swap-in of a
+[game swap](/docs/api/swap)), in this order:
+
+1. **The `X-RomM-Version` header.** When the launch request carries one
+   that reads as `MAJOR.MINOR.PATCH`, it is used and RomM is not asked
+   anything. A value that is not a version is ignored and the heartbeat is
+   asked instead. No RomM release sends the header yet; the broker reads it
+   so a future one can skip the probe.
+2. **The heartbeat.** Otherwise the broker makes one `GET` to
+   `<callback base_url>/api/heartbeat`, the same RomM origin the launch
+   callback names, and reads `SYSTEM.VERSION` from the answer. The answer is
+   kept per origin for `BROKER_ROMM_PROBE_TTL` seconds (default `300`), and
+   the whole exchange is cut off after `BROKER_ROMM_PROBE_TIMEOUT` seconds
+   (default `2.0`). Both are listed under
+   [Broker settings](/docs/configuration).
+3. **Unknown.** If there is no header and the probe fails, times out, or
+   returns something that is not `MAJOR.MINOR.PATCH` (a RomM run from source
+   reports `development`), the version is `compat.NEWEST`, which compares
+   above every real version and prints as `unknown`.
+
+Detection never fails a launch. A failed probe is cached for
+`BROKER_ROMM_PROBE_RETRY` seconds (default `30`), so a RomM that is down is
+not asked on every launch and one that was still starting is asked again
+soon. An outage is logged once per outage with the exception type and HTTP status only. The
+exception text is left out on purpose: httpx writes the full request URL into
+it, credentials included.
+
+The detected version is stored on the session's game and reported back while
+a session is running, so you can see what the broker decided:
+
+| Where | Fields |
+| --- | --- |
+| [`GET /api/session/status`](/docs/api/status) | `romm_version`, `features` |
+| the room context | `rommVersion`, `features` |
+
+`features` maps every name in `compat.FEATURES` to whether the detected RomM
+handles it. With an empty table it is `{}`. Between the two halves of a game
+swap there is no game, so the version is `null` and every feature reads
+true.
+
+## Gating a behaviour on a feature
+
+Reach for a gate only when the additive rule is not enough: the broker has to
+do something an older RomM would mishandle, and doing the old thing for
+everyone is not acceptable either.
+
+1. Name the behaviour in `compat.FEATURES`, with the first RomM release that
+   handles it. The name and version here are made up for the example:
+
+   ```python
+   FEATURES: dict[str, Version] = {
+       "chunked_save_upload": parse("5.5.0"),
+   }
+   ```
+
+2. Ask at the one place the behaviour diverges:
+
+   ```python
+   if compat.supports("chunked_save_upload", version):
+       ...  # what a current RomM gets
+   else:
+       ...  # the workaround for a RomM known to be older
+   ```
+
+3. Add tests for both sides, and a test that an unknown version takes the
+   current path.
+
+The rules that go with it:
+
+- **Never compare version numbers inline.** The table is the single list of
+  what the broker does differently for an old RomM, and what can be deleted
+  when that RomM is dropped.
+- **An unknown version is the newest.** `supports` is true for `NEWEST`, so a
+  gate can only ever switch a workaround on for a RomM positively known to be
+  old. It must never be what makes a launch fail.
+- **A misspelt feature name raises `KeyError`** and does not quietly gate
+  nothing.
+
+## The recorded calls
+
+`tests/compat/fixtures/romm-<version>/` holds one JSON file per call that
+RomM release makes to the broker (activate, status, join, save and load
+state, the state-file and memory-card routes, disc swap, imports, exports and
+exit), recorded from that release's source.
+`tests/compat/test_replay.py` replays each recorded call on its own against
+the current app, with a fake emulator standing in for the launcher, and
+asserts on the fields that release relies on. A call that needs a running
+session is preceded by that release's own `06-activate.json`.
+
+- **Don't edit a recording to make it pass.** A failure there is a RomM in
+  the field breaking. Fix the broker, or add a `FEATURES` entry.
+- **A new RomM release gets a new directory.** Copy the newest one, then
+  bring it in line with what the new release actually sends: read its
+  streaming client, add a file for each new call, and change the requests
+  that differ. Keep the existing file names: the activate file and the
+  `_RELIED_ON` and `_FRAMELESS` tables in `test_replay.py` are looked up by
+  name. Add the new directory's name to
+  `test_every_supported_release_has_recordings`, and if the new release
+  starts relying on a response field the replay does not check yet, add it
+  to `_RELIED_ON`.
+- **An old directory is only removed when support for that release is
+  dropped**, in the same change that says so on this page.
+
+Run just these with `.venv/bin/pytest tests/compat tests/test_compat.py`.

@@ -1,0 +1,30 @@
+{
+  "name": "Push a state file into the working slot",
+  "source": "backend/handler/streaming/states.py:230 (push_state_file); callers states.py:748 (push_resume_state), states.py:816 (hydrate_states_to_broker)",
+  "method": "PUT",
+  "path": "/streaming/api/session/state-file",
+  "headers": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "{content_length}",
+    "X-Broker-Secret": "{secret}",
+    "X-State-Core": "{core}"
+  },
+  "query": {
+    "filename": "Super Mario World.state"
+  },
+  "body": {
+    "content_type": "application/octet-stream",
+    "bytes": "{state_file}"
+  },
+  "reads": {
+    "status": "str"
+  },
+  "expect_values": {
+    "status": "ok"
+  },
+  "accepts_status": [
+    200
+  ],
+  "needs_session": true,
+  "notes": "Raw request body. `filename` is quote()d with safe='' and is the library name with RomM's capture stamp stripped (RetroArch: '<rom file stem>.state', '.stateN' or '.state.auto'; it must be a name the running emulator would write for the loaded rom). `X-State-Core` is sent only when RomM knows the core: the state's stored core, else the `core` the activate reply named, else the configured/default core; omit the header otherwise. Sent after activate on webstation (resume push and background hydration). Success is exactly body.status == 'ok'; any refusal is a logged False, never raised. Path carries RomM's default webstation subfolder '/streaming' (config `subfolder`, protocol.py:149-168); it matches the broker's default SUBFOLDER/PREFIX. X-Broker-Secret is only sent when a broker_secret is configured. Sent with stdlib urllib, which also adds Host, User-Agent, Accept-Encoding: identity and Connection: close."
+}

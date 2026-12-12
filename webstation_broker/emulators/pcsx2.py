@@ -1224,7 +1224,7 @@ def _pine_game_serial() -> Optional[str]:
 class Pcsx2(Emulator):
     """PlayStation 2 sessions on pcsx2-qt.
 
-    The broker launches `pcsx2-qt -batch -fullscreen -- <disc>` after forcing
+    The broker launches `pcsx2-qt -nogui -batch -fullscreen -- <disc>` after forcing
     its settings into PCSX2.ini (PINE on, fullscreen, no shutdown confirm, no
     setup wizard, no state on shutdown, the broker's folder card in Slot 1)
     and binding Pad1 to the Selkies SDL gamepad. Save states are driven over
@@ -1384,7 +1384,9 @@ class Pcsx2(Emulator):
         log.info(
             "launching pcsx2 (rom=%s, resume_slot=%s, data=%s)", rom_path, resume_slot, DATA_DIR
         )
-        self._spawn([binary, "-batch", "-fullscreen", "--", str(rom_path)], env)
+        # -nogui: otherwise pcsx2-qt shows and focuses its game list window, which
+        # selkies-wm then keeps above the unfocused fullscreen game.
+        self._spawn([binary, "-nogui", "-batch", "-fullscreen", "--", str(rom_path)], env)
 
         # Always: the watchdog verifies boot, and delivers a state only if one
         # was asked for.

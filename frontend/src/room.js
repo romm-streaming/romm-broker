@@ -8,8 +8,9 @@ import {
     parseTouchOpacity,
 } from './touchOpacity.js';
 import { showsMenuButton, toggleEmulatorMenu } from './emulatorMenu.js';
-import { showsResetButton, requestCoreOptionsReset } from './coreOptionsReset.js';
+import { showsResetButton, requestCoreOptionsReset, resetPopoverPosition } from './coreOptionsReset.js';
 import { slotsOf } from './gamepadSlots.js';
+import { seatTokenRejected } from './seatToken.js';
 import { createSwapGeneration, renderSwapView, swapViewForMessage, swapViewForPhase } from './gameSwap.js';
 import {
     BUTTONS as REMAP_BUTTONS,
@@ -1386,6 +1387,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     let ws;
     let reconnectTimer = null;
     let reconnectAttempts = 0;
+    let socketOpened = false;
     let sessionEnded = false;
     const MAX_RECONNECT_ATTEMPTS = 8;
     let username = localStorage.getItem('collab_username');
@@ -2520,6 +2522,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     };
 
     const connectWebSocket = () => {
+        socketOpened = false;
         const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
         // Base-relative so the SUBFOLDER prefix carries through.
         const basePath = new URL('.', window.location.href).pathname;
@@ -2546,6 +2549,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             ws.onopen = () => {
                 console.log('[WS] Collaboration WebSocket connected.');
                 reconnectAttempts = 0;
+                socketOpened = true;
                 adoptSocketWorker();
                 // A swap may have finished while the socket was closed.
                 refreshGameContext();
@@ -2761,18 +2765,33 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             ws.onclose = (event) => {
                 console.log('[WS] WebSocket closed.', event.code);
-                // 1008 is the server explicitly rejecting the token/session (room.py)
-                // so retrying would just be rejected again; anything else (most
-                // commonly 1006, an abnormal closure with no close frame - a broker
-                // restart from uvicorn --reload, a session-teardown race, a network
-                // blip) is worth a few reconnect attempts before giving up.
+                // After accept, 1008 means this seat was taken away (room.py, session.py); a refused handshake arrives as 1006, like a blip, so only a socket that never opened is probed below.
                 if (sessionEnded || event.code === 1008 || reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
                     handleControllerDisconnect();
                     return;
                 }
-                reconnectAttempts += 1;
-                const delay = Math.min(1000 * 2 ** (reconnectAttempts - 1), 10000);
-                reconnectTimer = setTimeout(connectWebSocket, delay);
+                const scheduleReconnect = () => {
+                    reconnectAttempts += 1;
+                    const delay = Math.min(1000 * 2 ** (reconnectAttempts - 1), 10000);
+                    reconnectTimer = setTimeout(connectWebSocket, delay);
+                };
+                // Seat tokens are minted per session, so one the broker no longer knows can never open again.
+                if (!socketOpened) {
+                    seatTokenRejected(COLLAB_DATA.userToken).then((rejected) => {
+                        if (sessionEnded) return;
+                        if (rejected) {
+                            // Only a controller can relaunch; a viewer's seat may have been reclaimed while the session runs.
+                            if (COLLAB_DATA.userRole === 'controller') {
+                                document.getElementById('disconnection-detail').textContent = t('disconnect.relaunch');
+                            }
+                            handleControllerDisconnect();
+                        } else {
+                            scheduleReconnect();
+                        }
+                    });
+                    return;
+                }
+                scheduleReconnect();
             };
             ws.onerror = (err) => console.error('[WS] WebSocket error:', err);
         }
@@ -3786,12 +3805,15 @@ document.addEventListener('DOMContentLoaded', async () => {
     const resetCancelBtn = document.getElementById('core-options-reset-cancel');
     const isResetPopoverOpen = () => !resetPopover.classList.contains('hidden');
     const placeResetPopover = () => {
-        const btn = resetBtn.getBoundingClientRect();
-        const width = resetPopover.offsetWidth;
-        const fitsRight = btn.right + POPOVER_GAP + width + POPOVER_GAP <= window.innerWidth;
-        const left = fitsRight ? btn.right + POPOVER_GAP : btn.left - POPOVER_GAP - width;
-        resetPopover.style.left = `${Math.max(POPOVER_GAP, left)}px`;
-        resetPopover.style.bottom = `${Math.max(POPOVER_GAP, window.innerHeight - btn.bottom)}px`;
+        const pos = resetPopoverPosition(
+            resetBtn.getBoundingClientRect(),
+            document.getElementById('stream-buttons').getBoundingClientRect(),
+            {width: resetPopover.offsetWidth, height: resetPopover.offsetHeight},
+            {width: window.innerWidth, height: window.innerHeight},
+            POPOVER_GAP,
+        );
+        resetPopover.style.left = `${pos.left}px`;
+        resetPopover.style.bottom = `${pos.bottom}px`;
     };
     const setResetPopover = (open) => {
         resetPopover.classList.toggle('hidden', !open);

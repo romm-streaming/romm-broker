@@ -11,10 +11,37 @@ permissions:
 jobs:
   release-please:
     runs-on: ubuntu-latest
+    outputs:
+      release_created: ${{ steps.rp.outputs.release_created }}
+      tag_name: ${{ steps.rp.outputs.tag_name }}
     steps:
       # Keeps the tag and the version pip records inside the image the same
       # number, so the container can be trusted about which broker it runs.
       - uses: googleapis/release-please-action@v4
+        id: rp
         with:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+
+  # A new release builds the image from its tag and, once the smoke suite
+  # passes, moves latest and vX.Y.Z to it. If this fails, latest stays where
+  # it was; run image.yml by hand with channel stable and the tag as ref to
+  # try again without cutting another release.
+  image:
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    permissions:
+      contents: read
+      packages: write
+    # Shared with the weekly package check, so the two never publish stable
+    # tags at the same time.
+    concurrency:
+      group: image-stable
+      cancel-in-progress: false
+    uses: ./.github/workflows/image.yml
+    with:
+      channel: stable
+      ref: ${{ needs.release-please.outputs.tag_name }}
+      publish: true
+      force: true
+      reason: release

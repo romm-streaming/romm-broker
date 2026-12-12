@@ -347,13 +347,13 @@ def test_launch_stops_first_patches_config_and_spawns(
 def test_launch_uses_the_default_binary_path_when_unset(
     monkeypatch: pytest.MonkeyPatch, rom_root: Path, config_path: Path
 ) -> None:
-    """Launch falls back to the default binary path when AZAHAR_BIN is unset."""
+    """Launch falls back to the image wrapper path and pins Xwayland when AZAHAR_BIN is unset."""
     monkeypatch.delenv("AZAHAR_BIN", raising=False)
     monkeypatch.setattr(azahar.Azahar, "stop", lambda self: None)
     monkeypatch.setattr(azahar, "_patch_config", lambda: None)
-    spawned = {}
+    spawned: dict[str, Any] = {}
     monkeypatch.setattr(
-        azahar.Azahar, "_spawn", lambda self, cmd, env: spawned.update(cmd=cmd)
+        azahar.Azahar, "_spawn", lambda self, cmd, env: spawned.update(cmd=cmd, env=env)
     )
     rom = rom_root / "game.3ds"
     rom.write_bytes(b"")
@@ -361,7 +361,8 @@ def test_launch_uses_the_default_binary_path_when_unset(
 
     emu.launch(rom, resume_slot=None)
 
-    assert spawned["cmd"][0] == "/opt/azahar/AppRun"
+    assert spawned["cmd"][0] == "/usr/bin/azahar"
+    assert spawned["env"]["QT_QPA_PLATFORM"] == "xcb"
 
 
 def test_launch_logs_and_ignores_a_resume_slot(

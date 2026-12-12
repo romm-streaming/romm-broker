@@ -22,3 +22,7 @@ frontend/dist/
 .superpowers/
 .claude
 docs/superpowers/
+
+# Image smoke suite
+docker/tests/.venv/
+docker/tests/artifacts/

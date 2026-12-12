@@ -41,3 +41,85 @@ jobs:
       - name: Test the room frontend
         working-directory: frontend
         run: npm test
+
+  # Lints the image tree. The job above covers the broker; this covers the
+  # shell the image runs at boot, the workflows, and the smoke suite, which
+  # keeps its own ruff rules in docker/tests/ruff.toml.
+  image-lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Shellcheck
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y -qq shellcheck >/dev/null
+          files=$(git ls-files 'docker/scripts/*.sh' 'docker/root/usr/bin/*' 'docker/root/usr/local/bin/*' 'docker/root/etc/s6-overlay/s6-rc.d/*/run' 'docker/root/defaults/*.sh')
+          echo "${files}"
+          # shellcheck disable=SC2086
+          shellcheck -s bash -e SC1091 ${files}
+
+      - name: Hadolint (informational)
+        continue-on-error: true
+        run: docker run --rm -i hadolint/hadolint hadolint --ignore DL3008 --ignore DL3003 --ignore DL3013 --ignore DL4006 --ignore SC2086 - < docker/Dockerfile
+
+      - name: Workflow lint
+        run: docker run --rm -v "${PWD}:/repo" -w /repo rhysd/actionlint:latest -color
+
+      - name: Smoke suite lint
+        run: |
+          pip install -q "ruff==0.16.1"
+          ruff check docker/tests
+          ruff format --check docker/tests
+
+  # Whether this pull request touches anything the image is built from. A
+  # docs or test-only change skips the two hour build.
+  image-changes:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      image: ${{ steps.filter.outputs.image }}
+    steps:
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            image:
+              - 'docker/**'
+              - 'webstation_broker/**'
+              - 'frontend/**'
+              - 'pyproject.toml'
+              - '.dockerignore'
+              - '.github/workflows/image.yml'
+              - '.github/workflows/ci.yml'
+
+  # Builds the image from this pull request and runs the smoke suite against
+  # it, without publishing. Branches in this repository only: a fork's token
+  # cannot push the candidate to GHCR, which the test runner pulls it from,
+  # so a fork PR gets the lint jobs and this check is skipped. To test one, a
+  # maintainer reads the whole diff, pushes the reviewed head commit by SHA
+  # to a branch here and opens a draft PR from it.
+  image:
+    needs: image-changes
+    if: |
+      needs.image-changes.outputs.image == 'true' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    # A new push replaces the build in flight rather than queueing a second
+    # multi-hour run and a second ten gigabyte candidate.
+    concurrency:
+      group: image-pr-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/image.yml
+    with:
+      channel: dev
+      publish: false
+      reason: pr
+      legacy_tests: true

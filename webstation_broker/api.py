@@ -27,7 +27,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
-from . import callback, firmware, imports, memcard, saves, screenshot, selkies, session, settings
+from . import callback, compat, firmware, imports, memcard, saves, screenshot, selkies, session, settings
 from .emulators import REGISTRY, arcade_cores, get_emulator, retroarch, retroarch_cores, rom_cache
 from .emulators.base import (
     STATE_HEAD_BYTES,
@@ -1030,6 +1030,41 @@ def _unwritable_cause(exc: Exception) -> Optional[OSError]:
     return None
 
 
+_IMPORT_PENDING_MESSAGE = (
+    "Lichii has an unfinished profile import. In RomM, go to Administration > Streaming and click "
+    "Open desktop for this container, start Lichii from the desktop, click Retry when it asks to "
+    "recover the unfinished import, then choose Start fresh or Import. Then launch the game again."
+)
+"""The `emulator_import_pending` message, shown to the player as-is.
+
+Only Lichii raises `ImportPendingError`. The labels are Lichii's own (its
+"Recover unfinished import" question, then its "Bring your data along" prompt):
+Lichii cannot start fresh while an import is pending, so Retry comes first.
+`_import_pending_message` appends the manual delete command after these steps.
+"""
+
+
+def _import_pending_message(exc: ImportPendingError) -> str:
+    """Build the `emulator_import_pending` message: the Lichii steps, then the delete command.
+
+    Deleting `pending` and `journal` by hand is the other way out, but it throws
+    away the journal Lichii recovers half-moved files from, so it is offered
+    second and with that warning.
+
+    Args:
+        exc: The refusal, carrying the import record directory when known.
+
+    Returns:
+        The message shown to the player.
+    """
+    state_dir = exc.state_dir if exc.state_dir is not None else Path("/config/.local/share/lichii.migration")
+    command = f"docker exec <container> rm -f {state_dir / 'pending'} {state_dir / 'journal'}"
+    return (
+        f"{_IMPORT_PENDING_MESSAGE} Or, if you do not need the old profile, delete the import record "
+        f"instead: {command} (this discards the recovery journal), then launch the game again."
+    )
+
+
 def _launch_error(emulator: str, exc: Exception) -> HTTPException:
     """Map an exception from `Emulator.launch` to the coded error activate and swap-in raise.
 
@@ -1054,10 +1089,7 @@ def _launch_error(emulator: str, exc: Exception) -> HTTPException:
     if isinstance(exc, ImportPendingError):
         detail.update(
             error="emulator_import_pending",
-            message=(
-                f"{emulator} has an interrupted profile import on record; "
-                "recover or discard it from the emulator in desktop mode"
-            ),
+            message=_import_pending_message(exc),
         )
         return HTTPException(status_code=409, detail=detail)
     cause = _unwritable_cause(exc)
@@ -1074,6 +1106,41 @@ def _launch_error(emulator: str, exc: Exception) -> HTTPException:
         return HTTPException(status_code=500, detail=detail)
     detail.update(error="emulator_launch_failed", message=f"{emulator} failed to launch; see the broker log")
     return HTTPException(status_code=500, detail=detail)
+
+
+async def _detect_romm(base_url: str, request: Request) -> str:
+    """Learn which RomM asked for this launch, without ever failing it.
+
+    Args:
+        base_url: The RomM origin the callback resolved to; its heartbeat is
+            asked when the request names no version.
+        request: The launch request, whose `X-RomM-Version` header wins.
+
+    Returns:
+        The version as RomM wrote it, or `unknown` when it could not be
+        learned, in which case nothing is gated.
+    """
+    try:
+        return str(await compat.romm_version(base_url, request.headers.get("x-romm-version")))
+    except Exception:
+        # Detection only ever switches a workaround on; a bug in it must not
+        # cost the player their launch.
+        log.exception("version probe: detection failed, reporting RomM as unknown and gating nothing")
+        return str(compat.NEWEST)
+
+
+def _romm_report(game: Optional[dict[str, Any]]) -> tuple[Optional[str], dict[str, bool]]:
+    """Report the RomM version a game was launched by, and what it handles.
+
+    Args:
+        game: The session's game, or None or empty between the games of a swap.
+
+    Returns:
+        The version string recorded at launch (None when there is no game) and
+        every `compat.FEATURES` name mapped to whether that RomM handles it.
+    """
+    version = (game or {}).get("romm_version")
+    return version, compat.flags(compat.parse(version))
 
 
 async def _start_session(body: ActivateIn, request: Request) -> dict[str, Any]:
@@ -1487,6 +1554,7 @@ async def _launch_game(body: GameIn, request: Request, route: str) -> dict[str, 
 
     payload = body.model_dump()
     payload["callback"] = _resolve_callback(body.callback, request)
+    romm = await _detect_romm(payload["callback"]["base_url"], request)
     new_room = route == "activate"
     if new_room:
         sess = session.new_session(payload, emulator, str(rom_file) if rom_file else None)
@@ -1502,14 +1570,16 @@ async def _launch_game(body: GameIn, request: Request, route: str) -> dict[str, 
     )
     identity = emulator.import_identity or imports.SessionIdentity(None, "none")
     game["import_identity"] = {"value": identity.value, "source": identity.source}
+    game["romm_version"] = romm
 
     log.info(
-        "session %s %s: game %s, emulator=%s multiplayer=%s",
+        "session %s %s: game %s, emulator=%s multiplayer=%s romm=%s",
         sess["id"],
         "started" if new_room else "swapped in a game",
         game["game_id"],
         body.emulator,
         sess["multiplayer"],
+        romm,
     )
 
     resume_slot = save.resume_slot if save else None
@@ -1577,6 +1647,7 @@ async def _launch_game(body: GameIn, request: Request, route: str) -> dict[str, 
         **{key: value for key, value in reported.items() if value},
         **({"core_rule": pick.rule} if pick is not None else {}),
         "firmware": firmware_report,
+        **emulator.activate_report(),
     }
 
 
@@ -3335,7 +3406,11 @@ async def status() -> dict[str, Any]:
         controlling `user` and the seated `viewers`. While swapping there is no
         game, so the game fields are None and the flags False. Both shapes
         carry `last_exit`, how the most recent game end of this broker process
-        went (an exit or a swap-out), or None before the first one.
+        went (an exit or a swap-out), or None before the first one. An active
+        session also carries `romm_version` (what the RomM that launched the
+        game reported, `unknown` when it could not be learned, None while
+        swapping) and `features` (each `compat.FEATURES` name, True when that
+        RomM handles it; all True while `romm_version` is None or `unknown`).
 
     Raises:
         HTTPException: 403 on a bad secret.
@@ -3345,7 +3420,10 @@ async def status() -> dict[str, Any]:
         return {"active": False, "last_exit": session.LAST_OUTCOME}
     game = sess.get("game") or {}
     emulator = game.get("emulator_obj")
+    romm_version, features = _romm_report(game)
     return {
+        "romm_version": romm_version,
+        "features": features,
         "last_exit": session.LAST_OUTCOME,
         "active": sess.get("active", False),
         "session_id": sess["id"],
@@ -3584,7 +3662,8 @@ async def context(
         only), `phase` (`playing` or `swapping`), `supportsSettingsReset`
         (whether the emulator has core options the room can reset; False
         between games), `settingsResetPending` (whether a reset is waiting for
-        the next launch) and the stream `iframeSrc`.
+        the next launch), `rommVersion` and `features` (as `romm_version` and
+        `features` on status) and the stream `iframeSrc`.
 
     Raises:
         HTTPException: 409 when no session is active, or when an invite arrival
@@ -3631,6 +3710,7 @@ async def context(
     log.debug("context: resolved %s as %s (session %s)", role, username, sess["id"])
     game = sess.get("game")
     emulator: Optional[Emulator] = game["emulator_obj"] if game else None
+    romm_version, features = _romm_report(sess.get("game"))
     supports_reset = bool(emulator is not None and emulator.supports_settings_reset)
     reset_pending = supports_reset and await anyio.to_thread.run_sync(
         emulator.settings_reset_pending
@@ -3648,6 +3728,8 @@ async def context(
         "emulator": emulator.name if emulator is not None else None,
         "phase": sess.get("phase", session.PHASE_PLAYING),
         "supportsSettingsReset": supports_reset,
+        "rommVersion": romm_version,
+        "features": features,
         "settingsResetPending": bool(reset_pending),
         # Relative to the page base; the token rides the fragment, which the
         # selkies client reads and no request line carries.

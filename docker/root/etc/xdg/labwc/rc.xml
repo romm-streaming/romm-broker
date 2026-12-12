@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<!--
+  Read by selkies-wm only where the user's ~/.config has no rc.xml of its own, so keep
+  it to this block: any other section here would change the defaults for every app.
+  Supermodel's SDL window opens at a fixed size, which selkies-wm does not maximize by
+  itself. Maximized, the window follows the display as the browser resizes it, and
+  Supermodel scales the game to the window. RomM launches also run it borderless.
+-->
+<openbox_config>
+  <applications>
+    <application class="supermodel">
+      <maximized>yes</maximized>
+    </application>
+  </applications>
+</openbox_config>

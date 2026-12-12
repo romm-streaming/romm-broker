@@ -1,0 +1,583 @@
+# Build, test and publish the romm-webstation image from this repository.
+#
+# The image installs the broker from the checkout it is built from, so one
+# commit names both. Separate runners, because the image is about ten
+# gigabytes uncompressed and a GitHub hosted runner only guarantees fourteen
+# free:
+#
+#   emulators  resolves the Dolphin, Eden, Cemu, Lichii and DuckStation versions to build
+#              and names a cached image for each in romm-webstation-emulators
+#   emulator   one per emulator: compiles it (Lichii: downloads and checks
+#              it) and pushes that image, unless the tag is already there.
+#              Tags carry the upstream version and a hash of the Dockerfile
+#              stage, so a new release or a changed build recipe builds
+#              again and nothing else does.
+#   build    compiles and pushes the image to GHCR by digest only, untagged,
+#            so nothing user facing moves until the tests pass
+#   test     pulls that digest, records package versions, runs the smoke
+#            suite (boots the container, activates a desktop session, lands on
+#            it in a browser) and a report only vulnerability scan
+#   publish  points the real tags at the tested digest with imagetools, no
+#            re-upload
+#   cleanup  drops the untagged digest when a passing candidate was not published
+#
+# Called by ci.yml for pull requests (never publishes), image-dev.yml for
+# commits on master, release.yml for a new release and package-check.yml for
+# the weekly rebuild. Run it by hand for a dry run, or to publish a release
+# whose first build failed: channel stable, the release tag as ref, publish
+# and force on.
+#
+# Tags. stable: latest, vX.Y.Z, vX.Y.Z-<pkg>. dev: dev, dev-<sha7>,
+# dev-<sha7>-<pkg>. <pkg> is the package hash, eight hex digits over the
+# image's package list and emulator versions. A stable build whose
+# vX.Y.Z-<pkg> tag already exists carries nothing new and is not published
+# again unless forced; that tag is the only record of the hash, nothing is
+# committed back to the repository.
+name: image
+run-name: "image ${{ inputs.channel }} ${{ inputs.ref || github.ref_name }} (${{ inputs.reason }})"
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: stable publishes latest/vX.Y.Z, dev publishes dev
+        required: true
+        type: choice
+        options: [dev, stable]
+        default: dev
+      ref:
+        description: Git ref to build. stable needs a vX.Y.Z release tag. Empty builds the selected branch.
+        type: string
+        default: ""
+      publish:
+        description: Point the tags at the tested digest. Off is a dry run.
+        type: boolean
+        default: false
+      force:
+        description: Publish a stable build even when its package hash tag already exists
+        type: boolean
+        default: false
+      reason:
+        description: Free text shown in the run name
+        type: string
+        default: manual
+      rebuild_emulators:
+        description: Build Dolphin, Eden, Cemu, Lichii and DuckStation again even if their cached images exist
+        type: boolean
+        default: false
+      legacy_tests:
+        description: Also test the EDEN_LEGACY and XEMU_LEGACY swaps, which download from upstream
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      channel:
+        required: true
+        type: string
+      ref:
+        type: string
+        default: ""
+      publish:
+        type: boolean
+        default: false
+      force:
+        type: boolean
+        default: false
+      reason:
+        type: string
+        default: call
+      rebuild_emulators:
+        type: boolean
+        default: false
+      legacy_tests:
+        type: boolean
+        default: false
+
+# A caller must grant at least these; GitHub refuses the call otherwise.
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  # The image keeps the name it had in its own repository, so nobody's
+  # compose file changes. Both packages are owned by the organisation and
+  # grant this repository write access in their settings.
+  IMAGE: ghcr.io/romm-streaming/romm-webstation
+  PACKAGE: romm-webstation
+  # The commit every job checks out. Empty means the one that triggered the run.
+  BUILD_REF: ${{ inputs.ref || github.sha }}
+
+jobs:
+  emulators:
+    name: Resolve emulators
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.refs.outputs.matrix }}
+      dolphin: ${{ steps.refs.outputs.dolphin }}
+      eden: ${{ steps.refs.outputs.eden }}
+      cemu: ${{ steps.refs.outputs.cemu }}
+      lichii: ${{ steps.refs.outputs.lichii }}
+      duckstation: ${{ steps.refs.outputs.duckstation }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.BUILD_REF }}
+
+      - name: Resolve versions and cache tags
+        id: refs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Empty unless the repository variable holds a known-good Lichii
+          # tag, which pins the Lichii image to that build.
+          LICHII_VERSION: ${{ vars.LICHII_VERSION }}
+        run: |
+          set -euo pipefail
+          repo="${IMAGE}-emulators"
+          matrix='[]'
+          for name in dolphin eden cemu lichii duckstation; do
+            if [[ "${name}" == lichii && -n "${LICHII_VERSION}" ]]; then
+              version="${LICHII_VERSION}"
+            else
+              version=$(docker/scripts/emulator-version.sh "${name}")
+            fi
+            # Everything from "FROM ... AS <name>-build" through the <name>-out
+            # stage: build deps, flags, pinned helpers like Cemu's glslang.
+            # The scripts those stages mount are part of the recipe too, so a
+            # pull request that edits one builds under its own tag instead
+            # of overwriting the image release builds read.
+            recipe=$({
+              awk -v n="${name}" '/^FROM / { on = ($0 ~ (" AS " n "-(build|out)$")) } on' docker/Dockerfile
+              cat docker/scripts/gh-api.sh docker/scripts/emulator-version.sh docker/scripts/lichii-release.sh docker/scripts/lichii-install.sh
+              # Only DuckStation's stage mounts this one; hashing it for the
+              # others would recompile them all whenever it changes.
+              if [ "${name}" = duckstation ]; then cat docker/scripts/duckstation-build.sh; fi
+            } | sha256sum | cut -c1-8)
+            image="${repo}:${name}-$(printf '%s' "${version}" | tr -c 'A-Za-z0-9_.-' '-')-${recipe}"
+            echo "${name}=${image}" >> "$GITHUB_OUTPUT"
+            matrix=$(jq -c --arg n "${name}" --arg v "${version}" --arg i "${image}" \
+              '. + [{name: $n, version: $v, image: $i, arg: "\($n | ascii_upcase)_VERSION=\($v)"}]' <<< "${matrix}")
+          done
+          echo "matrix=${matrix}" | tee -a "$GITHUB_OUTPUT"
+
+  # Always runs all five, so the jobs after it never see a skipped
+  # dependency; a cache hit finishes in seconds. The concurrency group holds
+  # a second build of the same emulator (stable and dev from one push) until
+  # the first has pushed, and the re-check below then finds it.
+  emulator:
+    name: Emulator (${{ matrix.name }})
+    needs: emulators
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      matrix:
+        include: ${{ fromJSON(needs.emulators.outputs.matrix) }}
+    concurrency:
+      group: emulator-${{ matrix.image }}
+    steps:
+      - uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Look for the cached image
+        id: cache
+        # Versions are upstream tag names, so they reach the shell as data.
+        env:
+          REBUILD: ${{ inputs.rebuild_emulators }}
+          NAME: ${{ matrix.name }}
+          VERSION: ${{ matrix.version }}
+          CACHED: ${{ matrix.image }}
+        run: |
+          if [[ "${REBUILD}" != 'true' ]] && docker buildx imagetools inspect "${CACHED}" > /dev/null 2>&1; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+            echo "${NAME} ${VERSION}: cached as ${CACHED}"
+          else
+            echo "hit=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v7
+        if: steps.cache.outputs.hit != 'true'
+        with:
+          ref: ${{ env.BUILD_REF }}
+
+      # github.sha is the commit that triggered the run, which is not the
+      # one built when a ref was passed in.
+      - name: Read the commit that was checked out
+        id: rev
+        if: steps.cache.outputs.hit != 'true'
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Free disk space
+        if: steps.cache.outputs.hit != 'true'
+        run: docker/scripts/free-disk.sh
+
+      - name: Start resource monitor
+        if: steps.cache.outputs.hit != 'true'
+        run: docker/scripts/resource-monitor.sh start
+
+      - uses: docker/setup-buildx-action@v4
+        if: steps.cache.outputs.hit != 'true'
+
+      - name: Compile and push
+        if: steps.cache.outputs.hit != 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/Dockerfile
+          target: ${{ matrix.name }}-out
+          platforms: linux/amd64
+          provenance: false
+          sbom: false
+          push: true
+          tags: ${{ matrix.image }}
+          # Links the new package to this repository, so its permissions
+          # follow the repository's and the workflow token can push to it.
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ matrix.version }}
+            org.opencontainers.image.revision=${{ steps.rev.outputs.sha }}
+          build-args: ${{ matrix.arg }}
+          secrets: |
+            github_token=${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resource usage
+        if: always() && steps.cache.outputs.hit != 'true'
+        run: docker/scripts/resource-monitor.sh report
+
+  build:
+    name: Build
+    needs: [emulators, emulator]
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+      digest: ${{ steps.build.outputs.digest }}
+      version: ${{ steps.meta.outputs.version }}
+      short_ref: ${{ steps.meta.outputs.short_ref }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.BUILD_REF }}
+
+      - name: Free disk space
+        run: docker/scripts/free-disk.sh
+
+      - name: Start resource monitor
+        run: docker/scripts/resource-monitor.sh start
+
+      # The version is what the image reports as its broker: the release tag
+      # for stable, the commit for dev. A stable build of anything but a
+      # release tag would publish a vX.Y.Z image that is not that release.
+      - name: Resolve build metadata
+        id: meta
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          case "${CHANNEL}" in
+            stable)
+              [[ "${REF}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::stable builds need a vX.Y.Z tag as ref, got '${REF}'"; exit 1; }
+              version="${REF}"
+              short_ref="${REF}"
+              ;;
+            dev)
+              short_ref="${sha:0:7}"
+              version="dev-${short_ref}"
+              ;;
+            *) echo "::error::unknown channel ${CHANNEL}"; exit 1 ;;
+          esac
+          {
+            echo "image=${IMAGE}"
+            echo "sha=${sha}"
+            echo "version=${version}"
+            echo "short_ref=${short_ref}"
+            echo "build_date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } | tee -a "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Pushed by digest only: the manifest lands in the registry untagged and
+      # only the publish job gives it names. provenance is off so the result is
+      # a plain single arch manifest that imagetools can inspect and retag
+      # without unwrapping an index.
+      - name: Build and push by digest
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/Dockerfile
+          platforms: linux/amd64
+          provenance: false
+          sbom: false
+          tags: ${{ steps.meta.outputs.image }}
+          outputs: type=image,push-by-digest=true,name-canonical=true,push=true
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            BUILD_DATE=${{ steps.meta.outputs.build_date }}
+            VCS_REF=${{ steps.meta.outputs.sha }}
+            DOLPHIN_IMAGE=${{ needs.emulators.outputs.dolphin }}
+            EDEN_IMAGE=${{ needs.emulators.outputs.eden }}
+            CEMU_IMAGE=${{ needs.emulators.outputs.cemu }}
+            LICHII_IMAGE=${{ needs.emulators.outputs.lichii }}
+            DUCKSTATION_IMAGE=${{ needs.emulators.outputs.duckstation }}
+          # Read by docker/scripts/gh-api.sh for the Dockerfile's version lookups.
+          # A secret mount stays out of the layers and the cache key.
+          secrets: |
+            github_token=${{ secrets.GITHUB_TOKEN }}
+
+      # The emulator jobs write no summary of their own, so the run page
+      # opens on this one; their versions and images are listed here.
+      - name: Summary
+        env:
+          EMULATORS: ${{ needs.emulators.outputs.matrix }}
+        run: |
+          {
+            echo "## Build"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| image | \`${{ steps.meta.outputs.image }}@${{ steps.build.outputs.digest }}\` |"
+            echo "| channel | ${{ inputs.channel }} |"
+            echo "| commit | [\`${{ steps.meta.outputs.sha }}\`](${{ github.server_url }}/${{ github.repository }}/commit/${{ steps.meta.outputs.sha }}) |"
+            echo "| version | ${{ steps.meta.outputs.version }} |"
+            jq -r '.[] | "| \(.name) | `\(.version)` <sub>`\(.image | split(":")[1])`</sub> |"' <<< "${EMULATORS}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Resource usage
+        if: always()
+        run: docker/scripts/resource-monitor.sh report
+
+  test:
+    name: Test
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    outputs:
+      pkg_hash: ${{ steps.packages.outputs.pkg_hash }}
+      changed: ${{ steps.packages.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.BUILD_REF }}
+
+      - name: Free disk space
+        run: docker/scripts/free-disk.sh
+
+      - name: Start resource monitor
+        run: docker/scripts/resource-monitor.sh start
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pull the candidate
+        run: |
+          set -euo pipefail
+          docker pull '${{ needs.build.outputs.image }}@${{ needs.build.outputs.digest }}'
+          docker tag '${{ needs.build.outputs.image }}@${{ needs.build.outputs.digest }}' romm-webstation:candidate
+          docker image inspect romm-webstation:candidate --format 'size: {{.Size}} bytes'
+          docker image inspect romm-webstation:candidate --format '{{json .Config.Labels}}' | jq .
+
+      # The package hash is what makes the immutable tag. It is the md5 of
+      # syft's table plus the image's own versions manifest, so a new
+      # DuckStation AppImage moves it even though syft never sees AppImages.
+      # A stable image whose vX.Y.Z-<hash> tag is already in the registry has
+      # nothing new in it.
+      - name: Record package versions
+        id: packages
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          IMMUTABLE: ${{ needs.build.outputs.image }}:${{ needs.build.outputs.short_ref }}
+        run: |
+          set -euo pipefail
+          mkdir -p docker/tests/artifacts
+          docker/scripts/package-versions.sh romm-webstation:candidate docker/tests/artifacts/package_versions.txt docker/tests/artifacts/sbom.json
+          pkg_hash=$(md5sum docker/tests/artifacts/package_versions.txt | cut -c1-8)
+          changed=true
+          if [[ "${CHANNEL}" == stable ]] && docker buildx imagetools inspect "${IMMUTABLE}-${pkg_hash}" > /dev/null 2>&1; then
+            changed=false
+          fi
+          {
+            echo "pkg_hash=${pkg_hash}"
+            echo "changed=${changed}"
+          } | tee -a "$GITHUB_OUTPUT"
+          {
+            echo "## Packages"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| package hash | \`${pkg_hash}\` |"
+            echo "| new for this version | ${changed} |"
+            echo
+            echo "<details><summary>versions manifest</summary>"
+            echo
+            echo '```'
+            sed -n '/^WEBSTATION VERSIONS MANIFEST$/,$p' docker/tests/artifacts/package_versions.txt
+            echo '```'
+            echo
+            echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: docker/tests/requirements.txt
+
+      - name: Install test dependencies
+        run: |
+          pip install -r docker/tests/requirements.txt
+          python -m playwright install --with-deps chromium
+
+      - name: Smoke tests
+        id: smoke
+        env:
+          WEBSTATION_IMAGE: romm-webstation:candidate
+          WEBSTATION_ARTIFACTS: ${{ github.workspace }}/docker/tests/artifacts
+          WEBSTATION_LEGACY_TESTS: ${{ inputs.legacy_tests && '1' || '' }}
+          # The candidate was built from this checkout, so the broker inside
+          # it must be byte for byte the one here.
+          WEBSTATION_SAME_CHECKOUT: "1"
+        run: |
+          cd docker/tests
+          python -m pytest -v --junitxml=artifacts/junit.xml
+
+      # Report only. Findings land in the run summary so a maintainer can read
+      # them; they do not block a release until someone decides on a threshold.
+      - name: Vulnerability scan
+        if: always() && steps.packages.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "${PWD}/docker/tests/artifacts:/scan" \
+            -e GRYPE_CHECK_FOR_APP_UPDATE=false \
+            ghcr.io/anchore/grype:latest sbom:/scan/sbom.json \
+            -o table --only-fixed > docker/tests/artifacts/grype.txt || true
+          {
+            echo "## Vulnerabilities (fixed upstream, report only)"
+            echo
+            echo '```'
+            head -200 docker/tests/artifacts/grype.txt
+            total=$(wc -l < docker/tests/artifacts/grype.txt)
+            if (( total > 200 )); then echo "... $((total - 200)) more lines in the grype artifact"; fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Test summary
+        if: always()
+        run: |
+          if [[ -f docker/tests/artifacts/junit.xml ]]; then
+            python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import xml.etree.ElementTree as ET
+          root = ET.parse("docker/tests/artifacts/junit.xml").getroot()
+          suite = root if root.tag == "testsuite" else root.find("testsuite")
+          a = suite.attrib
+          print("## Smoke tests\n")
+          print(f"{a.get('tests')} tests, {a.get('failures')} failures, {a.get('errors')} errors, {a.get('skipped')} skipped\n")
+          for tc in suite.iter("testcase"):
+              status = "pass"
+              for tag, label in (("failure", "FAIL"), ("error", "ERROR"), ("skipped", "skip")):
+                  if tc.find(tag) is not None:
+                      status = label
+              print(f"- {status}: `{tc.get('classname')}::{tc.get('name')}`")
+          PY
+          fi
+          if [[ -f docker/tests/artifacts/desktop.png ]]; then
+            echo "Desktop screenshot is in the smoke-artifacts download." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ '${{ steps.smoke.outcome }}' != 'success' ]]; then
+            {
+              echo
+              echo "The failed candidate is kept untagged for debugging. Pull it with:"
+              echo
+              echo '```'
+              echo "docker pull ${{ needs.build.outputs.image }}@${{ needs.build.outputs.digest }}"
+              echo '```'
+              echo
+              echo "Delete it from the package's versions page when done."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Resource usage
+        if: always()
+        run: docker/scripts/resource-monitor.sh report
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: smoke-artifacts
+          path: docker/tests/artifacts/
+          if-no-files-found: warn
+          retention-days: 30
+
+  publish:
+    name: Publish
+    needs: [build, test]
+    if: |
+      inputs.publish &&
+      (inputs.channel == 'dev' || inputs.force || needs.test.outputs.changed == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tag the tested digest
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          IMAGE_NAME: ${{ needs.build.outputs.image }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+          PKG: ${{ needs.test.outputs.pkg_hash }}
+          SHORT: ${{ needs.build.outputs.short_ref }}
+        run: |
+          set -euo pipefail
+          case "${CHANNEL}" in
+            stable) tags=(latest "${SHORT}" "${SHORT}-${PKG}") ;;
+            dev)    tags=(dev "dev-${SHORT}" "dev-${SHORT}-${PKG}") ;;
+          esac
+          args=()
+          for t in "${tags[@]}"; do args+=(-t "${IMAGE_NAME}:${t}"); done
+          docker buildx imagetools create "${args[@]}" "${IMAGE_NAME}@${DIGEST}"
+          {
+            echo "## Published"
+            echo
+            for t in "${tags[@]}"; do echo "- \`${IMAGE_NAME}:${t}\`"; done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # Only runs when the candidate passed its tests but was deliberately not
+  # published (a dry run, a pull request, or a rebuild that changed
+  # nothing). A candidate that failed its tests is left in place, untagged, so
+  # it can be pulled by digest and debugged; the test summary prints the
+  # command.
+  cleanup:
+    name: Cleanup
+    needs: [build, test, publish]
+    if: always() && needs.build.result == 'success' && needs.test.result == 'success' && needs.publish.result != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.BUILD_REF }}
+      - name: Delete the untagged candidate
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: docker/scripts/ghcr-delete-digest.sh '${{ github.repository_owner }}' "${PACKAGE}" '${{ needs.build.outputs.digest }}'

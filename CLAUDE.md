@@ -12,6 +12,7 @@ Session broker and collaboration interface for the RomM webstation container. It
 | `frontend/`          | Vanilla JS (Vite)      | room UI, served under the `SUBFOLDER` prefix              |
 | `tests/`             | pytest                 | one test module per emulator/subsystem                    |
 | `docs/`              | Fumadocs (Next.js)     | documentation site, deployed to GitHub Pages              |
+| `docker/`            | Dockerfile, bash, pytest | the container image: overlay in `root/`, smoke tests in `tests/`, build scripts in `scripts/` |
 
 See [README.md](README.md) for the full request flow and save-archive layout.
 
@@ -46,7 +47,7 @@ them by path, or activate the venv first.
 uv venv && uv pip install -e . pytest pytest-asyncio "ruff==0.16.1"   # first time only
 
 .venv/bin/ruff check webstation_broker tests          # lint
-.venv/bin/pytest -q                                   # run tests (~3950, ~45s)
+.venv/bin/pytest -q                                   # run tests (~5400)
 .venv/bin/pytest tests/test_flycast.py                # run a subset
 .venv/bin/webstation-broker                           # run the app (console script)
 
@@ -56,8 +57,19 @@ BROKER_DEV_MODE=true .venv/bin/python -c "from webstation_broker.app import crea
 
 cd frontend && npm test                               # room helper tests (node --test, no install)
 cd frontend && npm ci && npm run build                # room UI build, not covered by CI
+
+# The image. The build context is the repository root, and without the
+# *_IMAGE build args it compiles Dolphin, Eden, Cemu and DuckStation, which takes hours.
+docker build -f docker/Dockerfile --build-arg VERSION=local -t romm-webstation:local .
+docker/scripts/run-local.sh romm-webstation:local     # smoke tests against any image
 ```
 
-The four CI gates are lint, the `create_app()` import check, `pytest -q`, and
+The four `ci` gates are lint, the `create_app()` import check, `pytest -q`, and
 `npm test` in `frontend/`. The `frontend/` build is not one of them, so run it
-yourself when you touch `frontend/src`.
+yourself when you touch `frontend/src`. A pull request also runs `image-lint`,
+and one that touches `docker/`, `webstation_broker/`, `frontend/`,
+`pyproject.toml`, `.dockerignore`, `image.yml` or `ci.yml` builds the image and
+runs the smoke suite against it, publishing nothing. See `docs/content/docs/developer/image-pipeline.mdx`.
+
+**The HTTP API is additive, and RomM versions are gated through
+`compat.FEATURES`.** See the "RomM compatibility" section of CONTRIBUTING.md.

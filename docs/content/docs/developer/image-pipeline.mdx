@@ -1,0 +1,205 @@
+---
+title: "Image pipeline"
+description: "How the container image is built, tested and published from this repository, and how to build and smoke test it locally."
+---
+
+The image lives in this repository, under `docker/`, and installs the broker
+and the room frontend from the same checkout. One commit names both, so there
+is no broker release to wait for and no second repository to keep in step.
+Everything runs on GitHub hosted runners with the repository's own
+`GITHUB_TOKEN`, and the image is published to
+`ghcr.io/romm-streaming/romm-webstation`.
+
+Pull requests build and test the image and publish nothing. A commit on
+`master` moves `dev`, a release moves `latest` and `vX.Y.Z`, and no tag moves
+before the smoke suite has passed on that exact digest. The tags themselves
+are listed under [Releases](/docs/releases#image-tags).
+
+## Layout
+
+```
+docker/Dockerfile        the image, single file, builder stages for Dolphin, Eden, Cemu, Lichii and DuckStation
+docker/root/             files layered over the base image: s6 services, nginx template,
+                         emulator defaults, desktop launchers, the MOTD branding
+docker/tests/            smoke tests that boot the built image
+docker/scripts/          scripts the Dockerfile and the workflows call
+.github/workflows/       image.yml builds and tests; the other workflows call it
+```
+
+The build context is the repository root, not `docker/`, because the
+Dockerfile copies `webstation_broker/`, `frontend/` and `pyproject.toml` in.
+`.dockerignore` keeps the docs, the unit tests and `.git` out of it.
+
+Everything under `docker/` is GPL-3.0 (`docker/LICENSE`), carried over from
+docker-webstation. The broker itself is AGPL-3.0.
+
+## The pipeline
+
+`.github/workflows/image.yml` is the only workflow that touches the image.
+The others call it.
+
+1. **Emulators.** Dolphin, Eden, Cemu, Lichii and DuckStation are not compiled as part of
+   the image build. A resolve job names a cached image for each in
+   `ghcr.io/romm-streaming/romm-webstation-emulators`, tagged with the
+   upstream version and a hash of its build recipe, and one job per emulator
+   builds that image only when the tag is missing. So only a new emulator
+   release or a changed build recipe pays for a compile.
+2. **Build** on its own runner. The runner first reclaims disk with
+   `docker/scripts/free-disk.sh`, then builds `docker/Dockerfile` with the
+   repository root as context, copying the emulator images in, and pushes
+   the result to GHCR **by digest only**, with no tag. Nothing a user can
+   pull changes yet.
+3. **Test** on another runner. It pulls that digest, generates
+   `package_versions.txt` for it with syft plus the in-image versions
+   manifest, runs the smoke suite under `docker/tests/` against a live
+   container, and runs a report-only vulnerability scan on the SBOM.
+   Screenshots, logs and the package listing are uploaded as the
+   `smoke-artifacts` download.
+4. **Publish** on another runner, only if the tests passed and the caller
+   asked for it. It points the real tags at the tested digest with
+   `docker buildx imagetools create`, which is a manifest operation and
+   uploads nothing.
+5. **Cleanup** deletes the untagged digest when a candidate passed its tests
+   but was deliberately not published: a dry run, a pull request, or a
+   rebuild that changed nothing. A candidate that **failed** its tests is left
+   in place, untagged, so it can be pulled by digest and debugged; the test
+   summary prints the command. Delete those by hand from the package's
+   versions page once you are done with them.
+
+A stable build whose `vX.Y.Z-<pkg>` tag is already in the registry is not
+published again unless `force` is on, as it is for a release. That is how a rebuild avoids churning tags when nothing
+moved, and that tag is the only record of the hash: nothing is committed back
+to the repository.
+
+## Triggers
+
+| Workflow | When | What |
+| --- | --- | --- |
+| `ci.yml` | pull requests, and pushes to `master` | `image-lint` lints the shell, workflow and smoke suite pieces. On a pull request only, `image` runs the full build and smoke suite with publishing off, when the pull request touches `docker/`, `webstation_broker/`, `frontend/`, `pyproject.toml`, `.dockerignore`, `image.yml` or `ci.yml`. Fork PRs get the lint job only, because a fork's token cannot push the candidate for the test runner to pull; see [Fork pull requests](#fork-pull-requests). |
+| `image-dev.yml` | push to `master` | Builds the commit and moves `dev`, `dev-<sha>` and `dev-<sha>-<pkg>` once it passes. Skipped for changes that only touch docs, Markdown or the broker's unit tests. Builds run one at a time; of the commits waiting, only the newest is built. |
+| `release.yml` | a release is cut | After release-please creates `vX.Y.Z`, builds that tag and moves `latest`, `vX.Y.Z` and `vX.Y.Z-<pkg>`. |
+| `package-check.yml` | Sundays 05:30 UTC, or by hand | Rebuilds the latest release. Publishes only when the package hash changed. Does nothing while the latest release predates `docker/` in this repository, which is the case until the first release cut after the image moved here. |
+| `image.yml` | by hand | `Actions > image > Run workflow`. Pick the channel and, for stable, give a release tag as the ref. Publish is off unless you turn it on. `rebuild_emulators` compiles the four emulators again even when their cached images exist, and `legacy_tests` adds the `EDEN_LEGACY` and `XEMU_LEGACY` checks. This is also how to retry a release whose build failed or was dropped from the queue: channel stable, the release tag as ref, publish and force on. |
+
+Lichii is pinned through the repository variable `LICHII_VERSION`, not
+resolved from upstream.
+
+`ci` and `image-lint` are the two checks the `master` ruleset requires on a
+pull request.
+
+## Fork pull requests
+
+A fork PR only gets the lint jobs; its `image / Test` check is skipped.
+Running `image.yml` by hand does not test it either: that builds a branch of
+this repository, not the PR.
+
+To run the full suite on the fork's exact commit, a maintainer copies that
+commit into a branch here and opens a draft PR from it. This is not a
+formality. An in-repo PR runs the workflow files, `docker/scripts/`,
+`docker/Dockerfile` and overlay from the PR's own commit with
+`packages: write`, so it can push to GHCR. Read the whole fork diff,
+workflows and scripts included, before pushing it, and push the SHA you
+reviewed, not whatever the fork head is now:
+
+```sh
+gh pr view <n> -R romm-streaming/romm-broker --json headRefOid
+git fetch origin refs/pull/<n>/head
+git push origin <reviewed-sha>:refs/heads/fork-pr-<n>
+gh pr create -R romm-streaming/romm-broker --draft --base master \
+  --head fork-pr-<n> --title "ci: run image tests for #<n> (do not merge)" --body "Runs image / Test for #<n>."
+```
+
+Check runs attach to the commit, so once `image / Test` passes on the draft
+it also shows on the fork PR. Before merging, confirm the fork PR head is
+still `<reviewed-sha>` (`gh pr view <n> --json headRefOid`). If the fork has
+pushed again, review and push the new head the same way. Merge the fork PR,
+then close the draft and delete the `fork-pr-<n>` branch.
+
+## Runner disk
+
+The image is about ten gigabytes uncompressed and the compiled emulators
+need several more during the build. A GitHub hosted runner guarantees about
+fourteen gigabytes free on its root disk, which is why the build and the
+tests run on separate runners and why the build job, the test job and any
+emulator job that has to compile start with
+`docker/scripts/free-disk.sh`: it removes preinstalled toolchains nothing here
+uses and, when the runner's second disk at `/mnt` has more room, moves
+docker's data root there. The script prints `df` before and after so each
+run log shows what it actually had to work with.
+
+## Smoke tests
+
+`docker/tests/` is a pytest suite that treats the image as a black box. It is
+separate from the broker's unit tests in `tests/`, which stub every launcher
+and never start a container. It starts a container with a known
+`BROKER_SECRET` and no GPU, exactly what a runner can offer, and checks:
+
+- **Boot.** Health answers, every s6 service the overlay and base image
+  define is active, the broker started exactly once, every launcher shipped
+  in `/defaults/desktop` points at a binary that exists, and the versions
+  manifest covers every emulator resolved from an upstream "latest".
+- **Auth.** Every lifecycle route answers 403 without the secret or with a
+  wrong one. The room context answers 401 for a bogus token. The selkies
+  token endpoint, which mints stream tokens, is closed. The stream and room
+  websockets refuse connections with no token or a bogus one.
+- **Desktop session.** Activate a `desktop` session through the API, confirm
+  status reports it, confirm the stream websocket accepts the session token
+  and closes a bogus one, open the room URL in headless Chromium, wait for
+  selkies to report the stream started, screenshot it, and check the image
+  is a picture and not a blank canvas. Then exit and confirm the session
+  is gone. The screenshot is kept as an artifact.
+- **Security posture.** The broker, selkies, the compositor and PulseAudio
+  run as `abc`, the broker and selkies ports are bound to loopback only with
+  nginx the only public listener, dev mode is off, the selkies master token
+  and the broker secret appear in no response or log, and a container
+  started without `BROKER_SECRET` refuses to bring the broker up.
+- **DuckStation.** The emulator is launched in the session desktop the way
+  the broker launches it, and must reach its emulator thread: four threads
+  means it is parked in a startup dialog, which is what an official build
+  does when it refuses to run from an extracted tree. The install must sit
+  under `/home`, the only place upstream honours the "Do not show again"
+  box on its unofficial-build warning, and a fresh `/config` must not
+  arrive with that warning already answered.
+- **Legacy builds.** Without `EDEN_LEGACY` and `XEMU_LEGACY` the bundled
+  Eden and xemu are left alone. A second container with both set swaps in
+  the downloaded builds, keeps xemu's argv[0] as `/opt/xemu/AppRun` so the
+  broker can find it, leaves no unresolved libraries, and lists both in
+  `webstation-versions`. This check downloads from git.eden-emu.dev and
+  Launchpad, so it runs on pull requests and with
+  `WEBSTATION_LEGACY_TESTS=1` locally, not on release builds.
+
+Run it against any image on a machine with docker:
+
+```bash
+docker/scripts/run-local.sh ghcr.io/romm-streaming/romm-webstation:latest
+docker/scripts/run-local.sh romm-webstation:local -k desktop -v
+WEBSTATION_KEEP=1 docker/scripts/run-local.sh romm-webstation:local   # leave the container up afterwards
+```
+
+Screenshots and container logs land in `docker/tests/artifacts/`. Adding a
+check means adding a test file next to the others; anything importable from
+`conftest.py` gives you a running container, an HTTPS client with the
+secret, and `docker exec` inside it.
+
+## Building locally
+
+From the repository root, which is the build context:
+
+```bash
+docker build -f docker/Dockerfile \
+  --build-arg VERSION=local \
+  --build-arg BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  -t romm-webstation:local .
+docker/scripts/run-local.sh romm-webstation:local
+```
+
+The image carries the broker from your working tree, uncommitted changes
+included. `VERSION` is what it reports as its own and the broker's version.
+Without the `*_IMAGE` build arguments the build compiles Dolphin, Eden, Cemu
+and DuckStation, which takes hours; pass the cached images named in any recent `image`
+run summary to skip that, for example
+`--build-arg DOLPHIN_IMAGE=ghcr.io/romm-streaming/romm-webstation-emulators:dolphin-<version>-<recipe>`.
+
+For a broker-only change you rarely need a rebuild at all:
+[dev mode](/docs/container/dev-mode) mounts your checkout into a published
+image and reloads on every edit.

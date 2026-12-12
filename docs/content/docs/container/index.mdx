@@ -1,25 +1,56 @@
 ---
 title: "Running the container"
-description: "The linuxserver/webstation:romm image that ships the broker, how to start it, and what it needs from the host."
+description: "The romm-webstation image that ships the broker, how to start it, and what it needs from the host."
 ---
 
-You don't run the broker by itself. It ships inside
-[linuxserver/docker-webstation](https://github.com/linuxserver/docker-webstation),
-on the `romm` branch, as the image `lscr.io/linuxserver/webstation:romm`. That
-image is a full Linux desktop, streamed to your browser with software called
+You don't run the broker by itself. It ships inside the image
+`ghcr.io/romm-streaming/romm-webstation`, which is built from the `docker/`
+folder of the broker's own repository on
+[linuxserver.io's selkies base image](https://github.com/linuxserver/docker-baseimage-selkies).
+That image is a full Linux desktop, streamed to your browser with software called
 selkies, with every supported emulator already installed and nginx (a web
 server) in front. The broker is registered as one of the container's
 background services, managed by an init system called s6, and it starts once
 selkies's control plane (the part of selkies it talks to) is ready.
 
+`latest` is the newest release. The other tags, including `dev` for the head
+of `master` and immutable tags for pinning, are listed under
+[Releases](/docs/releases#image-tags).
+
+<Callout title="Coming from lscr.io/linuxserver/webstation:romm?">
+This image continues the `romm` branch of
+[linuxserver/docker-webstation](https://github.com/linuxserver/docker-webstation).
+Change the `image:` line to `ghcr.io/romm-streaming/romm-webstation:latest`
+and keep your volumes, ports and environment as they are. Two stream defaults
+differ: this image sets `SELKIES_FRAMERATE=60,30-60` and offers `cbr` rate
+control only, where the old one offered `cbr,crf` and left the framerate at
+the selkies default. Set either variable yourself to get the old behaviour
+back; both are under
+[Configuration](/docs/configuration#selkies-stream-gpu-and-container-settings).
+</Callout>
+
 Setting this up for the first time? The [Quickstart](/docs/quickstart) walks
 through this page in order, alongside the rest of the setup.
 
 <Callout type="warn">
-The image only works in Wayland mode (the graphics system newer Linux desktops
-use) and is meant to run with a GPU. Without a GPU, the desktop itself still
-works using software rendering, but most emulators will not.
+The image defaults to Wayland mode (`PIXELFLUX_WAYLAND=true`, recommended) and
+is meant to run with a GPU. Without a GPU, the desktop itself still works using
+software rendering, but most emulators will not. If you override
+`SELKIES_WAYLAND=false` (or `PIXELFLUX_WAYLAND=false`) for X11 mode, the broker
+follows that setting automatically.
 </Callout>
+
+## What's inside
+
+The desktop ships every emulator the broker can drive, with controller
+profiles and defaults seeded on first run: Azahar, Cemu, Dolphin,
+DuckStation, Eden, ES-DE, Flycast, Lichii (experimental), melonDS, PCSX2,
+PPSSPP, RetroArch, RPCS3, ScummVM, shadPS4, xemu and Xenia Edge. It also
+carries DOSBox Staging, MAME, Supermodel, GZDoom with Freedoom, DarkPlaces,
+EDuke32, the Modrinth App, Flips, a Chromium browser and a file manager.
+Inside a running container, `webstation-versions` prints the version of each. What RomM can
+launch, and what each emulator supports, is under
+[Emulators](/docs/emulators).
 
 ## docker-compose
 
@@ -27,7 +58,7 @@ works using software rendering, but most emulators will not.
 ---
 services:
   webstation:
-    image: lscr.io/linuxserver/webstation:romm
+    image: ghcr.io/romm-streaming/romm-webstation:latest
     container_name: webstation
     environment:
       - PUID=1000
@@ -62,7 +93,7 @@ docker run -d \
   -v /path/to/bios:/config/.config/retroarch/system \
   --shm-size="1gb" \
   --restart unless-stopped \
-  lscr.io/linuxserver/webstation:romm
+  ghcr.io/romm-streaming/romm-webstation:latest
 ```
 
 The BIOS mount is optional. It only applies to RetroArch's shared system
@@ -84,11 +115,13 @@ for the matching path to mount for other emulators.
 | `-e PUID` / `-e PGID` | The user ID and group ID (uid/gid) that the desktop, the emulators, and the broker all run as. Match them to the owner of your mounted directories so file permissions line up. |
 | `-e SUBFOLDER` | The URL path the whole app is served under, default `/streaming/`. Must exactly match the path your reverse proxy mounts the container at, trailing slash included. |
 | `-e BROKER_SECRET` | A shared password that RomM sends as the `X-Broker-Secret` header on the lifecycle endpoints (the API calls that start and stop sessions), so the broker knows the request really came from RomM. Unset, the broker refuses to start unless `BROKER_DEV_MODE` is also set, in which case it starts with those endpoints unauthenticated. |
+| `-e EDEN_LEGACY=true` | Optional. Swaps Eden for upstream's legacy build of the same version, for CPUs without AVX2 (older than Intel Haswell or AMD Ryzen). Downloaded to `/config/.local/share/eden-legacy` on first start: a 70 MB download, about 300 MB once extracted. |
+| `-e XEMU_LEGACY=true` | Optional. Swaps xemu for the build from the xemu maintainer's Ubuntu PPA, for CPUs without AVX2. Downloaded to `/config/.local/share/xemu-legacy` on first start, about 16 MB. |
 | `-e BROKER_DEV_MODE` | Set to `true` to run the broker from source code mounted at `/broker`. See [Dev mode](/docs/container/dev-mode). |
 
-Every other broker and emulator variable is optional. They're listed under
-[Configuration](/docs/configuration). If you play on a TV through a Fire TV or another
-streaming stick, see [Playing on a TV or streaming
+Every other broker, emulator, and Selkies window-manager variable is optional.
+They're listed under [Configuration](/docs/configuration). If you play on a TV
+through a Fire TV or another streaming stick, see [Playing on a TV or streaming
 stick](/docs/deployment/tv-and-weak-clients): it explains why a game can run slow
 there and gives three stream settings for a TV.
 
@@ -105,7 +138,7 @@ Here's the minimum you need to add:
 <Callout type="warn" title="Add these to the webstation compose, not RomM's">
 Everything below goes under the `webstation` service in the compose file you
 just wrote for this container (the one running
-`lscr.io/linuxserver/webstation:romm`). Don't add any of it to RomM's own
+`ghcr.io/romm-streaming/romm-webstation:latest`). Don't add any of it to RomM's own
 compose file: RomM doesn't render or encode anything, so giving it the GPU
 does nothing. The snippets are indented to sit directly inside the
 `webstation:` service, next to `image:` and `volumes:`. The `docker cli`
@@ -127,14 +160,19 @@ passed through.
   --device /dev/dri \
 ```
 
-If your host has more than one GPU, pin (select) the node the container
-should use, again in the `webstation` service:
+If your host has more than one GPU, pin (select) the render node (`DRINODE`,
+for the Wayland compositor) and encode node (`DRI_NODE`, for VA-API encoding)
+the container should use, again in the `webstation` service:
 
 ```yaml title="webstation docker-compose.yml"
     environment:
       - DRINODE=/dev/dri/renderD129
       - DRI_NODE=/dev/dri/renderD129
 ```
+
+Alternatively, `AUTO_GPU` accepts a vendor or kernel driver name (such as
+`intel`, `amd`, `i915`, `xe`, or `amdgpu`) to pick the matching render GPU
+automatically.
 
 </Tab>
 <Tab value="NVIDIA">
@@ -227,11 +265,13 @@ uses a different driver (radeonsi) that's confirmed to work.
 
 ## First run
 
-The container boots straight to the webstation desktop. Before you launch
-games through RomM, every emulator you plan to use needs its BIOS, firmware,
-or decryption keys set up, plus a quick controller check. Launch a `desktop`
-session from RomM (or open `/streaming/` on your RomM address directly) and
-follow [Emulator setup](/docs/emulators/setup).
+The container starts in single-app window-manager mode (no desktop panel until
+a desktop session is requested). Before you launch games through RomM, every
+emulator you plan to use needs its BIOS, firmware, or decryption keys set up,
+plus a quick controller check. Launch a `desktop` session from RomM (which
+switches Selkies into desktop mode over `/api/session`), or switch to desktop
+mode from the right-click menu during a session, and follow
+[Emulator setup](/docs/emulators/setup).
 
 ## Wiring it into RomM
 

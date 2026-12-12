@@ -77,8 +77,9 @@ over the fallback. To turn the feature off, set
 Firmware blobs, decryption keys, BIOS images, and system modules can be dragged
 and dropped straight into the browser window. This upload path is for system
 files, not ROMs. Games come from your RomM library. Once uploaded, use the
-pcmanfm file manager or a foot terminal on the desktop to move files into the
-directories each emulator expects.
+desktop file manager (`pcmanfm-qt` or Selkies' built-in file manager) or a
+`foot` terminal on the desktop to move files into the directories each
+emulator expects.
 
 Drag-and-drop is not the only option. `/config` is the volume every deployment
 already mounts (see [Running the container](/docs/container)), and it acts as
@@ -160,7 +161,27 @@ doesn't cover Lichii.
 The first time you open Lichii from the desktop, it may offer to import your
 Eden profile. Pick **Start fresh**: Lichii keeps its own saves, and game
 launches from RomM record that same choice anyway. If an import was started
-and interrupted, game launches refuse until you finish or discard it here.
+and interrupted, game launches refuse with `emulator_import_pending` until it
+is recovered here. Open the desktop from RomM (Administration > Streaming,
+**Open desktop** for the container) and start Lichii. It asks to
+**Recover unfinished import**: click **Retry**, which restores the previous
+profile and deletes no source or backup data. Lichii then shows its import
+prompt again; pick **Start fresh** (or **Import**). Then launch the game from
+RomM again. Lichii has no way to discard a pending import without recovering
+it first, and **Close** only postpones the question.
+
+If you never had an older profile you care about, you can delete the import
+record instead and skip the desktop:
+
+```bash
+docker exec <container> rm -f \
+  /config/.local/share/lichii.migration/pending \
+  /config/.local/share/lichii.migration/journal
+```
+
+This throws away the journal Lichii recovers half-moved files from, so only
+do it if you do not need that profile. The next game launch records
+**Start fresh** on its own.
 
 Which emulator runs a platform's games is set per platform in RomM's
 `config.yml`, the same as for every other emulator; players don't pick it.
@@ -220,6 +241,18 @@ created in that same folder to be the one games boot with.
 </Callout>
 
 ## DuckStation
+
+The image builds DuckStation from its unmodified source, because the official
+builds only run as a mounted AppImage. DuckStation calls that an unofficial
+build and says so in a warning the first time it starts. The No button
+unlocks after ten seconds: tick "Do not show again" and choose No to carry on.
+Until that box is ticked, the warning comes back on every launch, RomM
+launches included.
+
+DuckStation is by Stenzek and contributors, under
+[CC-BY-NC-ND-4.0](https://creativecommons.org/licenses/by-nc-nd/4.0/). Its
+licence text and the commit it was built from are in
+`/home/duckstation/usr/share/doc/duckstation` inside the container.
 
 DuckStation runs a setup wizard the first time you launch it. Upload your
 BIOS, select it for the BIOS folder, and skip the game directory step. If your
@@ -444,8 +477,8 @@ A RetroArch core also covers Dreamcast (`dc` defaults to it) for anyone who
 prefers RetroArch's shared save-state menu and hotkeys. Standalone Flycast
 has no control socket (a direct channel for the broker to send it commands)
 and no SIGTERM handler (the standard shutdown signal), so the only way the
-broker can ask it to shut down cleanly is by sending an Alt+F4 keypress into
-its window. That's also the only moment it writes a save state. That means,
+broker can ask it to shut down cleanly is by asking its window to close, the
+way a window manager's close button does. That's also the only moment it writes a save state. That means,
 like DuckStation, there's no mid-session save or load: a launch resumes from
 whatever state was written on the previous clean exit, and the current
 session's state gets written once, on exit. Use standalone Flycast for its
