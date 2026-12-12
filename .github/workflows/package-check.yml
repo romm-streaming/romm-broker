@@ -1,0 +1,72 @@
+# Weekly rebuild of the current stable release to pick up package updates.
+#
+# No release may have been cut, but the base image, apt packages and every
+# emulator the Dockerfile resolves to "latest" keep moving. image.yml only
+# republishes latest and vX.Y.Z (and adds a new vX.Y.Z-<pkg> tag) when the
+# package hash changed; otherwise the candidate is dropped. Dev is not
+# rebuilt here: it moves with every commit to master.
+name: package-check
+run-name: "package check"
+
+on:
+  schedule:
+    - cron: "30 5 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+# Shared with the release build, so the two never publish stable tags at
+# the same time. Queued, not cancelled.
+concurrency:
+  group: image-stable
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    name: Resolve the latest release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      buildable: ${{ steps.release.outputs.buildable }}
+    steps:
+      - id: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag=$(gh api "repos/${GH_REPO}/releases/latest" --jq .tag_name)
+          [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::latest release tag '${tag}' is not vX.Y.Z"; exit 1; }
+          # Releases cut before the image moved into this repository have no
+          # Dockerfile to build from. Only a 404 means that; any other
+          # failure stops the run rather than skipping the week quietly.
+          if probe=$(gh api "repos/${GH_REPO}/contents/docker/Dockerfile?ref=${tag}" --silent 2>&1); then
+            buildable=true
+            echo "Rebuilding \`${tag}\`." >> "$GITHUB_STEP_SUMMARY"
+          elif grep -q 'HTTP 404' <<< "${probe}"; then
+            buildable=false
+            echo "\`${tag}\` predates docker/ in this repository; nothing to rebuild until the next release." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::error::could not check ${tag} for docker/Dockerfile: ${probe}"
+            exit 1
+          fi
+          {
+            echo "tag=${tag}"
+            echo "buildable=${buildable}"
+          } >> "$GITHUB_OUTPUT"
+
+  image:
+    needs: resolve
+    if: needs.resolve.outputs.buildable == 'true'
+    uses: ./.github/workflows/image.yml
+    with:
+      channel: stable
+      ref: ${{ needs.resolve.outputs.tag }}
+      publish: true
+      force: false
+      reason: package-check

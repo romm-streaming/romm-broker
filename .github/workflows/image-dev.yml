@@ -1,0 +1,36 @@
+# Every commit on master that can change the image builds it, tests it and
+# moves the dev tags to the tested digest. A commit that breaks the image
+# fails its smoke test here and leaves dev where it was.
+name: image-dev
+run-name: "image dev ${{ github.sha }}"
+
+on:
+  push:
+    branches: [master]
+    # None of these reach the image. The release commit still builds, since
+    # it also changes the version in pyproject.toml.
+    paths-ignore:
+      - "docs/**"
+      - "tests/**"
+      - "**.md"
+      - "CHANGELOG.md"
+      - ".release-please-manifest.json"
+
+permissions:
+  contents: read
+  packages: write
+
+# One build at a time, and only the newest waiting commit is kept. A running
+# build is left to finish: cancelling it would throw away an emulator compile
+# before its image is cached, and could interrupt the tags mid-move.
+concurrency:
+  group: image-dev
+  cancel-in-progress: false
+
+jobs:
+  image:
+    uses: ./.github/workflows/image.yml
+    with:
+      channel: dev
+      publish: true
+      reason: push
