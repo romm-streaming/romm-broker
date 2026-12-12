@@ -19,6 +19,7 @@ from conftest import Station
 # actually running, whatever the health endpoint says.
 EXPECTED_SERVICES = {
     "init-romm-config",
+    "init-supermodel",
     "svc-broker",
     "svc-nginx",
     "svc-selkies",

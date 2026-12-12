@@ -1,7 +1,7 @@
 #!/bin/sh
 # Print the upstream version the Dockerfile compiles for one emulator.
 #
-#   emulator-version.sh dolphin|eden|cemu|lichii
+#   emulator-version.sh dolphin|eden|cemu|duckstation|lichii
 #
 # image.yml runs this to name the cached emulator image before it builds
 # anything; the Dockerfile runs it only when no version was passed in, which
@@ -21,6 +21,14 @@ case "${1:?emulator name}" in
     ;;
   eden)
     curl -fsSL 'https://git.eden-emu.dev/api/v1/repos/eden-emu/eden/releases/latest' | jq -er '.tag_name'
+    ;;
+  duckstation)
+    # Stable releases are tagged v0.1-<build>. The "latest" and "preview"
+    # releases are rolling names, and their AppImage is what made every PSX
+    # session hang (#210): an image rebuilt without changing a line picked up a
+    # build that cannot start unpacked. Pin a numbered tag instead.
+    "${here}/gh-api.sh" "repos/stenzek/duckstation/tags?per_page=100" \
+      | jq -er '[.[].name | select(test("^v0\\.1-[0-9]+$"))] | max_by(split("-")[1] | tonumber)'
     ;;
   lichii)
     # Downloaded, not compiled; lichii-release.sh holds the release guards.
