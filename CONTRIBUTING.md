@@ -10,6 +10,11 @@ Thanks for looking at romm-broker. A few ground rules before you open a PR.
   with no existing issue doesn't need one opened first.
 - Keep commit messages short, concise, and accurate: what changed and why, no
   filler.
+- Commit subjects and PR titles are conventional: `type: summary` or
+  `type(scope): summary`. The `commit-subjects` check fails a pull request
+  with any other subject and lists the types it accepts. The type also decides
+  what the next release does; see
+  [Releases](https://romm-streaming.github.io/romm-broker/docs/releases).
 - Every commit must be signed, so GitHub marks it Verified. `commit.gpgsign` is
   the default for `git commit` and `git merge`, but plumbing such as
   `git commit-tree` ignores it: pass `-S`. Check with `git log --format='%h %G?'`
@@ -42,6 +47,39 @@ nothing. A PR from a fork gets the lint only; a maintainer runs the image
 tests for it as described in
 [Image pipeline](https://romm-streaming.github.io/romm-broker/docs/developer/image-pipeline#fork-pull-requests).
 
+## AI assistance
+
+Using AI tools to contribute is fine. Saying so is required.
+
+- **Disclose it in the pull request.** If an AI tool helped with a PR, say
+  so in the PR description under "AI assistance": which tool, and how much
+  of the work it did (for example the investigation only, the tests, all of
+  the code, this description). If replies on the PR are written by an AI as
+  well, say that too. Trivial tab-completion is the one exception. If no AI
+  was used, write "None".
+- **Write it as a plain sentence.** For example: "AI assistance: Claude Code
+  wrote the code and the tests. I reviewed the diff and ran the gates." Or:
+  "AI assistance: I asked ChatGPT how the save flow works and wrote the
+  change myself."
+- **Leave out tool-generated attribution.** A "Generated with ..." footer, a
+  badge, a byline or a `Co-Authored-By` trailer naming a tool is not a
+  disclosure and is not wanted, in the PR description or in a commit
+  message. Commits need no AI marker of any kind: the disclosure is made
+  once, in the PR.
+- **You answer for the change.** You must be able to explain what it does
+  and how it fits the rest of the broker without the tool's help.
+
+A check on every pull request (`pr description`) fails when the description
+has no "AI assistance" line or nothing under it.
+
+## Working with coding agents
+
+The guide a coding agent loads is `AGENTS.md` at the repository root, and its
+skills are under `.agents/skills/`. Both point at this file and at the docs
+site. They do not replace either: a rule belongs here, and a skill names the
+heading it is under. `.agents/README.md` says how each tool finds them and
+how to add a skill.
+
 ## Code conventions
 
 ### Docstrings and type hints
@@ -50,9 +88,9 @@ tests for it as described in
 review notes. The developer reference is generated from the docstrings, which
 makes a malformed one a docs regression too.
 
-- **Google-style docstrings** on every module, class, and any function that
-  isn't trivially self-describing: one summary line, then `Args:` / `Returns:` /
-  `Yields:` / `Raises:` when the signature needs them.
+- **Google-style docstrings** on every module, class, function and test: one
+  summary line, then `Args:` / `Returns:` / `Yields:` / `Raises:` when the
+  signature needs them.
 - **Full type hints**, staying `Optional`/`Union` from `typing` rather than
   `X | Y`. The whole codebase reads this way; don't start a second dialect in
   one file.
@@ -99,6 +137,8 @@ makes a malformed one a docs regression too.
 - **Log every error path**, with enough context to act on it (platform, rom,
   session id, URL, status code). Successful operations log at `info` or `debug`
   and say what changed.
+- **An `except` that logs nothing is a review finding.** Log it, or say in a
+  comment why silence is right.
 
 ### Configuration and secrets
 
@@ -110,6 +150,8 @@ makes a malformed one a docs regression too.
 - **Compare secrets with `hmac.compare_digest`**, never `==`, which is a timing
   oracle. Encode both sides first (`.encode("utf-8", "replace")`) so a non-ASCII
   header rejects instead of raising.
+- **A new setting is documented where operators look for it**, in the same PR:
+  the page under `docs/content/docs/configuration/` that holds its neighbours.
 
 ### Tests
 
@@ -127,6 +169,7 @@ makes a malformed one a docs regression too.
   config tree.
 - **Factor repeated fixture construction into typed helpers** once it appears
   three or more times in a file.
+- **A new test follows the naming and docstring style** of the tests beside it.
 
 ## RomM compatibility
 

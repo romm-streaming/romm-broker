@@ -30,6 +30,13 @@ driven from outside the process:
   `import_spec()` accepts none, so every declared import is refused; an
   override reads the platform from `self.platform`. See
   [Declared imports](/docs/api/imports).
+- Which display backend its toolkit picks in the session. A launcher that
+  drives a window with xdotool needs that window on Xwayland, so it pins the
+  backend in the environment it builds from `base_launch_env()`
+  (`QT_QPA_PLATFORM` for a Qt emulator, `SDL_VIDEODRIVER` for an SDL one).
+- What format its config is in, where it lives, and which keys a launch has
+  to pin. `xdg_config_dir()` and `xdg_data_dir()` resolve the directories; a
+  launcher that rewrites the file does so before `_spawn`.
 </Step>
 <Step>
 ### Write the launcher
