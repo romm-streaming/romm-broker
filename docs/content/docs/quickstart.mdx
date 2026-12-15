@@ -124,11 +124,12 @@ There's no shortcut past this. A real game with a real controller is the
 only way to confirm an emulator's setup is actually done.
 </Step>
 <Step>
-### Put it behind a reverse proxy (recommended)
+### Put it behind a reverse proxy (required)
 
-Most real deployments want this: serving the container from a subfolder of
-RomM's own origin, rather than as a separate address, is what makes the
-room's camera, microphone, and pointer tracking work at all.
+Streaming does not work without this step. The container has to be served
+from a subfolder of RomM's own origin through a reverse proxy, rather than
+as a separate address: that is what carries the room's websockets and what
+makes its camera, microphone, and pointer tracking work at all.
 
 `SUBFOLDER` has to equal the proxy's mount path exactly, trailing slash
 included, or nothing lines up. And most proxies strip that path prefix by

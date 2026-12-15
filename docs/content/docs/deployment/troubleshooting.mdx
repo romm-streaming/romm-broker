@@ -32,17 +32,30 @@ problem. It's the websocket connection (the live, two-way link the room
 uses for chat and game controls) failing to open. Check:
 
 - Make sure your proxy is actually forwarding the `Upgrade` and
-  `Connection: upgrade` headers on this specific route, not just for the
-  site as a whole. This trips people up especially in Nginx Proxy Manager:
-  turning on the Proxy Host's **Websockets Support** toggle doesn't
-  reliably carry over to a Custom Location you've added, so paste the
-  upgrade headers into that location's own **Advanced** box too, whether or
-  not the toggle is on. See the [Nginx Proxy Manager
-  tab](/docs/deployment/reverse-proxy#proxy-recipes) for the exact lines to
-  paste.
+  `Connection: upgrade` headers on this specific route. In Nginx Proxy
+  Manager, that means turning on **Websockets Support** on RomM's Proxy Host.
+  NPM then adds those headers to every Custom Location on it, so do not paste
+  them into the location's **Advanced** box as well (see the next section for
+  what that breaks). The [Nginx Proxy Manager
+  tab](/docs/deployment/reverse-proxy#proxy-recipes) has the full setup.
 - Check that `proxy_read_timeout` (or whatever your proxy calls the same
   setting) is set long enough that it won't cut off an idle session's
   connection in the middle of a game.
+
+## Nginx Proxy Manager shows the host offline, or a config error, after you paste the Advanced snippet
+
+The Advanced box of a Custom Location contains `proxy_http_version 1.1;`
+(usually together with `Upgrade` and `Connection` header lines), and the
+Proxy Host has **Websockets Support** turned on. NPM writes its own
+`proxy_http_version 1.1` into the location for that toggle, so nginx sees
+the directive twice, reports it as a duplicate, and rejects the config. NPM
+then marks the host offline, or the location never loads.
+
+Remove `proxy_http_version 1.1;` and the `Upgrade` and `Connection` lines
+from the Advanced box, keep `proxy_buffering off;` and
+`proxy_read_timeout 3600s;`, and leave Websockets Support on. Earlier
+versions of these docs told you to paste those lines, so check any setup
+copied from them.
 
 ## Assets 404, or the page loads with a broken layout
 
