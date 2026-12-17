@@ -186,6 +186,34 @@ do it if you do not need that profile. The next game launch records
 Which emulator runs a platform's games is set per platform in RomM's
 `config.yml`, the same as for every other emulator; players don't pick it.
 
+## Hookshot
+
+Build Hookshot on a compatible Linux host from your own supported Ocarina of Time
+NUP using the [Hookshot project instructions](https://git.notrexed.dev/Hookshot/Hookshot).
+The stream host needs a working Vulkan driver and graphics hardware compatible
+with that build. Webstation does not ship the generated game.
+
+Mount the built game directory read-only in Webstation at `/opt/hookshot`.
+Use the directory containing `bin/hookshot`, `image.bin`, and `romfs/`.
+Mount the same ROM library in RomM and Webstation. Put the source NUP in its
+own `hookshot` platform folder and scan it as a single file. Set
+`HOOKSHOT_ROM_PATH` on Webstation to the NUP's absolute path inside its library
+mount. When you rebuild from a different NUP, update the path and the build together.
+
+In RomM's `config.yml`, add this entry to the existing Webstation's `platforms` map:
+
+```yaml
+hookshot: hookshot
+```
+
+Open the scanned title and choose its streaming action. Safari receives the
+same Webstation stream as the other launchers and sends controller input back
+through the room. Make an in-game save before leaving. The broker archives
+`save/` and restores it on the next launch. Use a dedicated writable
+`HOOKSHOT_DATA_DIR` for the broker, separate from any existing personal game
+directory. The broker clears its working save and recovery directories between
+players.
+
 ## Xemu
 
 Xemu needs three specific files. By default, it launches straight into the
