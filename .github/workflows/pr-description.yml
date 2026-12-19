@@ -1,0 +1,37 @@
+# Fails a pull request whose description has no filled "AI assistance" section.
+#
+# CONTRIBUTING.md, "AI assistance", asks every pull request to say which AI tool
+# helped and how much, or "None". The pull request template has the section;
+# this check makes sure it was answered. It cannot tell whether the answer is
+# true. To fix a failure, edit the description: the check reruns on the edit.
+# "Re-run jobs" replays the old description and fails again.
+#
+# The description is untrusted text, so it reaches the script through an
+# environment variable and never through the command line. Pull requests
+# opened by a bot account (release-please) are skipped.
+name: pr description
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-description-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  disclosure:
+    name: AI assistance disclosure
+    if: github.event.pull_request.user.type != 'Bot'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the AI assistance section
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: python3 scripts/check_pr_description.py

@@ -73,3 +73,4 @@ runs the smoke suite against it, publishing nothing. See `docs/content/docs/deve
 
 **The HTTP API is additive, and RomM versions are gated through
 `compat.FEATURES`.** See the "RomM compatibility" section of CONTRIBUTING.md.
+@AGENTS.md
