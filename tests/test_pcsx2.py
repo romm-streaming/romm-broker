@@ -957,6 +957,38 @@ def test_launch_hides_the_main_window(monkeypatch: pytest.MonkeyPatch, tmp_path:
     assert {"-nogui", "-batch", "-fullscreen"} <= set(cmd[: cmd.index("--")])
     assert cmd[-1] == str(tmp_path / "g.iso")
 
+@pytest.mark.parametrize(
+    "display_env",
+    [
+        {"WAYLAND_DISPLAY": "wayland-0"},
+        {"DISPLAY": ":0"},
+    ],
+)
+def test_launch_sets_romm_specific_window_name(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    display_env: dict[str, str],
+) -> None:
+    """The broker's unique Qt application name lets Selkies target only these windows."""
+    spawned: list[tuple[list[str], dict[str, str]]] = []
+    monkeypatch.setattr(pcsx2, "_ensure_patches_zip", lambda: None)
+    monkeypatch.setattr(pcsx2, "_patch_ini", lambda: None)
+    monkeypatch.setattr(pcsx2, "_choose_bios", lambda serial: None)
+    monkeypatch.setattr(pcsx2.Pcsx2, "_ensure_folder_card", lambda self: None)
+    monkeypatch.setattr(pcsx2, "base_launch_env", lambda: display_env.copy())
+    monkeypatch.setattr(
+        pcsx2.Pcsx2, "_spawn", lambda self, cmd, env: spawned.append((cmd, env))
+    )
+    monkeypatch.setattr(pcsx2, "Thread", _swallow_thread)
+
+    pcsx2.Pcsx2().launch(tmp_path / "g.iso", None)
+
+    assert len(spawned) == 1
+    cmd, env = spawned[0]
+    assert cmd[1:3] == ["-name", "romm-pcsx2"]
+    assert {"-nogui", "-batch", "-fullscreen"} <= set(cmd[: cmd.index("--")])
+    assert cmd[-1] == str(tmp_path / "g.iso")
+    assert env["QT_QPA_PLATFORM"] == "xcb"
 
 def test_launch_ensures_patches_before_spawning(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
