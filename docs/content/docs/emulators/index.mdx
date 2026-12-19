@@ -14,30 +14,33 @@ and [wiring it into RomM](/docs/container#wiring-it-into-romm).
 
 | `emulator` | System | Save states | Disc swap | Game swap | Save subtrees shipped in the archive |
 | --- | --- | --- | --- | --- | --- |
-| `retroarch` | anything with a libretro core | yes, unless the platform's core opts out | yes | yes, pending QA | `states/`, `saves/` under `RETROARCH_DATA_DIR` |
-| `pcsx2` | PlayStation 2 | yes | no | yes, pending QA | `memcards/`, `sstates/` |
-| `duckstation` | PlayStation | no (a resume state is written at exit) | no | no | `memcards/`, `savestates/` |
-| `dolphin` | GameCube, Wii | yes | no | no | `StateSaves/`, `GC/`, `Wii/` |
-| `ppsspp` | PSP | yes | no | no | `SAVEDATA/`, `PPSSPP_STATE/` under `PSP/` |
-| `cemu` | Wii U | no | no | no | `usr/save/` under the mlc01 tree |
-| `azahar` | 3DS | no | no | no | the SD `title/` and `extdata/` trees and the NAND `extdata/` and `sysdata/` trees |
-| `eden` | Switch | no | no | no | `nand/user/save/` plus the profile store under `nand/system/save/` |
-| `lichii` | Switch, Switch 2 (experimental) | no | no | no | `nand/user/save/` plus the profile store under `nand/system/save/`, in Lichii's own data folder |
-| `shadps4` | PlayStation 4 | no | no | no | `home/1000/savedata/` |
-| `rpcs3` | PlayStation 3 | no (a resume state is written at exit) | no | no | `home/00000001/savedata/` and `savestates/` under `dev_hdd0/` |
-| `xbased` | Xbox | no | no | no | `hdd/Partition1/UDATA/`, `hdd/Partition1/TDATA/` and `console/` (the EEPROM) under `XBASED_DATA_DIR` |
-| `xemu` | Xbox | no | no | no | extracted from the HDD image into a staging directory |
-| `xenia` | Xbox 360 | no | no | no | `content/` under `XENIA_DATA_DIR` |
-| `scummvm` | LucasArts and Sierra era adventure games | yes, over the Global Main Menu | no | no | `saves/` under `SCUMMVM_DATA_DIR` |
-| `flycast` | Sega Dreamcast | no (a resume state is written at exit) | no | no | the flat `$XDG_DATA_HOME/flycast` (VMU saves and the savestate) |
-| `desktop` | the webstation desktop itself | no | no | no | none |
+| `retroarch` | anything with a libretro core | yes, unless the platform's core opts out | yes | state (fresh start on a core without states), pending QA | `states/`, `saves/` under `RETROARCH_DATA_DIR` |
+| `pcsx2` | PlayStation 2 | yes | no | state, pending QA | `memcards/`, `sstates/` |
+| `duckstation` | PlayStation | no (a resume state is written at exit) | no | fresh start | `memcards/`, `savestates/` |
+| `dolphin` | GameCube, Wii | yes | no | fresh start | `StateSaves/`, `GC/`, `Wii/` |
+| `ppsspp` | PSP | yes | no | fresh start | `SAVEDATA/`, `PPSSPP_STATE/` under `PSP/` |
+| `cemu` | Wii U | no | no | fresh start | `usr/save/` under the mlc01 tree |
+| `azahar` | 3DS | no | no | fresh start | the SD `title/` and `extdata/` trees and the NAND `extdata/` and `sysdata/` trees |
+| `eden` | Switch | no | no | fresh start | `nand/user/save/` plus the profile store under `nand/system/save/` |
+| `lichii` | Switch, Switch 2 (experimental) | no | no | fresh start | `nand/user/save/` plus the profile store under `nand/system/save/`, in Lichii's own data folder |
+| `shadps4` | PlayStation 4 | no | no | fresh start | `home/1000/savedata/` |
+| `rpcs3` | PlayStation 3 | no (a resume state is written at exit) | no | fresh start | `home/00000001/savedata/` and `savestates/` under `dev_hdd0/` |
+| `xbased` | Xbox | no | no | fresh start | `hdd/Partition1/UDATA/`, `hdd/Partition1/TDATA/` and `console/` (the EEPROM) under `XBASED_DATA_DIR` |
+| `xemu` | Xbox | no | no | fresh start | extracted from the HDD image into a staging directory |
+| `xenia` | Xbox 360 | no | no | fresh start | `content/` under `XENIA_DATA_DIR` |
+| `scummvm` | LucasArts and Sierra era adventure games | yes, over the Global Main Menu | no | fresh start | `saves/` under `SCUMMVM_DATA_DIR` |
+| `flycast` | Sega Dreamcast | no (a resume state is written at exit) | no | fresh start | the flat `$XDG_DATA_HOME/flycast` (VMU saves and the savestate) |
+| `desktop` | the webstation desktop itself | no | no | fresh start | none |
 
-The "Game swap" column is the status response's `supports_game_swap`:
-whether the running game can be [swapped for another](/docs/api/swap)
-without ending the room. It needs save states. It's on for RetroArch (on
-every core that saves states) and PCSX2, and off for everything else.
-"Pending QA" means the flag is on but the live save-integrity check for
-that emulator is still open.
+The "Game swap" column says what happens to the running game when it's
+[swapped for another](/docs/api/swap) without ending the room. Every game can
+be swapped. "State" means a save state is taken first, so the game resumes
+where it was next time (the status response's `swap_keeps_state`). "Fresh
+start" means no state is taken: the game starts fresh next time, but its
+in-game saves (memory card, battery save, the emulator's save folder) still
+ship in the save archive, as on an exit. DuckStation and RPCS3 still file the
+resume state they write when they quit. "Pending QA" means the live
+save-integrity check for that emulator is still open.
 
 The "Save states" column above is what the broker's status response reports
 as `supports_states`. When it's off, the emulator can't save or load state

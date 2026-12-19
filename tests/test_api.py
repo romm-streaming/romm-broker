@@ -139,6 +139,15 @@ def test_status_requires_the_broker_secret_when_one_is_set(
     assert secret_client.get(f"{API}/session/status").json() == {"active": False, "last_exit": None}
 
 
+def test_capabilities_require_the_broker_secret(secret_client: TestClient) -> None:
+    """The capabilities route is gated like status, and answers with the secret."""
+    assert secret_client.get(f"{API}/capabilities").status_code == 403
+
+    secret_client.headers["X-Broker-Secret"] = "s3cret"
+    body = secret_client.get(f"{API}/capabilities").json()
+    assert set(body) == {"emulators", "retroarch_platforms"}
+
+
 def test_a_wrong_secret_is_refused(secret_client: TestClient, broker_dirs: dict[str, Path]) -> None:
     """A request carrying the wrong secret is refused with 403."""
     response = _activate(secret_client, broker_dirs)
@@ -4355,6 +4364,7 @@ _SECRET_GATED = [
     ("GET", "/session/memory-card"),
     ("PUT", "/session/memory-card"),
     ("GET", "/session/status"),
+    ("GET", "/capabilities"),
     ("PUT", "/session/imports/a.zip"),
     ("GET", "/session/exports"),
     ("GET", "/session/exports/a.zip"),

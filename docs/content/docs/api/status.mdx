@@ -1,6 +1,6 @@
 ---
 title: "Status and health"
-description: "GET /api/session/status for a session summary and GET /api/health for a bare liveness check."
+description: "GET /api/session/status for a session summary, GET /api/capabilities for what each emulator can do, and GET /api/health for a bare liveness check."
 ---
 
 ## Status
@@ -24,7 +24,8 @@ names players and ROMs. If no session is running, it answers
 | `boot_failed` | True when an emulator can tell its own process is alive but never actually reached a running game, for example because it's stuck on a boot-error dialog. This is a passive signal: the broker only reports it and doesn't act on it. |
 | `extraction_phase` | `null`, `"extracting_archive"`, or `"extracting_pkg"`. Set while shadPS4, RPCS3, PPSSPP or ScummVM is unpacking an archived ROM (`extracting_archive`), or shadPS4 a `.pkg` (`extracting_pkg`), and cleared back to `null` once unpacking ends. At that point the emulator still hasn't started yet, so `null` here doesn't mean the game is running; check `emulator_alive` for that. Like `boot_failed`, this is a passive signal: poll it to show a plain loading spinner while it isn't `null`. There's no percentage to show. |
 | `supports_states` | Whether save and load states work at all for this emulator, so the parent (usually RomM) doesn't need to keep its own list of which emulators support them. |
-| `supports_game_swap` | Whether the running game can be [swapped out](/docs/api/swap) for another in the same room. RomM disables its game picker, with a reason, when it's off. |
+| `supports_game_swap` | Whether the running game can be [swapped out](/docs/api/swap) for another in the same room. True for every running game. |
+| `swap_keeps_state` | Whether that swap saves a state first. When false the game starts fresh next time; its in-game saves are still archived. |
 | `state_slot` | The one slot this emulator uses. Every save and load echoes this same number back. |
 | `romm_version` | The version of the RomM that launched the running game, as the broker detected it, or `"unknown"` when it couldn't tell; `null` while swapping. An unknown RomM is treated as current. See [RomM compatibility](/docs/developer/compatibility). |
 | `features` | Each behaviour the broker gates on the RomM version, mapped to whether that RomM handles it. Every entry is `true` while `romm_version` is `null` or `"unknown"`. Empty while nothing is gated. |
@@ -36,6 +37,28 @@ names players and ROMs. If no session is running, it answers
 RomM polls this to know whether a session it launched is still running, to
 decide whether to offer save and load, and to show the player a boot failure
 instead of leaving them staring at a frozen frame.
+
+## Capabilities
+
+```bash
+curl -H "X-Broker-Secret: $BROKER_SECRET" http://localhost:3000/streaming/api/capabilities
+```
+
+What each emulator can do with states, whether or not a game is running, so
+RomM can mark a game that will start fresh before it's picked. The answer is
+the same for the life of a broker build, so it can be cached.
+
+```json
+{
+  "emulators": {"pcsx2": {"supports_states": true, "swap_keeps_state": true}},
+  "retroarch_platforms": {"jaguar": {"supports_states": false, "swap_keeps_state": false}}
+}
+```
+
+`emulators` has one entry per emulator name the activate payload accepts.
+RetroArch's state support depends on the platform's core, so it's listed
+again per platform slug under `retroarch_platforms`; use that entry for a
+RetroArch game. The flags mean the same as on the status route.
 
 ## Health
 
