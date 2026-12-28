@@ -380,19 +380,51 @@ def test_an_emulator_that_keeps_no_state_swaps_out_without_one(
     assert _swap_messages(broadcasts)[0] == ("saving", "GameA", False)
 
 
-def test_a_stateless_swap_out_reports_a_state_the_exit_left(
+def test_a_stateless_swap_out_passes_the_slot_to_an_emulator_that_saves_on_exit(
     client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A resume state written on exit (DuckStation, RPCS3) is still filed, and `state_kept` says so."""
+    """An exit-only emulator gets the slot, so its exit state is confirmed and kept."""
     monkeypatch.setattr(FakeEmulator, "supports_states", False)
+    monkeypatch.setattr(FakeEmulator, "saves_state_on_exit", True)
     _activate(client, broker_dirs)
-    exit_report = {"state_saved": True, "state_slot": None, "state_file": None}
-    monkeypatch.setattr(fake_emulator[0], "save_and_exit", lambda slot: exit_report)
+    emulator = fake_emulator[0]
 
-    body = _swap_out(client).json()
+    response = _swap_out(client, slot=2)
 
-    assert (body["state_saved"], body["state_kept"]) == (True, True)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert emulator.saved_slots == []
+    assert emulator.exit_slots == [2]
+    assert (body["state_saved"], body["state_slot"], body["state_kept"]) == (True, emulator.state_slot, True)
+    assert body["phase"] == "swapping"
+    assert api._SWAP_TIMER is not None
+
+
+@pytest.mark.parametrize("states", [True, False])
+def test_a_stateless_swap_out_passes_no_slot_to_an_emulator_that_does_not_save_on_exit(
+    client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator],
+    monkeypatch: pytest.MonkeyPatch,
+    states: bool,
+) -> None:
+    """Dolphin, PPSSPP, ScummVM, Cemu and the rest stop with no slot, so nothing tries a live save."""
+    monkeypatch.setattr(FakeEmulator, "supports_game_swap", False)
+    monkeypatch.setattr(FakeEmulator, "supports_states", states)
+    _activate(client, broker_dirs)
+
+    body = _swap_out(client, slot=2).json()
+
+    assert fake_emulator[0].exit_slots == [None]
+    assert (body["state_saved"], body["state_kept"]) == (False, False)
+
+
+def test_only_the_exit_only_emulators_save_on_exit() -> None:
+    """DuckStation, RPCS3 and Flycast write a resume state on a graceful stop; nothing else does."""
+    on = sorted(name for name, cls in REGISTRY.items() if cls.saves_state_on_exit)
+    assert on == ["duckstation", "flycast", "rpcs3"]
+    for name in on:
+        assert REGISTRY[name].supports_states is False
+    assert Emulator.saves_state_on_exit is False
 
 
 def test_a_failed_save_dump_on_a_stateless_swap_out_is_reported(
@@ -581,6 +613,7 @@ def test_status_reports_the_swapping_phase_with_no_game(swapping: TestClient) ->
     assert body["rom"] is None
     assert body["emulator_alive"] is False
     assert body["supports_game_swap"] is False
+    assert body["swap_keeps_state"] is False
     assert body["last_exit"]["game_id"] == "room-1"
 
 
@@ -1043,15 +1076,39 @@ def test_capabilities_list_every_registered_emulator(capabilities: dict[str, Any
     """Every REGISTRY name is there, with the same predicate swap-out uses."""
     assert set(capabilities["emulators"]) == set(REGISTRY)
     for name, cls in REGISTRY.items():
-        inst = cls()
+        if issubclass(cls, Retroarch):
+            continue
         assert capabilities["emulators"][name] == {
-            "supports_states": inst.supports_states,
-            "swap_keeps_state": api._swap_keeps_state(inst),
+            "supports_states": cls.supports_states,
+            "swap_keeps_state": api._swap_keeps_state(cls),
         }
     assert capabilities["emulators"]["pcsx2"]["swap_keeps_state"] is True
     assert capabilities["emulators"]["duckstation"]["swap_keeps_state"] is False
     # States but no state swap yet: these start fresh.
     assert capabilities["emulators"]["dolphin"] == {"supports_states": True, "swap_keeps_state": False}
+
+
+def test_capabilities_construct_no_launcher_but_retroarch(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Building the table reads class flags, so no launcher's constructor touches disk (Xemu's TOML)."""
+    built: list[type] = []
+    real_init = Emulator.__init__
+
+    def _init(self: Emulator) -> None:
+        """Record the constructed class, then construct it."""
+        built.append(type(self))
+        real_init(self)
+
+    monkeypatch.setattr(Emulator, "__init__", _init)
+    api._capabilities.cache_clear()
+    try:
+        assert client.get(f"{API}/capabilities").status_code == 200
+    finally:
+        api._capabilities.cache_clear()
+
+    assert built
+    assert all(issubclass(cls, Retroarch) for cls in built)
 
 
 def test_capabilities_report_retroarch_per_platform(capabilities: dict[str, Any]) -> None:

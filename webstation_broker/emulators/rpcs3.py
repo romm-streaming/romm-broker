@@ -1565,6 +1565,8 @@ class Rpcs3(Emulator):
     the session and reach every later player, and a member dated newer than
     an install's own file would overwrite it, executable included.
     """
+    saves_state_on_exit = True
+    """On: `save_and_exit` saves the exit state over PINE when given a slot."""
     clears_stale_saves = True
     """On: `clear_working_slot` empties every save dir under `home/00000001/savedata`.
 
