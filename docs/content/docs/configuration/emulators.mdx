@@ -138,6 +138,16 @@ lives under `/config/.config/lichii`, data (the virtual NAND, `sdmc/`) under
 `/config/.local/share/lichii`, and its profile import record under
 `/config/.local/share/lichii.migration`.
 
+## Hookshot
+
+| Env var | Default | Purpose |
+| --- | --- | --- |
+| `HOOKSHOT_GAME_DIR` | `/opt/hookshot` | Read-only directory containing the locally built game. |
+| `HOOKSHOT_ROM_PATH` | unset | Absolute path inside the ROM library to the source NUP for that build. |
+| `HOOKSHOT_DATA_DIR` | `/config/hookshot` | Dedicated writable working directory for broker sessions. |
+
+See [Hookshot setup](/docs/emulators/setup#hookshot) for the RomM platform mapping.
+
 ## shadPS4
 
 | Env var | Default | Purpose |

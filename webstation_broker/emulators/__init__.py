@@ -15,6 +15,7 @@ from .dolphin import Dolphin
 from .duckstation import Duckstation
 from .eden import Eden
 from .flycast import Flycast
+from .hookshot import Hookshot
 from .lichii import Lichii
 from .pcsx2 import Pcsx2
 from .ppsspp import Ppsspp
@@ -35,6 +36,7 @@ REGISTRY: dict[str, type[Emulator]] = {
     "azahar": Azahar,
     "eden": Eden,
     "lichii": Lichii,
+    "hookshot": Hookshot,
     "shadps4": Shadps4,
     "retroarch": Retroarch,
     "rpcs3": Rpcs3,
