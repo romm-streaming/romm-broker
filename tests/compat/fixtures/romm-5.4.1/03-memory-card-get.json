@@ -1,0 +1,24 @@
+{
+  "name": "Fetch the whole Slot-1 memory card",
+  "source": "backend/handler/streaming/memory_cards.py:69 (fetch_card); route from protocol.py:173 (WebstationProtocol.memory_card_route); callers endpoints/streaming.py:629, memory_cards.py:279",
+  "method": "GET",
+  "path": "/streaming/api/session/memory-card",
+  "headers": {
+    "X-Broker-Secret": "{secret}"
+  },
+  "query": {
+    "emulator": "pcsx2",
+    "platform": "ps2"
+  },
+  "reads": {},
+  "reads_headers": {
+    "X-Memory-Card": "str?"
+  },
+  "response_body": "binary (zip), non-empty on 200",
+  "accepts_status": [
+    200,
+    404
+  ],
+  "needs_session": false,
+  "notes": "NOT sent for SNES/RetroArch: only for containers with memory_card_sync on a platform whose capabilities have has_memory_card (ps2/pcsx2 and ngc/dolphin at this tag), so this fixture uses pcsx2/ps2. Called before activate (claim-time probe) and after exit (evacuation), never during a session. Both query values are quote()d. 404 is only 'handled' when it carries the response header `X-Memory-Card: absent` (slot confirmed empty, safe to wipe); a 404 without it, a 409 (File card), an empty 200 body or any other failure raises MemoryCardUnavailable. Body cap is MEMORY_CARD_MAX_BYTES. Path carries RomM's default webstation subfolder '/streaming' (config `subfolder`, protocol.py:149-168); it matches the broker's default SUBFOLDER/PREFIX. X-Broker-Secret is only sent when a broker_secret is configured. Sent with stdlib urllib, which also adds Host, User-Agent, Accept-Encoding: identity and Connection: close."
+}

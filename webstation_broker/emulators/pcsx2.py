@@ -1224,7 +1224,7 @@ def _pine_game_serial() -> Optional[str]:
 class Pcsx2(Emulator):
     """PlayStation 2 sessions on pcsx2-qt.
 
-    The broker launches `pcsx2-qt -batch -fullscreen -- <disc>` after forcing
+    The broker launches `pcsx2-qt -nogui -batch -fullscreen -- <disc>` after forcing
     its settings into PCSX2.ini (PINE on, fullscreen, no shutdown confirm, no
     setup wizard, no state on shutdown, the broker's folder card in Slot 1)
     and binding Pad1 to the Selkies SDL gamepad. Save states are driven over
@@ -1257,7 +1257,7 @@ class Pcsx2(Emulator):
         memory_card_marker: File whose presence makes PCSX2 treat a directory as a folder card.
         rom_extensions: Bootable disc formats, best first.
         supports_states: True, states are saved and loaded over PINE.
-        supports_game_swap: True, a game can be swapped out in the room.
+        supports_game_swap: True, a swap-out saves a live state first.
         state_slot: The slot this instance works in, echoed back as the effective slot.
             Defaults to `STATE_SLOT` and is the only slot any state operation reads.
         state_dir: Where PCSX2 writes `.p2s` files.
@@ -1381,10 +1381,26 @@ class Pcsx2(Emulator):
         # run writes all belong to the tree the broker reads back.
         env = base_launch_env()
         env["XDG_CONFIG_HOME"] = str(DATA_DIR.parent)
+        env["QT_QPA_PLATFORM"] = "xcb"
         log.info(
             "launching pcsx2 (rom=%s, resume_slot=%s, data=%s)", rom_path, resume_slot, DATA_DIR
         )
-        self._spawn([binary, "-batch", "-fullscreen", "--", str(rom_path)], env)
+        # -nogui: otherwise pcsx2-qt shows and focuses its game list window, which
+        # selkies-wm then keeps above the unfocused fullscreen game.
+        # -name lets only broker-launched windows match the no-decoration rule.
+        self._spawn(
+            [
+                binary,
+                "-name",
+                "romm-pcsx2",
+                "-nogui",
+                "-batch",
+                "-fullscreen",
+                "--",
+                str(rom_path),
+            ],
+            env,
+        )
 
         # Always: the watchdog verifies boot, and delivers a state only if one
         # was asked for.
