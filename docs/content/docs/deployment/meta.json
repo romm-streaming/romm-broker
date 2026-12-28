@@ -1,4 +1,4 @@
 {
   "title": "Deployment",
-  "pages": ["reverse-proxy", "unraid", "migrating", "monitoring", "troubleshooting"]
+  "pages": ["reverse-proxy", "unraid", "tv-and-weak-clients", "migrating", "monitoring", "troubleshooting"]
 }

@@ -1105,6 +1105,9 @@ class Ppsspp(Emulator):
 
         binary = os.environ.get("PPSSPP_BIN", "PPSSPPQt")
         env = base_launch_env()
+        # Force Xwayland so xdotool can locate PPSSPPQt and send save/load
+        # hotkeys even when qt6-wayland is installed.
+        env["QT_QPA_PLATFORM"] = "xcb"
         # Nothing on the command line names the config root, so PPSSPP resolves
         # it itself. Export the root the broker resolved so the inis it just
         # patched, and the memory stick the saves are read back from, are the

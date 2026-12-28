@@ -23,7 +23,7 @@ Endpoints fall into five groups:
 
 | Group | Caller | Auth |
 | --- | --- | --- |
-| Lifecycle: activate, join, swap-disc | RomM's backend | `X-Broker-Secret` |
+| Lifecycle: activate, join, swap-disc, swap-out, swap-in | RomM's backend | `X-Broker-Secret` |
 | State and archive transfer: save-state, load-state, state-file, state-screenshot, imports, import-spec, exports, memory card, RetroArch core list | RomM's backend | `X-Broker-Secret` |
 | Host actions: invite, exit | the room UI (invite), RomM (exit) | the controller token as `?token=`; exit also accepts the secret |
 | Room: context, the collab websocket | the room UI | a personal token, or an invite token, in the URL |
@@ -39,6 +39,8 @@ work.
 | --- | --- | --- |
 | `POST` | `/api/session/activate` | [Launch a game](/docs/api/activate) |
 | `POST` | `/api/session/swap-disc` | [Launch a game](/docs/api/activate#swap-discs) |
+| `POST` | `/api/session/swap-out` | [Swap games](/docs/api/swap#swap-out) |
+| `POST` | `/api/session/swap-in` | [Swap games](/docs/api/swap#swap-in) |
 | `POST` | `/api/session/join` | [Users and invites](/docs/api/join) |
 | `POST` | `/api/session/invite` | [Users and invites](/docs/api/join#invite-links) |
 | `GET` | `/api/session/context` | [Users and invites](/docs/api/join#the-room) |
@@ -53,6 +55,7 @@ work.
 | `GET` / `PUT` | `/api/session/memory-card` | [Save archives](/docs/api/archives#memory-cards) |
 | `GET` | `/api/retroarch/cores` | [RetroArch core manifest](/docs/emulators/retroarch-cores#finding-your-options) |
 | `GET` | `/api/session/status` | [Status](/docs/api/status) |
+| `GET` | `/api/capabilities` | [Status](/docs/api/status#capabilities) |
 | `GET` | `/api/health` | [Status](/docs/api/status) |
 
 The request and response models are documented in the
@@ -63,7 +66,9 @@ explorer at `<SUBFOLDER>/docs`.
 ## Conventions
 
 - **Status codes carry meaning.** `409` is "there is no session" (or "there
-  already is one" on activate). `400` is "the running emulator cannot do
+  already is one" on activate). The state-file and state-screenshot reads
+  are the exception: with no live or exited session to read from they answer
+  `404`, the same as an empty slot. `400` is "the running emulator cannot do
   that", for example a state route on an emulator without save states. `413`
   is a body over a configured ceiling. `422` is a payload the broker could not
   act on.

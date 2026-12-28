@@ -723,7 +723,7 @@ def test_launch_with_no_resume_slot_omits_statefile(
     duckstation.Duckstation().launch(rom, resume_slot=None)
 
     assert spawned["cmd"] == [
-        "/opt/duckstation/AppRun",
+        "/usr/bin/duckstation-qt",
         "-batch",
         "-fullscreen",
         "--",

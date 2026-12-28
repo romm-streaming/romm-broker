@@ -66,7 +66,7 @@ def test_a_dead_emulator_is_logged_once_per_session(caplog: pytest.LogCaptureFix
     reported = api.check_emulator_alive(None)
     reported = api.check_emulator_alive(reported)
 
-    assert reported is session.SESSION
+    assert reported is session.SESSION["game"]
     [line] = _logged(caplog)
     assert "session sess-1: fake exited" in line
     assert "rom Game" in line
@@ -92,7 +92,7 @@ def test_the_next_session_is_watched_afresh(caplog: pytest.LogCaptureFixture) ->
     reported = api.check_emulator_alive(None)
     _activate("sess-2").running = False
 
-    assert api.check_emulator_alive(reported) is session.SESSION
+    assert api.check_emulator_alive(reported) is session.SESSION["game"]
     assert len(_logged(caplog)) == 2
 
 

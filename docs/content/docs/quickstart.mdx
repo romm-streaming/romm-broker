@@ -17,7 +17,7 @@ selkies fit together. This page just walks the setup in order.
 ```yaml
 services:
   webstation:
-    image: lscr.io/linuxserver/webstation:romm
+    image: ghcr.io/romm-streaming/romm-webstation:latest
     container_name: webstation
     environment:
       - PUID=1000
@@ -96,11 +96,11 @@ whatever configuration the emulator already has on disk. It doesn't set
 anything up for you, so before RomM can boot a game straight into an
 emulator, you need to open that emulator from the desktop once and get it
 working by hand: BIOS or firmware installed, keys in place, controller
-responding. Launch a `desktop` session from RomM (or open
-`/streaming/` on your RomM address directly) to get there.
+responding. Launch a `desktop` session from RomM (or right-click and choose
+**Desktop mode** during any session) to get there.
 
 BIOS files you've uploaded to a platform in RomM are copied into place at
-launch for RetroArch, DuckStation and Flycast (see
+launch for RetroArch, DuckStation, Flycast and PCSX2 (see
 [Firmware from your RomM library](/docs/emulators/setup#firmware-from-your-romm-library)).
 You still need to set up their controllers and settings.
 
@@ -124,11 +124,12 @@ There's no shortcut past this. A real game with a real controller is the
 only way to confirm an emulator's setup is actually done.
 </Step>
 <Step>
-### Put it behind a reverse proxy (recommended)
+### Put it behind a reverse proxy (required)
 
-Most real deployments want this: serving the container from a subfolder of
-RomM's own origin, rather than as a separate address, is what makes the
-room's camera, microphone, and pointer tracking work at all.
+Streaming does not work without this step. The container has to be served
+from a subfolder of RomM's own origin through a reverse proxy, rather than
+as a separate address: that is what carries the room's websockets and what
+makes its camera, microphone, and pointer tracking work at all.
 
 `SUBFOLDER` has to equal the proxy's mount path exactly, trailing slash
 included, or nothing lines up. And most proxies strip that path prefix by

@@ -43,12 +43,13 @@ import time
 import tomllib
 from collections.abc import Iterable
 from pathlib import Path
-from typing import IO, Any, Optional, Union
+from typing import Any, Optional, Union
 
 from pyfatx import Fatx
 
 from .. import imports, settings
-from .base import Emulator, _cmdline, base_launch_env, disc_number, scrubbed_env
+from . import xbox_disc
+from .base import Emulator, _cmdline, _proc_pids, base_launch_env, disc_number, scrubbed_env
 
 log = logging.getLogger(__name__)
 
@@ -401,136 +402,22 @@ def _ensure_raw_image(image: Path) -> bool:
     return True
 
 
-# -- Title id from the disc image --
+# -- Title id from the disc image (readers shared with xbased, see `xbox_disc`) --
 
-_XISO_SECTOR = 2048
+_XISO_SECTOR = xbox_disc.XISO_SECTOR
 """Sector size of an XISO, in bytes."""
-_XISO_MAGIC = b"MICROSOFT*XBOX*MEDIA"
+_XISO_MAGIC = xbox_disc.XISO_MAGIC
 """The volume descriptor signature at sector 32 of the game partition."""
-XISO_MAX_DIR_BYTES = 8 * 1024 * 1024
-"""Ceiling on one XISO directory table read, in bytes.
-
-The root table's size is a 32-bit field taken straight from an untrusted disc
-image, so a corrupt or hostile ISO can ask for a 4 GiB allocation. A real Xbox
-root table is a few kilobytes; megabytes of it is already past anything a disc
-carries.
-"""
-_XISO_BASES = (0, 0x18300000)
-"""Game-partition offsets to probe.
-
-0 for an extracted XISO, 0x18300000 for a full dump that still carries the
-video partition up front.
-"""
-
-
-def _xiso_root_dir(fh: IO[bytes]) -> Optional[tuple[int, int, int]]:
-    """Locate the root directory of the disc's game partition.
-
-    Args:
-        fh: The disc image, open for binary reading.
-
-    Returns:
-        A `(partition base, root dir file offset, root dir size)` tuple, or
-        None when no XISO volume descriptor sits at any probed base.
-    """
-    for base in _XISO_BASES:
-        fh.seek(base + 32 * _XISO_SECTOR)
-        vd = fh.read(_XISO_SECTOR)
-        if len(vd) == _XISO_SECTOR and vd[: len(_XISO_MAGIC)] == _XISO_MAGIC:
-            sector = int.from_bytes(vd[20:24], "little")
-            size = int.from_bytes(vd[24:28], "little")
-            return base, base + sector * _XISO_SECTOR, size
-    return None
-
-
-def _xiso_find_entry(table: bytes, name: bytes) -> Optional[tuple[int, int]]:
-    """Find `name` in one XISO directory table.
-
-    Entries form a binary tree; left/right links are dword offsets into the
-    table. The visited set and bounds checks make a corrupt or 0xFF-padded
-    table terminate instead of looping.
-
-    Args:
-        table: The raw directory table bytes.
-        name: The lowercased entry name to find.
-
-    Returns:
-        A `(start sector, file size)` tuple, or None when the entry is absent.
-    """
-    stack = [0]
-    seen: set[int] = set()
-    while stack:
-        off = stack.pop() * 4
-        if off in seen or off + 14 > len(table):
-            continue
-        seen.add(off)
-        left = int.from_bytes(table[off:off + 2], "little")
-        right = int.from_bytes(table[off + 2:off + 4], "little")
-        name_len = table[off + 13]
-        entry_name = table[off + 14:off + 14 + name_len]
-        if 0 < name_len <= 42 and len(entry_name) == name_len:
-            if entry_name.lower() == name:
-                start = int.from_bytes(table[off + 4:off + 8], "little")
-                size = int.from_bytes(table[off + 8:off + 12], "little")
-                return start, size
-            for branch in (left, right):
-                if branch not in (0, 0xFFFF):
-                    stack.append(branch)
-    return None
-
-
-def _disc_title_id(rom_path: Path) -> Optional[str]:
-    """Title id from the disc's default.xbe certificate.
-
-    Formatted the way the Xbox names save dirs (`E:/UDATA/<id>`): eight
-    uppercase hex digits.
-
-    Args:
-        rom_path: The XISO to read.
-
-    Returns:
-        The title id, or None when the disc, its default.xbe or the XBE
-        certificate cannot be read.
-    """
-    try:
-        with rom_path.open("rb") as fh:
-            root = _xiso_root_dir(fh)
-            if root is None:
-                log.warning("%s: no XISO volume descriptor found", rom_path)
-                return None
-            base, dir_off, dir_size = root
-            if not 0 < dir_size <= XISO_MAX_DIR_BYTES:
-                log.warning("%s: root directory table claims %d bytes; not reading it",
-                            rom_path, dir_size)
-                return None
-            fh.seek(dir_off)
-            entry = _xiso_find_entry(fh.read(dir_size), b"default.xbe")
-            if entry is None:
-                log.warning("%s: no default.xbe in the disc root", rom_path)
-                return None
-            xbe_off, xbe_size = entry
-            xbe_off = base + xbe_off * _XISO_SECTOR
-            fh.seek(xbe_off)
-            header = fh.read(0x11C)
-            if len(header) < 0x11C or header[:4] != b"XBEH":
-                log.warning("%s: default.xbe has no XBE header", rom_path)
-                return None
-            base_addr = int.from_bytes(header[0x104:0x108], "little")
-            cert_addr = int.from_bytes(header[0x118:0x11C], "little")
-            cert_off = cert_addr - base_addr
-            if cert_off < 0 or cert_off + 12 > xbe_size:
-                log.warning("%s: XBE certificate out of bounds", rom_path)
-                return None
-            fh.seek(xbe_off + cert_off)
-            cert = fh.read(12)
-            if len(cert) < 12:
-                return None
-            # Uppercase because that is how the dashboard names the directory
-            # it creates, and a directory this code creates has to match.
-            return f"{int.from_bytes(cert[8:12], 'little'):08X}"
-    except OSError as exc:
-        log.warning("could not read %s for a title id: %s", rom_path, exc)
-        return None
+XISO_MAX_DIR_BYTES = xbox_disc.XISO_MAX_DIR_BYTES
+"""Ceiling on one XISO directory table read, in bytes (see `xbox_disc.XISO_MAX_DIR_BYTES`)."""
+_XISO_BASES = xbox_disc.XISO_BASES
+"""Game-partition offsets to probe (see `xbox_disc.XISO_BASES`)."""
+_xiso_root_dir = xbox_disc.xiso_root_dir
+"""Locate the root directory of the disc's game partition (see `xbox_disc.xiso_root_dir`)."""
+_xiso_find_entry = xbox_disc.xiso_find_entry
+"""Find an entry in one XISO directory table (see `xbox_disc.xiso_find_entry`)."""
+_disc_title_id = xbox_disc.disc_title_id
+"""Title id from the disc's default.xbe certificate (see `xbox_disc.disc_title_id`)."""
 
 
 # -- FATX access (pyfatx surfaces libfatx errors as bare AssertionError) --
@@ -791,19 +678,6 @@ def _place_save(
 
 
 # -- Provider --
-
-
-def _proc_pids() -> list[int]:
-    """Every pid currently visible in `/proc`.
-
-    Returns:
-        The pids, or an empty list (logged) when `/proc` cannot be listed.
-    """
-    try:
-        return [int(entry) for entry in os.listdir("/proc") if entry.isdigit()]
-    except OSError as exc:
-        log.warning("could not list /proc to find stray xemu processes: %s", exc)
-        return []
 
 
 def _is_xemu(pid: int) -> bool:

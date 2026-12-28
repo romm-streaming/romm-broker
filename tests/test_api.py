@@ -22,7 +22,18 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketState
 
-from webstation_broker import api, callback, imports, room, saves, screenshot, selkies, session, settings
+from webstation_broker import (
+    api,
+    callback,
+    compat,
+    imports,
+    room,
+    saves,
+    screenshot,
+    selkies,
+    session,
+    settings,
+)
 from webstation_broker.app import create_app
 from webstation_broker.emulators import (
     base,
@@ -128,6 +139,15 @@ def test_status_requires_the_broker_secret_when_one_is_set(
     assert secret_client.get(f"{API}/session/status").json() == {"active": False, "last_exit": None}
 
 
+def test_capabilities_require_the_broker_secret(secret_client: TestClient) -> None:
+    """The capabilities route is gated like status, and answers with the secret."""
+    assert secret_client.get(f"{API}/capabilities").status_code == 403
+
+    secret_client.headers["X-Broker-Secret"] = "s3cret"
+    body = secret_client.get(f"{API}/capabilities").json()
+    assert set(body) == {"emulators", "retroarch_platforms"}
+
+
 def test_a_wrong_secret_is_refused(secret_client: TestClient, broker_dirs: dict[str, Path]) -> None:
     """A request carrying the wrong secret is refused with 403."""
     response = _activate(secret_client, broker_dirs)
@@ -228,13 +248,256 @@ def test_activate_retires_the_session_when_launch_fails(
     """A launch failure retires the session instead of leaving every retry stuck on 409."""
     monkeypatch.setattr(FakeEmulator, "launch_fails", True)
 
-    with pytest.raises(RuntimeError):
-        _activate(client, broker_dirs)
+    response = _activate(client, broker_dirs)
 
+    assert response.status_code == 500
+    assert response.json()["detail"]["error"] == "emulator_launch_failed"
     assert session.SESSION is None
 
     monkeypatch.setattr(FakeEmulator, "launch_fails", False)
     assert _activate(client, broker_dirs).status_code == 200
+
+
+@pytest.fixture
+def config_home(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pin the config roots to `/config`, so the error paths in these tests sit under one.
+
+    Args:
+        monkeypatch: Pytest's attribute patcher, undone when the test ends.
+    """
+    monkeypatch.setenv("HOME", "/config")
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+
+
+def _launch_raising(exc: Exception) -> Callable[..., None]:
+    """Build a FakeEmulator.launch replacement that raises `exc`.
+
+    Args:
+        exc: What the launch raises.
+
+    Returns:
+        The replacement method.
+    """
+
+    def launch(self: FakeEmulator, rom_path: Optional[Path], resume_slot: Optional[int]) -> None:
+        raise exc
+
+    return launch
+
+
+@pytest.mark.parametrize(
+    ("exc", "status", "code"),
+    [
+        (base.EmulatorNotInstalledError("fake", "/usr/bin/fake"), 500, "emulator_not_installed"),
+        (
+            base.EmulatorNotRunnableError("/usr/bin/fake", 13),
+            500,
+            "emulator_not_runnable",
+        ),
+        (base.ImportPendingError("interrupted profile import"), 409, "emulator_import_pending"),
+        (PermissionError(13, "Permission denied", "/config/fake.ini"), 500, "emulator_config_unwritable"),
+        (PermissionError(1, "Not permitted", "/config/fake.ini"), 500, "emulator_config_unwritable"),
+        (PermissionError(1, "Not permitted", "/roms/fake.iso"), 500, "emulator_launch_failed"),
+        (OSError(30, "Read-only file system", "/config/fake"), 500, "emulator_config_unwritable"),
+        (OSError(5, "Input/output error"), 500, "emulator_launch_failed"),
+        (ValueError("bad"), 500, "emulator_launch_failed"),
+    ],
+)
+def test_activate_answers_a_failed_launch_with_a_coded_error(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    config_home: None,
+    monkeypatch: pytest.MonkeyPatch,
+    exc: Exception,
+    status: int,
+    code: str,
+) -> None:
+    """Each known launch failure gets its own status and `error` code, and the session still retires."""
+    monkeypatch.setattr(FakeEmulator, "launch", _launch_raising(exc))
+
+    response = _activate(client, broker_dirs)
+
+    assert response.status_code == status
+    detail = response.json()["detail"]
+    assert detail["error"] == code
+    assert detail["emulator"] == "fake"
+    assert detail["message"]
+    assert session.SESSION is None
+
+
+def test_an_interrupted_import_spells_out_the_recovery_step(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    config_home: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The import-pending body tells the player where the desktop is and which Lichii buttons to click."""
+    pending = base.ImportPendingError("interrupted import")
+    monkeypatch.setattr(FakeEmulator, "launch", _launch_raising(pending))
+
+    response = _activate(client, broker_dirs)
+
+    assert response.status_code == 409
+    message = response.json()["detail"]["message"]
+    steps = ("Administration > Streaming", "Open desktop", "Retry", "Start fresh", "launch the game again")
+    for step in steps:
+        assert step in message
+    assert "\u2014" not in message
+
+
+def test_an_interrupted_import_also_shows_the_delete_command(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    config_home: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After the Lichii steps, the message names the files to delete by hand and warns about the journal."""
+    state_dir = Path("/config/.local/share/lichii.migration")
+    pending = base.ImportPendingError("interrupted import", state_dir=state_dir)
+    monkeypatch.setattr(FakeEmulator, "launch", _launch_raising(pending))
+
+    message = _activate(client, broker_dirs).json()["detail"]["message"]
+
+    command = f"rm -f {state_dir / 'pending'} {state_dir / 'journal'}"
+    assert command in message
+    assert message.index("Retry") < message.index(command)
+    assert "discards the recovery journal" in message
+
+
+def test_a_missing_binary_names_the_binary(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    config_home: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The not-installed body names the binary so the player knows which image lacks what."""
+    monkeypatch.setattr(
+        FakeEmulator, "launch", _launch_raising(base.EmulatorNotInstalledError("fake", "/usr/bin/fake-emu"))
+    )
+
+    detail = _activate(client, broker_dirs).json()["detail"]
+
+    assert detail["binary"] == "/usr/bin/fake-emu"
+    assert "/usr/bin/fake-emu" in detail["message"]
+
+
+def test_an_unwritable_config_names_the_path(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    config_home: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The unwritable body names the path that failed and points at PUID/PGID."""
+    monkeypatch.setattr(
+        FakeEmulator, "launch", _launch_raising(PermissionError(13, "Permission denied", "/config/x.ini"))
+    )
+
+    detail = _activate(client, broker_dirs).json()["detail"]
+
+    assert detail["path"] == "/config/x.ini"
+    assert "PUID/PGID" in detail["message"]
+
+
+def test_a_full_disk_is_not_blamed_on_ownership(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    config_home: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ENOSPC asks for space, not a chown."""
+    monkeypatch.setattr(
+        FakeEmulator, "launch", _launch_raising(OSError(28, "No space left on device", "/config/x.ini"))
+    )
+
+    detail = _activate(client, broker_dirs).json()["detail"]
+
+    assert detail["error"] == "emulator_config_unwritable"
+    assert "PUID/PGID" not in detail["message"]
+    assert "space" in detail["message"]
+
+
+def test_a_settings_write_wrapped_in_runtime_error_is_still_unwritable(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    config_home: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Emulators that re-raise the write error as RuntimeError still get the unwritable code."""
+
+    def launch(self: FakeEmulator, rom_path: Optional[Path], resume_slot: Optional[int]) -> None:
+        try:
+            raise PermissionError(13, "Permission denied", "/config/emu.ini")
+        except OSError as exc:
+            raise RuntimeError(f"could not apply broker settings: {exc}") from exc
+
+    monkeypatch.setattr(FakeEmulator, "launch", launch)
+
+    detail = _activate(client, broker_dirs).json()["detail"]
+
+    assert detail["error"] == "emulator_config_unwritable"
+    assert detail["path"] == "/config/emu.ini"
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/roms/switch/game.nsp", "/config/../roms/game.nsp", "7z", None],
+)
+def test_a_permission_error_outside_config_is_not_blamed_on_config(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    config_home: None,
+    monkeypatch: pytest.MonkeyPatch,
+    path: Optional[str],
+) -> None:
+    """EACCES on a ROM read or a helper tool, wrapped or not, stays a plain launch failure."""
+
+    def launch(self: FakeEmulator, rom_path: Optional[Path], resume_slot: Optional[int]) -> None:
+        try:
+            raise PermissionError(13, "Permission denied", path)
+        except OSError as exc:
+            raise RuntimeError(f"could not read: {exc}") from exc
+
+    monkeypatch.setattr(FakeEmulator, "launch", launch)
+
+    detail = _activate(client, broker_dirs).json()["detail"]
+
+    assert detail["error"] == "emulator_launch_failed"
+
+
+@pytest.mark.parametrize(
+    ("xdg_data_home", "code"),
+    [
+        ("/srv/xdg-data", "emulator_config_unwritable"),
+        ("srv/xdg-data", "emulator_launch_failed"),
+    ],
+)
+def test_only_an_absolute_xdg_data_home_is_a_config_root(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    config_home: None,
+    monkeypatch: pytest.MonkeyPatch,
+    xdg_data_home: str,
+    code: str,
+) -> None:
+    """EACCES under an absolute XDG_DATA_HOME is a config error; a relative one is ignored."""
+    monkeypatch.setenv("XDG_DATA_HOME", xdg_data_home)
+    monkeypatch.setattr(
+        FakeEmulator,
+        "launch",
+        _launch_raising(PermissionError(13, "Permission denied", "/srv/xdg-data/fake/data.bin")),
+    )
+
+    assert _activate(client, broker_dirs).json()["detail"]["error"] == code
 
 
 def test_activate_boots_the_rom_cache_copy_and_reports_the_library_path(
@@ -254,7 +517,7 @@ def test_activate_boots_the_rom_cache_copy_and_reports_the_library_path(
     assert response.status_code == 200
     assert response.json()["rom_file"] == str(original)
     assert session.SESSION is not None
-    assert session.SESSION["rom_file"] == str(original)
+    assert session.SESSION["game"]["rom_file"] == str(original)
     booted = fake_emulator[0].launched[0]
     assert booted.is_relative_to(settings.ROM_CACHE_DIR)
     assert booted.read_bytes() == b"iso"
@@ -583,6 +846,57 @@ def test_a_state_load_answers_with_the_same_working_slot(
 def test_a_state_route_with_no_session_is_a_conflict(client: TestClient) -> None:
     """A state route with no session is a conflict."""
     assert client.post(f"{API}/session/save-state", json={"slot": 1}).status_code == 409
+
+
+@pytest.mark.parametrize("path", ["state-file", "state-screenshot"])
+def test_a_state_read_with_no_live_or_retired_session_is_not_found(
+    client: TestClient, path: str
+) -> None:
+    """A fresh broker has nothing to read, which is a 404 rather than a conflict.
+
+    RomM treats 404 as the normal "nothing here" answer and logs anything else,
+    so a 409 here made every pull after a broker restart look like an error.
+    """
+    assert session.current_game() is None
+    assert session.LAST_EXIT is None
+
+    response = client.get(f"{API}/session/{path}", params={"slot": 10})
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "no session to read a state from"}
+
+
+@pytest.mark.parametrize("path", ["state-file", "state-screenshot"])
+def test_a_state_read_with_no_session_still_stands_off_a_held_lock(
+    client: TestClient, path: str
+) -> None:
+    """Lock contention stays a 409 even when there is no session to read from."""
+    assert api._SESSION_LOCK.acquire(blocking=False)
+    try:
+        response = client.get(f"{API}/session/{path}", params={"slot": 10})
+    finally:
+        api._SESSION_LOCK.release()
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "another session operation is in progress"
+
+
+@pytest.mark.parametrize("path", ["state-file", "state-screenshot"])
+@pytest.mark.parametrize(("presented", "expected"), [(None, 403), ("wrong", 403), ("s3cret", 404)])
+def test_a_state_read_with_no_session_checks_the_secret_first(
+    secret_client: TestClient, path: str, presented: Optional[str], expected: int
+) -> None:
+    """A missing or bad secret is a 403 before the missing session is looked at.
+
+    With the right secret the same request gets the "nothing to read" 404.
+    """
+    headers = {} if presented is None else {"X-Broker-Secret": presented}
+
+    response = secret_client.get(f"{API}/session/{path}", params={"slot": 10}, headers=headers)
+
+    assert response.status_code == expected
+    if expected == 404:
+        assert response.json() == {"detail": "no session to read a state from"}
 
 
 def test_a_state_route_refuses_a_slot_outside_the_accepted_range(
@@ -2001,6 +2315,178 @@ class TestMenuToggle:
         assert "supportsMenu" not in ctx
 
 
+class TestCoreOptionsResetRoute:
+    """POST /retroarch/reset-options, the room's button to reset core options."""
+
+    URL = f"{API}/retroarch/reset-options"
+    """The route under test."""
+
+    def _session(self, secret_client: TestClient, broker_dirs: dict[str, Path]) -> str:
+        """Activate a session on the secret-guarded client, then drop the secret.
+
+        Args:
+            secret_client: The client guarded by the broker secret.
+            broker_dirs: The redirected ROM root and archive directories.
+
+        Returns:
+            The controller token.
+        """
+        secret_client.headers["X-Broker-Secret"] = "s3cret"
+        token = _activate(secret_client, broker_dirs).json()["url"].split("token=")[1]
+        del secret_client.headers["X-Broker-Secret"]
+        return token
+
+    def test_the_controller_token_is_accepted(
+        self, secret_client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator]
+    ) -> None:
+        """The controller's own token asks for the reset; the answer is 202 pending."""
+        token = self._session(secret_client, broker_dirs)
+
+        r = secret_client.post(self.URL, params={"token": token})
+
+        assert r.status_code == 202
+        assert r.json() == {"status": "pending"}
+        assert fake_emulator[0].reset_requests == 1
+
+    def test_the_broker_secret_is_accepted(
+        self, secret_client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator]
+    ) -> None:
+        """RomM's secret is accepted the same way it is on the menu route."""
+        self._session(secret_client, broker_dirs)
+
+        r = secret_client.post(self.URL, headers={"X-Broker-Secret": "s3cret"})
+
+        assert r.status_code == 202
+        assert fake_emulator[0].reset_requests == 1
+
+    def test_a_stopped_emulator_still_takes_the_request(
+        self, secret_client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator]
+    ) -> None:
+        """The request only leaves a marker, so the process need not be running."""
+        token = self._session(secret_client, broker_dirs)
+        fake_emulator[0].running = False
+
+        assert secret_client.post(self.URL, params={"token": token}).status_code == 202
+
+    @pytest.mark.parametrize("permission", ["participant", "readonly"])
+    def test_a_viewer_token_is_refused(
+        self,
+        secret_client: TestClient,
+        broker_dirs: dict[str, Path],
+        fake_emulator: list[FakeEmulator],
+        permission: str,
+    ) -> None:
+        """A viewer's seat token, even one with input, cannot reset shared options.
+
+        Args:
+            secret_client: The client guarded by the broker secret.
+            broker_dirs: The redirected ROM root and archive directories.
+            fake_emulator: The fake the session runs.
+            permission: The viewer's seat permission.
+        """
+        self._session(secret_client, broker_dirs)
+        url = secret_client.post(
+            f"{API}/session/join",
+            headers={"X-Broker-Secret": "s3cret"},
+            json={"user": {"id": 7, "username": "bo"}, "permission": permission},
+        ).json()["url"]
+
+        r = secret_client.post(self.URL, params={"token": url.split("token=")[1]})
+
+        assert r.status_code == 403
+        assert fake_emulator[0].reset_requests == 0
+
+    @pytest.mark.parametrize("params", [{}, {"token": "made-up"}])
+    def test_no_credential_is_refused(
+        self,
+        secret_client: TestClient,
+        broker_dirs: dict[str, Path],
+        fake_emulator: list[FakeEmulator],
+        params: dict[str, str],
+    ) -> None:
+        """Neither a controller token nor the secret is a 403.
+
+        Args:
+            secret_client: The client guarded by the broker secret.
+            broker_dirs: The redirected ROM root and archive directories.
+            fake_emulator: The fake the session runs.
+            params: The query the request carries.
+        """
+        self._session(secret_client, broker_dirs)
+
+        assert secret_client.post(self.URL, params=params).status_code == 403
+        assert fake_emulator[0].reset_requests == 0
+
+    def test_an_emulator_without_core_options_is_refused(
+        self, secret_client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator]
+    ) -> None:
+        """An emulator that never opted in is a 400, and nothing is recorded."""
+        token = self._session(secret_client, broker_dirs)
+        fake_emulator[0].supports_settings_reset = False
+
+        r = secret_client.post(self.URL, params={"token": token})
+
+        assert r.status_code == 400
+        assert r.json()["detail"] == "emulator has no core options to reset"
+        assert fake_emulator[0].reset_requests == 0
+
+    def test_no_session_is_a_conflict(self, secret_client: TestClient) -> None:
+        """No session is a 409, once the secret is through."""
+        r = secret_client.post(self.URL, headers={"X-Broker-Secret": "s3cret"})
+
+        assert r.status_code == 409
+
+    def test_a_busy_session_is_a_conflict(
+        self, secret_client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator]
+    ) -> None:
+        """The request waits its turn behind exit and activate like every session operation."""
+        token = self._session(secret_client, broker_dirs)
+        assert api._SESSION_LOCK.acquire(blocking=False)
+        try:
+            r = secret_client.post(self.URL, params={"token": token})
+        finally:
+            api._SESSION_LOCK.release()
+
+        assert r.status_code == 409
+        assert fake_emulator[0].reset_requests == 0
+
+    def test_a_request_that_cannot_be_recorded_is_a_server_error(
+        self, secret_client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator]
+    ) -> None:
+        """A marker write failure is a 500, not a false pending."""
+        token = self._session(secret_client, broker_dirs)
+        fake_emulator[0].reset_fails = True
+
+        assert secret_client.post(self.URL, params={"token": token}).status_code == 500
+
+    def test_context_carries_both_flags(
+        self, secret_client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator]
+    ) -> None:
+        """The room learns whether to show the button and whether a reset is waiting."""
+        token = self._session(secret_client, broker_dirs)
+
+        before = secret_client.get(f"{API}/session/context", params={"token": token}).json()
+        secret_client.post(self.URL, params={"token": token})
+        after = secret_client.get(f"{API}/session/context", params={"token": token}).json()
+
+        assert before["supportsSettingsReset"] is True
+        assert before["settingsResetPending"] is False
+        assert after["settingsResetPending"] is True
+
+    def test_context_flags_are_false_for_an_emulator_without_core_options(
+        self, secret_client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator]
+    ) -> None:
+        """An emulator that never opted in reports neither the button nor a pending reset."""
+        token = self._session(secret_client, broker_dirs)
+        fake_emulator[0].supports_settings_reset = False
+        fake_emulator[0].reset_requests = 1
+
+        ctx = secret_client.get(f"{API}/session/context", params={"token": token}).json()
+
+        assert ctx["supportsSettingsReset"] is False
+        assert ctx["settingsResetPending"] is False
+
+
 class _RoomSocket:
     """A stand-in for a seated member's room socket that records what it is sent.
 
@@ -2510,6 +2996,7 @@ def test_an_oversized_card_push_is_refused_without_keeping_the_body(
         ("post", "session/load-state", {"json": {"slot": 0}}),
         ("post", "session/exit", {}),
         ("get", "session/state-file", {}),
+        ("get", "session/state-screenshot", {}),
         ("put", "session/state-file", {"params": {"filename": "GAME.03.p2s"}, "content": b"x"}),
     ],
 )
@@ -3442,7 +3929,7 @@ def test_activate_takes_romm_identity_fields_and_never_refuses_a_layout(
     assert response.json()["status"] == "launching"
     assert "folder-sideways" in caplog.text
     assert session.SESSION is not None
-    assert session.SESSION["rom"]["title_id"] == "SLUS-20001"
+    assert session.SESSION["game"]["rom"]["title_id"] == "SLUS-20001"
 
 
 # ── declared imports on activate ───────────────────────────────────────
@@ -3586,8 +4073,8 @@ def test_an_accepted_import_is_placed_recorded_and_reported(
     assert report["imported"] == [{"member": ".import/save/a.srm", "dest": "saves/a.srm", "sidecars": []}]
     assert (fake_emulator[0].save_root / "saves" / "a.srm").read_bytes() == b"new"
     assert session.SESSION is not None
-    assert session.SESSION["import_paths"] == ["saves/a.srm"]
-    assert session.SESSION["import_identity"] == {"value": None, "source": "none"}
+    assert session.SESSION["game"]["import_paths"] == ["saves/a.srm"]
+    assert session.SESSION["game"]["import_identity"] == {"value": None, "source": "none"}
 
 
 def test_a_placed_import_the_game_never_touches_still_ships_in_the_exit_dump(
@@ -3608,7 +4095,7 @@ def test_a_placed_import_the_game_never_touches_still_ships_in_the_exit_dump(
     archive.write_bytes(_import_zip({".import/save/a.srm": b"new"}))
     assert _activate(client, broker_dirs, save={"archive": str(archive)}).status_code == 200
     assert session.SESSION is not None
-    stale = session.SESSION["save_baseline"] - 3600
+    stale = session.SESSION["game"]["save_baseline"] - 3600
     os.utime(fake_emulator[0].save_root / "saves" / "a.srm", (stale, stale))
 
     body = client.post(f"{API}/session/exit").json()
@@ -3728,8 +4215,8 @@ def test_a_plain_launch_records_no_imports(
     assert _activate(client, broker_dirs).status_code == 200
 
     assert session.SESSION is not None
-    assert session.SESSION["import_paths"] == []
-    assert session.SESSION["import_identity"] == {"value": None, "source": "none"}
+    assert session.SESSION["game"]["import_paths"] == []
+    assert session.SESSION["game"]["import_identity"] == {"value": None, "source": "none"}
 
 
 def test_import_spec_describes_what_an_emulator_takes(
@@ -3863,9 +4350,12 @@ _SECRET_GATED = [
     ("POST", "/session/join"),
     ("POST", "/session/exit"),
     ("POST", "/session/menu"),
+    ("POST", "/retroarch/reset-options"),
     ("POST", "/session/save-state"),
     ("POST", "/session/load-state"),
     ("POST", "/session/swap-disc"),
+    ("POST", "/session/swap-out"),
+    ("POST", "/session/swap-in"),
     ("GET", "/session/state-file"),
     ("GET", "/session/state-screenshot"),
     ("PUT", "/session/state-file"),
@@ -3874,6 +4364,7 @@ _SECRET_GATED = [
     ("GET", "/session/memory-card"),
     ("PUT", "/session/memory-card"),
     ("GET", "/session/status"),
+    ("GET", "/capabilities"),
     ("PUT", "/session/imports/a.zip"),
     ("GET", "/session/exports"),
     ("GET", "/session/exports/a.zip"),
@@ -3903,6 +4394,7 @@ _OPEN_ROUTES = {
     "/api/session/invite",
     "/api/session/exit",
     "/api/session/menu",
+    "/api/retroarch/reset-options",
     "/api/session/context",
     "/ws/room",
 }
@@ -3985,3 +4477,182 @@ def test_json_answers_carry_no_csp(page_client: TestClient, monkeypatch: pytest.
 
     assert "Content-Security-Policy" not in headers
     assert "Content-Security-Policy-Report-Only" not in headers
+
+
+_STATUS_KEYS = {
+    "last_exit", "active", "session_id", "phase", "game_id", "emulator", "rom", "rom_file",
+    "multiplayer", "emulator_alive", "boot_failed", "extraction_phase", "supports_states",
+    "supports_game_swap", "state_slot", "started_at", "user", "viewers",
+}
+"""Every key status carried before it reported the RomM version."""
+
+_CONTEXT_KEYS = {
+    "sessionId", "userRole", "userToken", "userPublicId", "userPermission", "username",
+    "gameName", "controllerName", "multiplayer", "emulator", "phase", "supportsSettingsReset",
+    "settingsResetPending", "iframeSrc",
+}
+"""Every key context carried before it reported the RomM version."""
+
+
+def _romm_answers(monkeypatch: pytest.MonkeyPatch, version: str) -> list[httpx.Request]:
+    """Stand a RomM heartbeat up behind the version probe.
+
+    Args:
+        monkeypatch: The test's monkeypatch.
+        version: The version the heartbeat reports.
+
+    Returns:
+        The probes made, appended to as they arrive.
+    """
+    seen: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"SYSTEM": {"VERSION": version}})
+
+    monkeypatch.setattr(compat, "_transport", httpx.MockTransport(answer))
+    return seen
+
+
+def test_a_version_header_on_activate_is_reported_with_its_flags(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The version RomM names on activate is echoed, with each feature on or off for it."""
+    monkeypatch.setattr(
+        compat, "FEATURES", {"old": compat.parse("5.4.0"), "new": compat.parse("5.5.0")}
+    )
+    seen = _romm_answers(monkeypatch, "9.9.9")
+    body = {
+        "session_id": "sess-1",
+        "emulator": "fake",
+        "user": {"id": 1, "username": "ana", "display_name": "Ana"},
+        "rom": {"id": 5, "name": "Game", "platform": "ps2", "path": str(_rom(broker_dirs))},
+    }
+
+    response = client.post(
+        f"{API}/session/activate", json=body, headers={"X-RomM-Version": "5.4.0"}
+    )
+    status = client.get(f"{API}/session/status").json()
+
+    assert response.status_code == 200
+    assert seen == []
+    assert status["romm_version"] == "5.4.0"
+    assert fake_emulator[-1].romm_version == "5.4.0"
+    assert status["features"] == {"old": True, "new": False}
+    assert status["features"] == compat.flags(compat.parse("5.4.0"))
+
+
+def test_without_a_header_the_callback_origin_is_asked(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A RomM that sends no version is asked over its heartbeat, at the origin it called from."""
+    monkeypatch.setattr(compat, "FEATURES", {"new": compat.parse("5.5.0")})
+    seen = _romm_answers(monkeypatch, "5.4.1")
+
+    assert _activate(client, broker_dirs).status_code == 200
+    status = client.get(f"{API}/session/status").json()
+
+    assert [str(r.url) for r in seen] == ["http://testserver/api/heartbeat"]
+    assert status["romm_version"] == "5.4.1"
+    assert status["features"] == {"new": False}
+
+
+def test_an_explicit_callback_origin_is_the_one_asked(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A split-origin deployment is asked at the base URL it gave, not where the request came from."""
+    seen = _romm_answers(monkeypatch, "5.4.1")
+
+    _activate(client, broker_dirs, callback={"base_url": "http://romm.internal:8080"})
+
+    assert [str(r.url) for r in seen] == ["http://romm.internal:8080/api/heartbeat"]
+
+
+def test_an_unreachable_romm_does_not_hold_up_the_launch(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With nothing answering the probe the game still launches, and nothing is gated."""
+    monkeypatch.setattr(compat, "FEATURES", {"new": compat.parse("5.5.0")})
+
+    response = _activate(client, broker_dirs)
+    status = client.get(f"{API}/session/status").json()
+
+    assert response.status_code == 200
+    assert status["emulator_alive"] is True
+    assert status["romm_version"] == "unknown"
+    assert status["features"] == {"new": True}
+
+
+def test_a_probe_that_blows_up_does_not_reach_the_launch(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Even a bug in detection leaves the launch alone: the version is just unknown."""
+
+    async def explode(base_url: str, header: Optional[str] = None) -> compat.Version:
+        """Fail in a way detection does not expect.
+
+        Args:
+            base_url: The RomM origin.
+            header: The version header.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("detection bug")
+
+    monkeypatch.setattr(compat, "romm_version", explode)
+
+    response = _activate(client, broker_dirs)
+
+    assert response.status_code == 200
+    assert client.get(f"{API}/session/status").json()["romm_version"] == "unknown"
+
+
+def test_status_and_context_keep_every_key_they_had(
+    client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator]
+) -> None:
+    """Reporting the version is additive: no key an older RomM or room reads went away."""
+    token = _activate(client, broker_dirs).json()["url"].split("token=")[1]
+
+    status = client.get(f"{API}/session/status").json()
+    context = client.get(f"{API}/session/context", params={"token": token}).json()
+
+    assert set(status) >= _STATUS_KEYS
+    assert set(context) >= _CONTEXT_KEYS
+
+
+def test_context_tells_the_room_the_version_and_flags(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The room page gets the same version and flags status reports."""
+    monkeypatch.setattr(compat, "FEATURES", {"new": compat.parse("5.5.0")})
+    _romm_answers(monkeypatch, "5.4.1")
+    token = _activate(client, broker_dirs).json()["url"].split("token=")[1]
+
+    context = client.get(f"{API}/session/context", params={"token": token}).json()
+
+    assert context["rommVersion"] == "5.4.1"
+    assert context["features"] == {"new": False}
+
+
+def test_status_with_no_session_is_unchanged(client: TestClient) -> None:
+    """With nothing running there is no RomM to name, and the shape stays as it was."""
+    assert set(client.get(f"{API}/session/status").json()) == {"active", "last_exit"}

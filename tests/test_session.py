@@ -73,7 +73,7 @@ def test_activating_drops_the_record_of_the_session_that_just_exited() -> None:
 def test_retiring_keeps_the_emulator_the_state_routes_still_have_to_read() -> None:
     """Retiring keeps the emulator the state routes still have to read."""
     sess = _activate()
-    emulator = sess["emulator_obj"]
+    emulator = sess["game"]["emulator_obj"]
 
     session.retire_session()
 
@@ -731,4 +731,4 @@ def test_a_session_with_no_bootable_rom_file_records_none() -> None:
         None,
     )
 
-    assert sess["rom_file"] is None
+    assert sess["game"]["rom_file"] is None

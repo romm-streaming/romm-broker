@@ -41,13 +41,17 @@ Serving the container from a subfolder of RomM's own origin, below, is the
 only fix, and it removes the restriction entirely.
 </Callout>
 
+<Callout type="warn" title="A reverse proxy is required. Streaming does not work without one.">
 RomM does not proxy any of this itself. A reverse proxy sitting in front of
-both services maps a path on RomM's origin to the container. The container is
-already built to run behind one.
+both services maps a path on RomM's origin to the container, and that is the
+only supported way to run streaming. The container is already built to run
+behind one.
+</Callout>
 
 ## The contract
 
-Three rules. Skip any one of them and the setup breaks.
+The reverse proxy itself is not optional, and it has to follow three rules.
+Skip any one of them and the setup breaks.
 
 <Callout type="info" title="SUBFOLDER must equal the mount path exactly, trailing slash included.">
 The app writes its own file links (like `/streaming/assets/...`) as absolute
@@ -66,7 +70,8 @@ and the page will load, then every asset it asks for comes back as a 404 (a
 
 <Callout type="warn" title="The proxy must forward websocket upgrades.">
 The stream, the collab room, and the input channel are all websockets. Without
-the upgrade headers the room loads and then sits there dead.
+the upgrade headers the room loads and then sits there dead. Every recipe
+below covers this, but how differs per proxy, so follow the one for yours.
 </Callout>
 
 ## Container side
@@ -200,24 +205,32 @@ Custom Locations send traffic straight to that host and port with no path
 added in front, so the prefix isn't stripped by default. NPM already gets
 that part right.
 
-Click the location's own edit (pencil) icon and paste the rest into its
+On the Proxy Host's **Details** tab, turn on **Websockets Support**. NPM
+writes the websocket lines (`proxy_http_version 1.1` plus the `Upgrade` and
+`Connection` headers) into every Custom Location on that Proxy Host, not just
+the main one, so this toggle is all the websocket setup NPM needs. It also
+sets the `Host` header for every location on its own.
+
+Then click the location's own edit (pencil) icon and paste the rest into its
 **Advanced** config box, since the location-level form has no fields for it:
 
 ```nginx
-proxy_http_version 1.1;
-proxy_set_header Upgrade $http_upgrade;
-proxy_set_header Connection "upgrade";
-proxy_set_header Host $host;
 proxy_buffering off;
 proxy_read_timeout 3600s;
 ```
 
-The Proxy Host's own **Websockets Support** toggle applies to the whole vhost
-(short for virtual host: everything grouped under that Proxy Host), but paste
-the upgrade headers into the location's Advanced box anyway. Custom Locations
-don't reliably inherit that setting. Leave **Block Common Exploits** on if
-you already use it. It only screens query strings for exploit patterns and
-has no effect on anything described here.
+<Callout type="warn" title="Do not paste the websocket lines from the nginx tab into the Advanced box.">
+NPM already writes `proxy_http_version 1.1` into the location when
+Websockets Support is on. A second copy in the Advanced box is a duplicate
+directive, so nginx refuses the whole config, and the Proxy Host goes offline
+or the location never loads. If you copied an older version of this page,
+remove `proxy_http_version 1.1;` and the `Upgrade` and `Connection` lines from
+the Advanced box and turn on the toggle instead.
+</Callout>
+
+Leave **Block Common Exploits** on if you already use it. It only screens
+query strings for exploit patterns and has no effect on anything described
+here.
 
 </Tab>
 <Tab value="Caddy">

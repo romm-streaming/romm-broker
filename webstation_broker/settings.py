@@ -127,6 +127,30 @@ activate unless the payload supplies one.
 SAVE_UPLOAD_TIMEOUT = float(os.environ.get("BROKER_SAVE_UPLOAD_TIMEOUT", "30"))
 """Seconds allowed for the exit upload, from `BROKER_SAVE_UPLOAD_TIMEOUT` (default `30`)."""
 
+GAME_SWAP_TIMEOUT = float(os.environ.get("BROKER_GAME_SWAP_TIMEOUT", "600"))
+"""Seconds a room waits between a game swap-out and its swap-in, from
+`BROKER_GAME_SWAP_TIMEOUT` (default `600`); the room is ended after that.
+"""
+
+ROMM_PROBE_TIMEOUT = float(os.environ.get("BROKER_ROMM_PROBE_TIMEOUT", "2.0"))
+"""Seconds allowed for asking RomM its version, from `BROKER_ROMM_PROBE_TIMEOUT` (default `2.0`).
+
+A RomM that does not answer in time gets nothing gated; see `compat`.
+"""
+
+ROMM_PROBE_TTL = float(os.environ.get("BROKER_ROMM_PROBE_TTL", "300"))
+"""Seconds a RomM version answer is kept, from `BROKER_ROMM_PROBE_TTL` (default `300`).
+
+A failed probe is kept for `ROMM_PROBE_RETRY` seconds instead.
+"""
+
+ROMM_PROBE_RETRY = float(os.environ.get("BROKER_ROMM_PROBE_RETRY", "30"))
+"""Seconds a failed RomM version probe is kept, from `BROKER_ROMM_PROBE_RETRY` (default `30`).
+
+Shorter than `ROMM_PROBE_TTL`, so a RomM that was still starting is asked
+again soon, and long enough that one that is down is not asked on every launch.
+"""
+
 EMULATOR_WATCH_INTERVAL = float(os.environ.get("BROKER_EMULATOR_WATCH_INTERVAL", "15"))
 """Seconds between checks that the session's emulator is still running, from
 `BROKER_EMULATOR_WATCH_INTERVAL` (default `15`); `0` turns the watch off.
@@ -237,6 +261,31 @@ RomM lists the BIOS and firmware uploaded to the game's platform, and the
 broker copies each file to where the launched emulator looks for it. Off, the
 list is ignored and firmware is set up by hand, as before.
 """
+
+
+def _fallback_dirs(raw: str) -> tuple[str, ...]:
+    """Split `FIRMWARE_FALLBACK_DIRS` into its folder templates.
+
+    Args:
+        raw: The raw value, comma separated.
+
+    Returns:
+        Each non-empty template, stripped, in order.
+    """
+    return tuple(part.strip() for part in raw.split(",") if part.strip())
+
+
+FIRMWARE_FALLBACK_DIRS = _fallback_dirs(os.environ.get("FIRMWARE_FALLBACK_DIRS", ""))
+"""Library folders read for firmware when RomM sends no list, from `FIRMWARE_FALLBACK_DIRS` (default none).
+
+A stopgap for a RomM that does not send `firmware` on activate yet. Comma
+separated folders under `ROM_ROOT`, `{platform}` standing for the launched
+rom's platform slug, such as `library/bios/{platform},library/{platform}/bios`.
+The first one that exists is read and its files are placed as if RomM had
+listed them. A request that carries a `firmware` list never uses it. Empty,
+the default, turns it off.
+"""
+
 
 _MAX_SECONDS = 86400.0
 """Upper bound `_positive_seconds` accepts, a day; `inf` would turn every timeout off."""

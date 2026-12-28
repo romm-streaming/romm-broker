@@ -633,7 +633,7 @@ class Azahar(Emulator):
                 resume_slot,
             )
         self._session_start = time.time()
-        binary = os.environ.get("AZAHAR_BIN", "/opt/azahar/AppRun")
+        binary = os.environ.get("AZAHAR_BIN", "/usr/bin/azahar")
         # Windowed, not fullscreen: a fullscreen Azahar stops rendering the
         # moment the display resizes under it, and the display resizes
         # whenever the player resizes their browser window.
@@ -643,6 +643,9 @@ class Azahar(Emulator):
         # anywhere else: the patched config and the dumped saves are only the
         # ones this launch uses if the two agree.
         env = base_launch_env()
+        # The image wrapper sets this too; pinning it here keeps Xwayland in
+        # force even if AZAHAR_BIN points straight at /opt/azahar/AppRun.
+        env["QT_QPA_PLATFORM"] = "xcb"
         env["XDG_CONFIG_HOME"] = str(CONFIG_DIR.parent)
         env["XDG_DATA_HOME"] = str(USER_DIR.parent)
         log.info("launching azahar (rom=%s, config=%s, user=%s)", rom_path, CONFIG_DIR, USER_DIR)

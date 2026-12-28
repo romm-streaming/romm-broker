@@ -1,0 +1,22 @@
+{
+  "name": "Exit the session without saving a state",
+  "source": "backend/handler/streaming/webstation.py:499 (exit_session, save=False); callers commands.py:203 (stop, save=False), webstation.py:429-430 (wrong-core teardown)",
+  "method": "POST",
+  "path": "/streaming/api/session/exit",
+  "headers": {
+    "X-Broker-Secret": "{secret}"
+  },
+  "query": {
+    "slot": "0",
+    "save": "0"
+  },
+  "reads": {
+    "state_saved": "bool?",
+    "state_slot": "int?"
+  },
+  "accepts_status": [
+    200
+  ],
+  "needs_session": true,
+  "notes": "Built literally as '?slot=0&save=0'. POST with no body. Used when the player leaves without saving, for desktop sessions' release, and (retried once) after an activate that booted the wrong core. With save off RomM ignores state_slot/state_saved beyond requiring a dict reply. Errors are swallowed. Path carries RomM's default webstation subfolder '/streaming' (config `subfolder`, protocol.py:149-168); it matches the broker's default SUBFOLDER/PREFIX. X-Broker-Secret is only sent when a broker_secret is configured. Sent with stdlib urllib, which also adds Host, User-Agent, Accept-Encoding: identity and Connection: close."
+}

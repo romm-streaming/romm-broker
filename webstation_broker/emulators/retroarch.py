@@ -7,10 +7,12 @@ This is the general purpose provider: instead of one class per emulator we
 keep a map from RomM platform slug to libretro core.
 
 RetroArch is the user's own desktop app, so we never touch its config file.
-The launch uses `--appendconfig <broker.cfg>` to layer in only the
-protocol-required settings on top of the user's config: the stdin command
+The launch uses `--appendconfig <broker.cfg>` to layer the broker's settings
+on top of the user's config: the protocol-required ones (the stdin command
 interface, and the broker-managed save directories so the save archive logic
-tracks real files.
+tracks real files), plus the stream pacing keys that keep game speed
+independent of the stream's capture rate. `RETROARCH_STREAM_PACING=0` leaves
+the pacing keys out.
 
 Control plane: RetroArch's stdin command interface (config key
 `stdin_cmd_enable`) reads newline-delimited commands from stdin and writes
@@ -77,8 +79,16 @@ from typing import Any, Callable, Optional, Union
 import httpx
 
 from .. import firmware, imports, settings
-from . import extraction_cache, retroarch_cores, rom_cache, wii_nand
-from .base import Emulator, _record_pid, base_launch_env, disc_number, xdg_config_dir
+from . import arcade_cores, extraction_cache, retroarch_cores, rom_cache, wii_nand
+from .base import (
+    Emulator,
+    EmulatorNotInstalledError,
+    _record_pid,
+    base_launch_env,
+    disc_number,
+    raise_spawn_error,
+    xdg_config_dir,
+)
 from .retroarch_cores import safe_dir_name
 
 log = logging.getLogger(__name__)
@@ -251,6 +261,19 @@ CORE_OPTIONS_CFG = RA_DATA_DIR / "broker-core-options.cfg"
 instance: each launch keeps every key already in it (the player's Quick Menu
 changes), drops the broker-owned `_PINNED_KEYS` the launching platform does
 not pin, and applies that platform's seeds and pins; see `_resolve_core_options`.
+A pending `CORE_OPTIONS_RESET_MARKER` makes the next launch start it fresh.
+"""
+CORE_OPTIONS_RESET_MARKER = RA_DATA_DIR / "broker-core-options.reset"
+"""The room's request to reset every core option, `broker-core-options.reset` under `RA_DATA_DIR`.
+
+Created by `Retroarch.request_settings_reset`, consumed (always removed) by the
+next `_pin_core_options`, which moves `CORE_OPTIONS_CFG` to `CORE_OPTIONS_BACKUP`
+and writes only the launching platform's seeds and pins.
+"""
+CORE_OPTIONS_BACKUP = RA_DATA_DIR / "broker-core-options.cfg.bak"
+"""The options file a reset replaced, `broker-core-options.cfg.bak` under `RA_DATA_DIR`.
+
+Only the last reset's file is kept; an older backup is replaced.
 """
 RA_LOG_PATH = Path(os.environ.get("RETROARCH_LOG_PATH", "/config/retroarch.log"))
 """Where RetroArch's stderr is appended, from `RETROARCH_LOG_PATH` (default `/config/retroarch.log`)."""
@@ -468,12 +491,49 @@ directly, which the interposer does hook, so there is nothing to collide on.
 Set empty to leave the user's own driver alone.
 """
 
+STREAM_PACING_KEYS = (
+    # Presents do not wait on frame callbacks, which fire at the capture rate.
+    'video_vsync = "false"\n'
+    # With vsync off, the timer limiter keeps the runloop at the core's fps.
+    'vrr_runloop_enable = "true"\n'
+    # Audio as the second real-time clock pacing the runloop.
+    'audio_sync = "true"\n'
+    # Pinned so a saved refresh estimate taken at a low capture rate cannot stick.
+    'video_refresh_rate = "60"\n'
+    # Automatic frame delay would tune itself against the capture rate.
+    'video_frame_delay_auto = "false"\n'
+)
+"""The broker.cfg lines that pace RetroArch by its own clock, not the stream's.
+
+Selkies lowers its capture rate for a slow client, and with vsync on RetroArch
+waits for compositor frame callbacks that then arrive at that rate, so the game
+itself runs slow. These keys outrank the user's `retroarch.cfg` (RetroArch's own
+override files, per core, per content dir and per game, still load after them) unless
+`RETROARCH_STREAM_PACING=0` (see `STREAM_PACING`).
+"""
+
+
+def _read_stream_pacing() -> bool:
+    """Read `RETROARCH_STREAM_PACING`: only `0` turns the pacing keys off.
+
+    Returns:
+        False only when the variable is `0`.
+    """
+    return os.environ.get("RETROARCH_STREAM_PACING", "1").strip() != "0"
+
+
+STREAM_PACING = _read_stream_pacing()
+"""Whether broker.cfg carries `STREAM_PACING_KEYS`, from `RETROARCH_STREAM_PACING` (default `1`)."""
+
 _PLATFORMS_FILE = Path(__file__).with_name("retroarch_platforms.json")
 """The RomM platform slug to libretro core table, `retroarch_platforms.json` next to this module."""
 
 
 _ENTRY_KEYS = (
-    frozenset({"core", "library_name", "save_ram", "sav_is_srm", "extensions", "alternates", "untested"})
+    frozenset({
+        "core", "library_name", "save_ram", "sav_is_srm", "extensions", "alternates", "untested",
+        "core_rules",
+    })
     | retroarch_cores.CORE_OWNED_FIELDS
 )
 """Every key a platform entry may carry."""
@@ -494,7 +554,8 @@ def _validate_entry(slug: str, info: dict[str, Any], *, alternate: bool) -> None
             `save_ram` that is not a boolean. It decides whether an import may
             place a `.srm`, so a missing one is never read as either answer.
             Also on an `untested` or `sav_is_srm` that is present but not a
-            boolean, and on a `sav_is_srm` set where `save_ram` is not.
+            boolean, on a `sav_is_srm` set where `save_ram` is not, and on a
+            `core_rules` that `arcade_cores.validate_core_rules` refuses.
     """
     unknown = set(info) - (_ALTERNATE_KEYS if alternate else _ENTRY_KEYS)
     if unknown:
@@ -512,6 +573,11 @@ def _validate_entry(slug: str, info: dict[str, Any], *, alternate: bool) -> None
     for key in ("extensions", "save_subtrees", "extra_extensions"):
         if key in info:
             info[key] = tuple(info[key])
+    if "core_rules" in info:
+        try:
+            arcade_cores.validate_core_rules(slug, info)
+        except ValueError as exc:
+            raise ValueError(f"{_PLATFORMS_FILE.name}: {exc}") from exc
 
 
 def _load_platforms() -> dict[str, dict[str, Any]]:
@@ -603,6 +669,10 @@ belong to the core that set them, not to the platform.
 `extra_extensions` lists extensions a core handles that core-info's
 `supported_extensions` omits, so the offline check that `extensions` is a
 subset of what the core supports (plus this list) still passes.
+
+`core_rules` (arcade only, so far) has `arcade_cores.pick_core` choose the
+core per ROM when RomM sends none: the platform's `core` for a romset in the
+`set_list` file beside this table, `fallback` for the rest. See `arcade_cores`.
 
 `untested` marks a platform whose default core nobody has booted a real game
 on yet. It still launches; the cores route reports the default unverified, the
@@ -1052,7 +1122,10 @@ def _read_core_options() -> dict[str, str]:
 
 
 def _resolve_core_options(
-    options: dict[str, str], seeds: dict[str, str], broker_owned: frozenset[str] = frozenset()
+    options: dict[str, str],
+    seeds: dict[str, str],
+    broker_owned: frozenset[str] = frozenset(),
+    fresh: bool = False,
 ) -> dict[str, str]:
     """Merge a platform's pins and seeds into the options already on disk.
 
@@ -1071,11 +1144,15 @@ def _resolve_core_options(
             currently absent from `CORE_OPTIONS_CFG`.
         broker_owned: Keys some platform pins (`_PINNED_KEYS`); dropped from
             the file unless `options` pins them for this launch.
+        fresh: Ignore `CORE_OPTIONS_CFG` entirely, so the result is only the
+            seeds and the pins; every other key falls back to the core's own
+            default. Set by a reset.
 
     Returns:
         The full option map to pass to `_write_core_options`.
     """
-    resolved = {key: value for key, value in _read_core_options().items() if key not in broker_owned}
+    existing = {} if fresh else _read_core_options()
+    resolved = {key: value for key, value in existing.items() if key not in broker_owned}
     for key, default in seeds.items():
         resolved.setdefault(key, default)
     resolved.update(options)
@@ -1112,27 +1189,60 @@ def _pin_core_options(info: Mapping[str, Any]) -> Path:
     broker-owned `_PINNED_KEYS` this profile does not pin; see
     `_resolve_core_options`.
 
+    When `CORE_OPTIONS_RESET_MARKER` exists, the room asked for a reset: the
+    current file is moved to `CORE_OPTIONS_BACKUP` (replacing an older one) and
+    the new file holds only this profile's seeds and pins. A backup that cannot
+    be written is logged and the reset goes ahead anyway, so the player still
+    gets the defaults. The marker is removed after the attempt whatever
+    happened, so a failed launch never resets again on every later one. The
+    reset is applied here and not when it is requested because RetroArch
+    rewrites `CORE_OPTIONS_CFG` itself when the running core unloads
+    (`global_core_options`). Nothing but `CORE_OPTIONS_CFG` is touched: not
+    the user's `retroarch.cfg`, `BROKER_CFG`, overrides, remaps or shaders.
+
     Args:
         info: The launch profile, read for `core_options` and `core_option_seeds`.
 
     Returns:
         The path of the written file, `CORE_OPTIONS_CFG`.
     """
-    return _write_core_options(
-        _resolve_core_options(
-            info.get("core_options", {}), info.get("core_option_seeds", {}), _PINNED_KEYS
-        )
-    )
+    options = info.get("core_options", {})
+    seeds = info.get("core_option_seeds", {})
+    if not CORE_OPTIONS_RESET_MARKER.exists():
+        return _write_core_options(_resolve_core_options(options, seeds, _PINNED_KEYS))
+    try:
+        try:
+            os.replace(CORE_OPTIONS_CFG, CORE_OPTIONS_BACKUP)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            log.error(
+                "retroarch: could not back up %s to %s before the reset: %s",
+                CORE_OPTIONS_CFG,
+                CORE_OPTIONS_BACKUP,
+                exc,
+            )
+        path = _write_core_options(_resolve_core_options(options, seeds, _PINNED_KEYS, fresh=True))
+        log.info("retroarch: core options reset to defaults (backup at %s)", CORE_OPTIONS_BACKUP)
+        return path
+    finally:
+        try:
+            CORE_OPTIONS_RESET_MARKER.unlink(missing_ok=True)
+        except OSError as exc:
+            log.error("retroarch: could not remove %s: %s", CORE_OPTIONS_RESET_MARKER, exc)
 
 
 def _write_broker_cfg() -> Path:
     """Write the minimal per-launch config, applied *on top of* the user's config.
 
     The stdin interface, the system dir, the broker save dirs and how saves
-    are sorted inside them, and the joypad driver the streamed pads need;
-    nothing else. Save thumbnails are off: the frame RomM
-    files beside a state comes from the broker's own capture, and the
-    framebuffer grab RetroArch would do instead deadlocks GPU-rendered cores.
+    are sorted inside them, the joypad driver the streamed pads need, and the
+    stream pacing keys unless `RETROARCH_STREAM_PACING=0`; nothing else.
+    Save thumbnails are off: the frame RomM files beside a state comes from
+    the broker's own capture, and the framebuffer grab RetroArch would do
+    instead deadlocks GPU-rendered cores.
+    The Qt desktop menu is off, since its settings dialog segfaults RetroArch
+    1.22.2 at launch and the streamed session never shows it.
     The broker data directories are created first, and the file is written
     through a temp file.
 
@@ -1177,6 +1287,10 @@ def _write_broker_cfg() -> Path:
         # A clean quit otherwise writes the merged config, this file's keys
         # included, over the user's retroarch.cfg.
         'config_save_on_exit = "false"\n'
+        # The streamed session never uses the Qt desktop menu, and in
+        # RetroArch 1.22.2 Qt6 builds this key alone starts the Qt UI, whose
+        # settings dialog segfaults on launch.
+        'desktop_menu_enable = "false"\n'
         # The room can open the menu, so its entries that write the user's
         # config or overrides, or swap or end the session's game, are hidden.
         'menu_show_configurations = "false"\n'
@@ -1220,6 +1334,9 @@ def _write_broker_cfg() -> Path:
     )
     if JOYPAD_DRIVER:
         cfg += f'input_joypad_driver = "{JOYPAD_DRIVER}"\n'
+    # Unlike the combo below, not only into a gap: the user's vsync is the bug.
+    if STREAM_PACING:
+        cfg += STREAM_PACING_KEYS
     # Only into a gap: an appended key outranks the user's own combo.
     if MENU_COMBO and _user_setting("input_menu_toggle_gamepad_combo") in (None, "", "0"):
         cfg += f'input_menu_toggle_gamepad_combo = "{MENU_COMBO}"\n'
@@ -2631,7 +2748,10 @@ class Retroarch(Emulator):
         supports_states: Whether the loaded platform's core can save states.
         state_subtrees: `states`, where savestates land.
         supports_disc_swap: On; discs are swapped through the virtual tray.
+        supports_game_swap: On; the state swap only applies on a core that saves states.
         supports_menu: On; the Quick Menu is toggled over stdin.
+        supports_settings_reset: On; a reset is applied to `CORE_OPTIONS_CFG`
+            at the next launch.
         state_slot: `STATE_SLOT`, the one slot the broker works in.
         state_dir: `STATE_DIR`, the broker-managed savestate directory.
         clears_stale_saves: On; activate empties the platform's save subtrees.
@@ -2652,8 +2772,12 @@ class Retroarch(Emulator):
     """Where RetroArch's stderr is appended."""
     supports_disc_swap = True
     """Discs are swapped through RetroArch's virtual tray."""
+    supports_game_swap = True
+    """A game can be swapped out in the room, on every core that saves states."""
     supports_menu = True
     """The Quick Menu is toggled over stdin with `MENU_TOGGLE`."""
+    supports_settings_reset = True
+    """Core options are reset by `CORE_OPTIONS_RESET_MARKER` at the next launch."""
     state_slot = STATE_SLOT
     """The one slot the broker works in."""
     state_dir = STATE_DIR
@@ -2722,6 +2846,8 @@ class Retroarch(Emulator):
         same access time that read moves, so a handout landing mid-load reads
         as a false confirmation unless the wait knows to discount it.
         """
+        self.core_pick: Optional[arcade_cores.CorePick] = None
+        """The per-ROM core pick activate made, for `boot_context`; None when it made none."""
         self._resolved: Optional[tuple[Optional[str], Optional[str], retroarch_cores.Profile]] = None
         """The (platform, core) the profile was resolved for, and the profile; see `_profile`."""
         self._observed_lib: Optional[str] = None
@@ -3094,6 +3220,21 @@ class Retroarch(Emulator):
         info = self._profile()
         return True if info is None else bool(info.get("savestate", True))
 
+    def boot_context(self) -> str:
+        """Name the set, core and rule when `arcade_cores` picked the core.
+
+        So a romset that will not boot on the core it was routed to (a 0.78-era
+        set on `mame`) says which set, which core and why, in the same line.
+
+        Returns:
+            ` (set <romset>, core <core>, picked by <rule>)`, or empty when no
+            per-ROM pick was made.
+        """
+        pick = self.core_pick
+        if pick is None or pick.romset is None:
+            return ""
+        return f" (set {pick.romset}, core {self.archive_core() or pick.core}, picked by {pick.rule})"
+
     def archive_core(self) -> Optional[str]:
         """The libretro core booting the loaded platform, or None when unmapped."""
         info = self._profile()
@@ -3186,6 +3327,10 @@ class Retroarch(Emulator):
         Args:
             cmd: The argv to run.
             env: The environment to run it in.
+
+        Raises:
+            EmulatorNotInstalledError: When the binary in `cmd` does not exist.
+            EmulatorNotRunnableError: When the binary exists but cannot be executed.
         """
         log_fh = None
         try:
@@ -3210,6 +3355,9 @@ class Retroarch(Emulator):
                 stderr=log_fh if log_fh else subprocess.DEVNULL,
                 start_new_session=True,
             )
+        except OSError as exc:
+            raise_spawn_error(self.name, cmd[0], exc)
+            raise
         finally:
             if log_fh:
                 log_fh.close()
@@ -3335,8 +3483,9 @@ class Retroarch(Emulator):
             resume_slot: The slot to load once the game is running, or None.
 
         Raises:
-            RuntimeError: When `platform` has no core mapped, or the
-                RetroArch binary (`RETROARCH_BIN`) is not on `PATH`.
+            RuntimeError: When `platform` has no core mapped.
+            EmulatorNotInstalledError: When the RetroArch binary
+                (`RETROARCH_BIN`) is not on `PATH`.
         """
         self.stop()
         info = self._profile()
@@ -3366,7 +3515,8 @@ class Retroarch(Emulator):
         # launch env appends /usr/games, where the packaged binary lives.
         launch_path = env.get("PATH")
         if "/" not in binary and shutil.which(binary, path=launch_path) is None:
-            raise RuntimeError(f"retroarch binary not found in PATH ({launch_path}): {binary}")
+            log.error("retroarch binary not found in PATH (%s): %s", launch_path, binary)
+            raise EmulatorNotInstalledError(self.name, binary)
 
         rom_path = self._msu1_boot_path(rom_path)
         self._rom_base = rom_path.stem
@@ -4056,6 +4206,27 @@ class Retroarch(Emulator):
             return self._write_cmd("MENU_TOGGLE")
         finally:
             self._disc_lock.release()
+
+    def request_settings_reset(self) -> None:
+        """Create `CORE_OPTIONS_RESET_MARKER`, so the next launch resets every core option.
+
+        The running game is not touched; `_pin_core_options` applies the reset
+        when the next game starts. Asking twice is the same as asking once.
+
+        Raises:
+            OSError: When the marker cannot be written.
+        """
+        CORE_OPTIONS_RESET_MARKER.parent.mkdir(parents=True, exist_ok=True)
+        CORE_OPTIONS_RESET_MARKER.touch()
+        log.info("retroarch: core options reset requested for the next launch")
+
+    def settings_reset_pending(self) -> bool:
+        """Report whether `CORE_OPTIONS_RESET_MARKER` is waiting for the next launch.
+
+        Returns:
+            True while the marker exists.
+        """
+        return CORE_OPTIONS_RESET_MARKER.exists()
 
     def load_state(self, slot: int) -> bool:
         """Take `_disc_lock` and load `STATE_SLOT`, confirming the state was read.
