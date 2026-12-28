@@ -1154,8 +1154,8 @@ class Emulator:
             mid-session.
         supports_disc_swap: Whether the emulator can change the mounted disc
             without restarting.
-        supports_game_swap: Whether a game on it can be swapped for another
-            inside the same room.
+        supports_game_swap: Whether a swap-out saves a live state first.
+        saves_state_on_exit: Whether a graceful stop writes a resume state on its own.
         supports_menu: Whether the room can open and close the emulator's
             own menu.
         supports_settings_reset: Whether the room can ask for the emulator's
@@ -1273,13 +1273,20 @@ class Emulator:
     an emulator that has no tray.
     """
     supports_game_swap: bool = False
-    """Whether a game on this emulator can be swapped for another inside the same room.
+    """Whether a swap-out saves a live state before it stops the game.
 
-    The swap-out saves a state with the game running, then stops it the way
-    exit does, so this only counts together with `supports_states`. Off by
-    default: the swap-out route refuses it and RomM disables its picker with a
-    reason. On for RetroArch and PCSX2, whose live save-integrity check is
-    still pending.
+    Every game can be swapped; this picks the state path, and only counts
+    together with `supports_states`. Off by default, so the game is swapped
+    out without a state and starts fresh next time. On for RetroArch and
+    PCSX2, whose live save-integrity check is still pending.
+    """
+    saves_state_on_exit: bool = False
+    """Whether a graceful stop writes a resume state on its own, with no live save.
+
+    On for the exit-only emulators (DuckStation, RPCS3, Flycast). A stateless
+    swap-out passes its slot to `save_and_exit` for these, so the exit state is
+    confirmed and reported as on a saving exit; every other stateless emulator
+    is stopped with no slot.
     """
     supports_menu: bool = False
     """Whether the room can open and close the emulator's own menu.

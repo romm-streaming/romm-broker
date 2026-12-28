@@ -2748,7 +2748,7 @@ class Retroarch(Emulator):
         supports_states: Whether the loaded platform's core can save states.
         state_subtrees: `states`, where savestates land.
         supports_disc_swap: On; discs are swapped through the virtual tray.
-        supports_game_swap: On; only counts on a core that saves states.
+        supports_game_swap: On; the state swap only applies on a core that saves states.
         supports_menu: On; the Quick Menu is toggled over stdin.
         supports_settings_reset: On; a reset is applied to `CORE_OPTIONS_CFG`
             at the next launch.
