@@ -4825,6 +4825,26 @@ def test_swap_out_clears_the_login(
     assert ra_hooks.order[-1] == "clear"
 
 
+def test_stateless_swap_out_clears_the_login(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    ra_hooks: _RaRecorder,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stateless swap-out still runs the teardown clear so the login comes off disk."""
+    monkeypatch.setattr(FakeEmulator, "supports_game_swap", False)
+    monkeypatch.setattr(api, "TOKEN_CLEAR_GRACE_SECONDS", 0.0)
+    _activate(client, broker_dirs, retroachievements=RA_LOGIN)
+    before = ra_hooks.cleared
+
+    response = client.post(f"{API}/session/swap-out", params={"slot": 0})
+
+    assert response.status_code == 200
+    assert response.json()["state_kept"] is False
+    assert ra_hooks.cleared == before + 1
+    assert ra_hooks.order[-1] == "clear"
+
+
 def test_swap_in_with_a_login_pins_it_before_launch(
     client: TestClient,
     broker_dirs: dict[str, Path],
