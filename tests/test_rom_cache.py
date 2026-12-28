@@ -197,7 +197,7 @@ class TestOffByDefault:
 
         assert ra.rom_cacheable is False
 
-    @pytest.mark.parametrize("module", ["rpcs3", "shadps4", "ppsspp", "scummvm", "desktop"])
+    @pytest.mark.parametrize("module", ["rpcs3", "shadps4", "ppsspp", "scummvm", "supermodel", "desktop"])
     def test_launchers_with_their_own_cache_stay_out(self, module: str) -> None:
         """Launchers with an extraction cache, or no rom, stay opted out."""
         from webstation_broker import emulators

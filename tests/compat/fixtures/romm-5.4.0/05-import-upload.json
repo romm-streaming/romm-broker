@@ -1,0 +1,23 @@
+{
+  "name": "Upload a save archive to restore at activate",
+  "source": "backend/handler/streaming/webstation.py:512 (upload_archive); callers saves.py:673 (hydrate_saves_to_webstation), imports.py:286",
+  "method": "PUT",
+  "path": "/streaming/api/session/imports/rom-123.zip",
+  "headers": {
+    "Content-Type": "application/zip",
+    "Content-Length": "{content_length}",
+    "X-Broker-Secret": "{secret}"
+  },
+  "body": {
+    "content_type": "application/zip",
+    "bytes": "{save_archive_zip}"
+  },
+  "reads": {
+    "path": "str"
+  },
+  "accepts_status": [
+    200
+  ],
+  "needs_session": false,
+  "notes": "Raw zip request body. File name is always f'rom-{rom.id}.zip', quote()d with safe=''. Sent before activate; the returned `path` (truthy, str()-coerced) is passed verbatim as activate's save.archive. A missing/empty `path` or any error means 'no archive' (returns None, never raises). Path carries RomM's default webstation subfolder '/streaming' (config `subfolder`, protocol.py:149-168); it matches the broker's default SUBFOLDER/PREFIX. X-Broker-Secret is only sent when a broker_secret is configured. Sent with stdlib urllib, which also adds Host, User-Agent, Accept-Encoding: identity and Connection: close."
+}

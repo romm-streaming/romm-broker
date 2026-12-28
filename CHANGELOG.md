@@ -1,5 +1,49 @@
 # Changelog
 
+## [0.18.0](https://github.com/romm-streaming/romm-broker/compare/v0.17.0...v0.18.0) (2026-12-12)
+
+
+### New
+
+* **api:** report the detected RomM version and feature flags ([4ecdb6b](https://github.com/romm-streaming/romm-broker/commit/4ecdb6b6af01d71e6a4544e6c709423b28e43c42))
+* **compat:** detect the RomM version and gate features on it ([bf4f83a](https://github.com/romm-streaming/romm-broker/commit/bf4f83aaef3e1b70d2fcea773aa325c980506226))
+* **compat:** detect the RomM version and replay released RomM calls ([85030d1](https://github.com/romm-streaming/romm-broker/commit/85030d155fbce8dcebead511c1ff1b6a910a1645))
+* **room:** show a switching-game overlay during in-session game swaps ([fe6b2be](https://github.com/romm-streaming/romm-broker/commit/fe6b2be537017d7050061fda6b306d64a2580552))
+* **supermodel:** install Supermodel for Sega Model 3 ([208dec8](https://github.com/romm-streaming/romm-broker/commit/208dec8ee70546bf8385bb4c17d6874ac5112412))
+* **supermodel:** install Supermodel for Sega Model 3 ([e489950](https://github.com/romm-streaming/romm-broker/commit/e489950b47e14f5457d2247a52c3cfb7733f3ca1))
+* **xbased:** add xbased launcher for original Xbox ([c9508eb](https://github.com/romm-streaming/romm-broker/commit/c9508ebf2fb90ad275446e53228315cb6a77ecfb))
+* **xbased:** add xbased launcher for original Xbox ([5a10dea](https://github.com/romm-streaming/romm-broker/commit/5a10dea3f4adb7e7e1d2e5298072402e66806a30))
+* **xbased:** re-sign xemu saves on the first restore ([b536322](https://github.com/romm-streaming/romm-broker/commit/b536322c908b4dfad2af7a0b733767fdb03fce4b))
+* **xbased:** re-sign xemu saves on the first restore ([6071f54](https://github.com/romm-streaming/romm-broker/commit/6071f54299b288b4538f8574288150f1061446c9))
+
+
+### Fixed
+
+* **api:** answer 404 when a state read has no live or retired session ([2aa4c2b](https://github.com/romm-streaming/romm-broker/commit/2aa4c2bc576ad2ab7534ad5cdfe06a8b5ce10dd3))
+* **api:** answer 404 when a state read has no live or retired session ([4a6ed08](https://github.com/romm-streaming/romm-broker/commit/4a6ed0835a5ba6023b6be99942502c81bf83a0f7))
+* **compat:** retry a failed RomM version probe sooner and ignore an unreadable header ([ba41fbc](https://github.com/romm-streaming/romm-broker/commit/ba41fbc4b1d16550bac3e3678086f1efeb27c77b))
+* **compat:** retry failed version probes sooner, plus monorepo follow-ups ([82227b5](https://github.com/romm-streaming/romm-broker/commit/82227b547a2eb6f4cc990c6f68a662d3524638b4))
+* **docker:** pin ES-DE 3.5.0 from its new package host ([cc27ecf](https://github.com/romm-streaming/romm-broker/commit/cc27ecf984793e1e601ecc5a125ed607400416f6))
+* **duckstation:** compile it at build time; official builds refuse to run unpacked ([8260e45](https://github.com/romm-streaming/romm-broker/commit/8260e45cd7043393fcb191c116eb2deca389500c))
+* **duckstation:** compile it at build time; official builds refuse to run unpacked ([c084829](https://github.com/romm-streaming/romm-broker/commit/c084829de637f26d44de7a707a991762151beb96))
+* **duckstation:** leave the unofficial-build warning to the user ([baf20bd](https://github.com/romm-streaming/romm-broker/commit/baf20bd4ac45f190ad28091977901d44e1c3c66c))
+* **emulators:** align launch env, Xwayland pins, desktop teardown and docs with selkies 2.3.0 ([22d4b3e](https://github.com/romm-streaming/romm-broker/commit/22d4b3ec625f13df1bdf7ce31e153fdd193b1a3f))
+* **emulators:** align launch env, Xwayland pins, desktop teardown docs update ([d2ba9c6](https://github.com/romm-streaming/romm-broker/commit/d2ba9c68eadd3514f5ea554e52c8ea40d7f15154))
+* **flycast:** close the window with WM_DELETE_WINDOW instead of Alt+F4 ([19dc12c](https://github.com/romm-streaming/romm-broker/commit/19dc12cdb81e83df4881ecdf98df5bcb7b98fae8))
+* **flycast:** close the window with WM_DELETE_WINDOW instead of Alt+F4 ([866ca2e](https://github.com/romm-streaming/romm-broker/commit/866ca2e09d755657ec1c8a1a219521fb8730e547))
+* **lichii:** also show the manual delete command in the import-pending message ([80069c5](https://github.com/romm-streaming/romm-broker/commit/80069c5e3e5edf4adea7745ceae16529a403e931))
+* **lichii:** spell out the recovery steps in the import-pending message ([2e25e4b](https://github.com/romm-streaming/romm-broker/commit/2e25e4b1677950f68d61b16dde9caf6dc2509eab))
+* **lichii:** spell out the recovery steps in the import-pending message ([ac57858](https://github.com/romm-streaming/romm-broker/commit/ac57858fb1da2ff56b9adc588f472eaf1d6039cc))
+* **pcsx2:** launch with -nogui so the game list never covers the game ([0f64edd](https://github.com/romm-streaming/romm-broker/commit/0f64edd4ade240c623b5e6f3a0bd428fe4d1293b))
+* **pcsx2:** launch with -nogui so the game list never covers the game ([b0d3a1f](https://github.com/romm-streaming/romm-broker/commit/b0d3a1f76ff8306b8e4e48953657a1a4ccdc5b64))
+* **room:** keep the reset popover off the stream buttons ([604079c](https://github.com/romm-streaming/romm-broker/commit/604079c302e5b794dda34ba0c001b9a3dd41b401))
+* **room:** keep the reset popover off the stream buttons ([a8ff5e2](https://github.com/romm-streaming/romm-broker/commit/a8ff5e290ff5441df307e726e93a65bbbd5fef4b))
+* **room:** narrow the seat token probe and add a timeout ([98368aa](https://github.com/romm-streaming/romm-broker/commit/98368aaad31bed14cef8a9d287affd17b7154ef6))
+* **room:** stop reconnecting when the seat token is rejected ([2d6d41a](https://github.com/romm-streaming/romm-broker/commit/2d6d41aaeb470791a111643b117553d9b35c4dd9))
+* **room:** stop reconnecting when the seat token is rejected ([384528c](https://github.com/romm-streaming/romm-broker/commit/384528c0d718eba78b8955b1557f877297d8b228))
+* **supermodel:** check the download against its release digest ([3c76a66](https://github.com/romm-streaming/romm-broker/commit/3c76a66284f02334661eba9509a60498f3d3400f))
+* **supermodel:** maximize Supermodel's window so it follows the display ([6d653e0](https://github.com/romm-streaming/romm-broker/commit/6d653e0309f7b56babb6df330bb6bf20e4bffa1e))
+
 ## [0.17.0](https://github.com/romm-streaming/romm-broker/compare/v0.16.1...v0.17.0) (2026-12-06)
 
 

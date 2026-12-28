@@ -11,13 +11,9 @@ pull request up to date with the version bump written into `pyproject.toml`
 and the notes written into `CHANGELOG.md`. Merging that pull request creates
 the `vX.Y.Z` tag and publishes the release.
 
-The container image installs a release straight from its source tarball (a
-zipped copy of the code that GitHub generates for every tag), so nothing extra
-has to be attached to the release itself:
-
-```
-https://github.com/romm-streaming/romm-broker/archive/refs/tags/vX.Y.Z.tar.gz
-```
+The container image is built from this same repository, so a release is one
+commit that names both the broker and the image around it. Nothing has to be
+attached to the release, and there is no second repository to wait for.
 
 Before version 1.0.0, even a breaking change (one that could require you to
 change your setup) only bumps the minor number, not a major one. Moving to
@@ -30,14 +26,35 @@ commit message.
    It keeps the release pull request up to date with the commits made since
    the last tag; merging that pull request creates the tag and the GitHub
    release.
-2. linuxserver's docker-webstation pipeline checks for the latest release on
-   a schedule. When that differs from the version baked into the published
-   `webstation:romm` image, it rebuilds that image with `BROKER_RELEASE`
-   pinned to the new tag. See
-   [Inside the image](/docs/container/image-internals).
+2. When that creates a release, the same workflow builds the image from the
+   new tag, boots it and runs the smoke tests against it, and only then moves
+   `latest` and `vX.Y.Z` to it. If the build or the tests fail, `latest` stays
+   where it was. See [Image pipeline](/docs/developer/image-pipeline).
 3. The `docs.yml` workflow rebuilds this site on every push to `master` that
    touches the docs or the broker's own code, so the developer reference
    always matches the current source.
+
+## Image tags
+
+The image is `ghcr.io/romm-streaming/romm-webstation`.
+
+| Tag | What it is |
+| --- | --- |
+| `latest` | The newest release, rebuilt weekly for package updates. This is the one to run. |
+| `vX.Y.Z` | That release. Moves on weekly package rebuilds until the next release is cut. |
+| `vX.Y.Z-<pkg>` | Immutable. One exact build of that release with that package set. |
+| `dev` | The head of `master`, rebuilt on every change that can reach the image. For testing a fix before it is released. |
+| `dev-<sha>` | That commit's build. |
+| `dev-<sha>-<pkg>` | Immutable. One exact build of that commit with that package set. |
+
+`<pkg>` is the first eight characters of the md5 of the image's package
+listing: every apt, pip and npm package plus the version each emulator
+resolved to at build time. A weekly rebuild that changes nothing produces no
+new tag. To pin a deployment so it never changes underneath you, use a
+`vX.Y.Z-<pkg>` tag.
+
+Inside a running container, `webstation-versions` prints the broker version
+and what each emulator resolved to.
 
 ## Changelog
 

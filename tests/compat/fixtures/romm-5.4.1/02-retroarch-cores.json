@@ -1,0 +1,26 @@
+{
+  "name": "RetroArch cores for a platform (default core and library names)",
+  "source": "backend/handler/streaming/webstation.py:313 (_cores_reply, via default_core); caller states.py:359 (state_core_for)",
+  "method": "GET",
+  "path": "/streaming/api/retroarch/cores",
+  "headers": {
+    "X-Broker-Secret": "{secret}"
+  },
+  "query": {
+    "platform": "snes"
+  },
+  "reads": {
+    "default": "str?",
+    "cores": "list?"
+  },
+  "reads_nested": {
+    "cores[].core": "str?",
+    "cores[].library_name": "str?"
+  },
+  "accepts_status": [
+    200,
+    404
+  ],
+  "needs_session": false,
+  "notes": "Only sent for webstation containers whose emulator is 'retroarch', and only when the activate reply named no `core` (or before a launch). Rows of `cores` lacking a str `core` or a non-empty str `library_name` are skipped. 404 is cached as 'no answer' (broker too old); any other HTTP error or transport failure returns None without raising. Cached 60s. Path carries RomM's default webstation subfolder '/streaming' (config `subfolder`, protocol.py:149-168); it matches the broker's default SUBFOLDER/PREFIX. X-Broker-Secret is only sent when a broker_secret is configured. Sent with stdlib urllib, which also adds Host, User-Agent, Accept-Encoding: identity and Connection: close."
+}

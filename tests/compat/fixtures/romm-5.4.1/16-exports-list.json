@@ -1,0 +1,20 @@
+{
+  "name": "List save archives waiting on the container",
+  "source": "backend/handler/streaming/webstation.py:527 (exports); caller saves.py:128 (fetch_save_archive)",
+  "method": "GET",
+  "path": "/streaming/api/session/exports",
+  "headers": {
+    "X-Broker-Secret": "{secret}"
+  },
+  "reads": {
+    "exports": "list"
+  },
+  "reads_nested": {
+    "exports[].name": "str?"
+  },
+  "accepts_status": [
+    200
+  ],
+  "needs_session": false,
+  "notes": "Sent after exit. RomM takes the first entry whose `name` starts with f'{session_id}-' (the session_id it sent to activate), so the exit archive's name must keep that prefix and the list must be newest first. A non-list `exports` or any error reads as an empty list. Path carries RomM's default webstation subfolder '/streaming' (config `subfolder`, protocol.py:149-168); it matches the broker's default SUBFOLDER/PREFIX. X-Broker-Secret is only sent when a broker_secret is configured. Sent with stdlib urllib, which also adds Host, User-Agent, Accept-Encoding: identity and Connection: close."
+}

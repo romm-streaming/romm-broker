@@ -1,0 +1,17 @@
+{
+  "name": "Session status (launch extraction phase)",
+  "source": "backend/handler/streaming/webstation.py:452 (launch_phase); callers launch.py:271 (_watch_launch_phase), endpoints/streaming.py:273",
+  "method": "GET",
+  "path": "/streaming/api/session/status",
+  "headers": {
+    "X-Broker-Secret": "{secret}"
+  },
+  "reads": {
+    "extraction_phase": "str?"
+  },
+  "accepts_status": [
+    200
+  ],
+  "needs_session": true,
+  "notes": "Polled every 3s while an activate is still in flight, and from RomM's own status route until the launch is stamped. Only `extraction_phase` is read; any non-str value (null once past extraction, or no session) reads as None. Best-effort: every error returns None. Also answerable with no session. Path carries RomM's default webstation subfolder '/streaming' (config `subfolder`, protocol.py:149-168); it matches the broker's default SUBFOLDER/PREFIX. X-Broker-Secret is only sent when a broker_secret is configured. Sent with stdlib urllib, which also adds Host, User-Agent, Accept-Encoding: identity and Connection: close."
+}
