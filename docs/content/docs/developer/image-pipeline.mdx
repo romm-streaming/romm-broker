@@ -106,8 +106,14 @@ gh pr view <n> -R romm-streaming/romm-broker --json headRefOid
 git fetch origin refs/pull/<n>/head
 git push origin <reviewed-sha>:refs/heads/fork-pr-<n>
 gh pr create -R romm-streaming/romm-broker --draft --base master \
-  --head fork-pr-<n> --title "ci: run image tests for #<n> (do not merge)" --body "Runs image / Test for #<n>."
+  --head fork-pr-<n> --title "ci: run image tests for #<n> (do not merge)" --body "Runs image / Test for #<n>.
+
+AI assistance: see #<n>."
 ```
+
+The second line of the description is there for the `pr description` check,
+which runs on the draft as on any pull request and fails a description with
+no "AI assistance" line.
 
 Check runs attach to the commit, so once `image / Test` passes on the draft
 it also shows on the fork PR. Before merging, confirm the fork PR head is

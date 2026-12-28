@@ -730,6 +730,7 @@ class Duckstation(Emulator):
         save_root: DuckStation's data root, which the save subtrees hang off.
         save_subtrees: `memcards` and `savestates`, the directories the save archive carries.
         clears_stale_saves: On; activate empties both save subtrees, keeping quarantined states.
+        saves_state_on_exit: On; the graceful shutdown writes the resume state.
         rom_extensions: Bootable disc formats, best first.
         log_path: The DuckStation log the broker exposes.
         term_timeout: Seconds SIGTERM gets before SIGKILL (env `DUCKSTATION_STOP_WAIT`, default 30).
@@ -742,6 +743,7 @@ class Duckstation(Emulator):
     save_subtrees = ("memcards", "savestates")
     state_subtrees = ("savestates",)
     clears_stale_saves = True
+    saves_state_on_exit = True
     rom_extensions = ROM_EXTENSIONS
     log_path = DUCKSTATION_LOG_PATH
     term_timeout = float(os.environ.get("DUCKSTATION_STOP_WAIT", "30"))

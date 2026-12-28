@@ -337,6 +337,29 @@ def test_an_untagged_spawn_records_no_tag(pid_record: Path, tmp_path: Path) -> N
         base.Emulator.stop(emu)
 
 
+def test_a_spawn_runs_the_child_in_the_given_directory(pid_record: Path, tmp_path: Path) -> None:
+    """`cwd` reaches the child, for emulators that read their data relative to it."""
+
+    class _Cwd(base.Emulator):
+        """A stand-in emulator started in a chosen directory."""
+
+        name = "cwd"
+        """Registry key this stand-in would be registered under."""
+        log_path = tmp_path / "cwd.log"
+        """Kept inside the test's own directory rather than /config."""
+
+    emu = _Cwd()
+    work = tmp_path / "work"
+    work.mkdir()
+    try:
+        emu._spawn([sys.executable, "-c", "import os; print(os.getcwd())"], dict(os.environ), cwd=work)
+        assert emu._proc is not None
+        emu._proc.wait(timeout=10)
+        assert str(work.resolve()) in emu.log_path.read_text()
+    finally:
+        base.Emulator.stop(emu)
+
+
 def test_a_tty_spawn_gives_the_child_a_terminal_for_stdin(pid_record: Path, tmp_path: Path) -> None:
     """The child still sees a terminal on stdin after the broker has let go of its end.
 

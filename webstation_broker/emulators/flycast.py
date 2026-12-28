@@ -588,6 +588,8 @@ class Flycast(Emulator):
     # root, with nothing else here to split them into named subtrees.
     save_subtrees = (DATA_DIR.name,)
     clears_stale_saves = True
+    # AutoSaveState writes the resume state on the graceful window close.
+    saves_state_on_exit = True
     rom_extensions = ROM_EXTENSIONS
     log_path = FLYCAST_LOG_PATH
     # The window-close request goes through the SDL event loop into

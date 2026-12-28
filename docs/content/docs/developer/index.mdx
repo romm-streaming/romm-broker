@@ -24,6 +24,7 @@ webstation_broker/       FastAPI app (pip installable, console script webstation
   emulators/             one launcher per emulator, all subclassing emulators.base.Emulator
 frontend/                vite vanilla-JS room interface
 scripts/                 check_broker.py (monitoring check), sync_core_info.py (core catalog upkeep, dev only)
+                         check_pr_description.py (the pr description check, run by CI)
 tests/                   pytest suite; launchers are stubbed, nothing needs a display
   compat/                the calls each supported RomM release makes, replayed against the app
 docker/                  the container image: Dockerfile, overlay under root/, smoke tests, build scripts
@@ -79,6 +80,15 @@ The PR workflow itself (branching, linking issues, what to run before
 opening one) is in
 [CONTRIBUTING.md](https://github.com/romm-streaming/romm-broker/blob/master/CONTRIBUTING.md)
 at the repository root.
+
+Every pull request description says, under an "AI assistance" label, which AI
+tool helped and how much of the work it did, or "None". The pull request
+template has the section, and the `pr description` check fails a description
+that leaves it out or empty. Tools that open a pull request from the command
+line do not apply the template, so add the section by hand there. To fix a
+failure, edit the description: the check runs again on the edit, while
+"Re-run jobs" replays the old description and fails again. What to write,
+and what to leave out, is in CONTRIBUTING.md under "AI assistance".
 
 ## Running against a real container
 
