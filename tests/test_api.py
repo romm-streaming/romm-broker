@@ -4530,6 +4530,7 @@ def test_a_version_header_on_activate_is_reported_with_its_flags(
     assert response.status_code == 200
     assert seen == []
     assert status["romm_version"] == "5.4.0"
+    assert fake_emulator[-1].romm_version == "5.4.0"
     assert status["features"] == {"old": True, "new": False}
     assert status["features"] == compat.flags(compat.parse("5.4.0"))
 

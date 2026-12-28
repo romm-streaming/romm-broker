@@ -29,7 +29,10 @@ removing its directory, its name from
 Add a field or a route; never remove one, rename one, or change what an
 existing one means. A RomM that has not heard of a new field ignores it, and
 one that still reads an old field keeps finding it. Most changes need nothing
-more than this, which is why the feature table below is empty today.
+more than this, which is why `compat.FEATURES` holds a single entry today:
+`merges_exit_delta` (5.5.0), the RomM that merges an exit's save delta over
+the archive the launch restored, so Supermodel's exit can leave out the states
+the session did not touch.
 
 ## Version detection
 
