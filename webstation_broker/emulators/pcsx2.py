@@ -1381,12 +1381,26 @@ class Pcsx2(Emulator):
         # run writes all belong to the tree the broker reads back.
         env = base_launch_env()
         env["XDG_CONFIG_HOME"] = str(DATA_DIR.parent)
+        env["QT_QPA_PLATFORM"] = "xcb"
         log.info(
             "launching pcsx2 (rom=%s, resume_slot=%s, data=%s)", rom_path, resume_slot, DATA_DIR
         )
         # -nogui: otherwise pcsx2-qt shows and focuses its game list window, which
         # selkies-wm then keeps above the unfocused fullscreen game.
-        self._spawn([binary, "-nogui", "-batch", "-fullscreen", "--", str(rom_path)], env)
+        # -name lets only broker-launched windows match the no-decoration rule.
+        self._spawn(
+            [
+                binary,
+                "-name",
+                "romm-pcsx2",
+                "-nogui",
+                "-batch",
+                "-fullscreen",
+                "--",
+                str(rom_path),
+            ],
+            env,
+        )
 
         # Always: the watchdog verifies boot, and delivers a state only if one
         # was asked for.

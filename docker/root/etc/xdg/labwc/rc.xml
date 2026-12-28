@@ -8,6 +8,9 @@
 -->
 <openbox_config>
   <applications>
+    <application name="romm-pcsx2">
+      <decor>no</decor>
+    </application>
     <application class="supermodel">
       <maximized>yes</maximized>
     </application>
