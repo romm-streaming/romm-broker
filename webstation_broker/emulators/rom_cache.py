@@ -63,8 +63,8 @@ _FALLBACK_COPY_TIMEOUT = 300.0
 _FREE_RESERVE_FRACTION = 0.05
 """Share of the cache filesystem a copy must leave free, so the cache never fills the disk."""
 
-_SHEET_SUFFIXES = (".cue", ".m3u", ".gdi", ".ccd", ".toc", ".mds")
-"""Single-file ROMs that name other files: copied alone, they would boot without their tracks."""
+_SHEET_SUFFIXES = (".cue", ".m3u", ".gdi", ".ccd", ".toc", ".mds", ".tmd")
+"""Single-file ROMs that name other files: copied alone, they would boot without their tracks or contents."""
 
 _KEY_UNSAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
 """Characters replaced in the readable half of an entry name."""
