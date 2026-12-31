@@ -83,6 +83,7 @@ from . import arcade_cores, extraction_cache, retroarch_cores, rom_cache, wii_na
 from .base import (
     Emulator,
     EmulatorNotInstalledError,
+    RetroAchievementsLogin,
     _record_pid,
     base_launch_env,
     disc_number,
@@ -1232,19 +1233,24 @@ def _pin_core_options(info: Mapping[str, Any]) -> Path:
             log.error("retroarch: could not remove %s: %s", CORE_OPTIONS_RESET_MARKER, exc)
 
 
-def _write_broker_cfg() -> Path:
+def _write_broker_cfg(login: Optional[RetroAchievementsLogin] = None) -> Path:
     """Write the minimal per-launch config, applied *on top of* the user's config.
 
     The stdin interface, the system dir, the broker save dirs and how saves
-    are sorted inside them, the joypad driver the streamed pads need, and the
-    stream pacing keys unless `RETROARCH_STREAM_PACING=0`; nothing else.
+    are sorted inside them, the joypad driver the streamed pads need, the
+    stream pacing keys unless `RETROARCH_STREAM_PACING=0`, and the player's
+    RetroAchievements login; nothing else.
     Save thumbnails are off: the frame RomM files beside a state comes from
     the broker's own capture, and the framebuffer grab RetroArch would do
     instead deadlocks GPU-rendered cores.
     The Qt desktop menu is off, since its settings dialog segfaults RetroArch
     1.22.2 at launch and the streamed session never shows it.
     The broker data directories are created first, and the file is written
-    through a temp file.
+    owner-only through a temp file, since it can hold a login token.
+
+    Args:
+        login: The controlling player's RetroAchievements login, or None to
+            pin the credentials empty.
 
     Returns:
         The path of the written config, `BROKER_CFG`.
@@ -1340,10 +1346,90 @@ def _write_broker_cfg() -> Path:
     # Only into a gap: an appended key outranks the user's own combo.
     if MENU_COMBO and _user_setting("input_menu_toggle_gamepad_combo") in (None, "", "0"):
         cfg += f'input_menu_toggle_gamepad_combo = "{MENU_COMBO}"\n'
-    tmp = BROKER_CFG.with_suffix(".tmp")
-    tmp.write_text(cfg)
-    os.replace(tmp, BROKER_CFG)
+    cfg += _ra_credential_lines(login)
+    _write_with_mode(BROKER_CFG, cfg.encode(), 0o600)
     return BROKER_CFG
+
+
+RA_CREDENTIAL_LINE = re.compile(rb"^\s*(?:cheevos_username|cheevos_password|cheevos_token)\s*=")
+"""A config line holding a RetroAchievements credential, whatever its spacing or value."""
+
+
+def _ra_credential_lines(login: Optional[RetroAchievementsLogin]) -> str:
+    """The three RetroAchievements credential lines `broker.cfg` always carries.
+
+    Empty when RomM sent no login, so one left in the user's `retroarch.cfg`
+    is outranked. Both values passed `RA_CREDENTIAL_RE` at the API boundary.
+
+    Args:
+        login: The login to pin, or None for none.
+
+    Returns:
+        The three lines, each ending in a newline.
+    """
+    username, token = (login.username, login.token) if login is not None else ("", "")
+    return f'cheevos_username = "{username}"\ncheevos_token = "{token}"\ncheevos_password = ""\n'
+
+
+def _write_with_mode(path: Path, data: bytes, mode: int) -> None:
+    """Replace `path` atomically with `data`, at `mode` from the first byte written.
+
+    `tempfile` creates the temp file owner-only, it is only set to `mode` once
+    complete, and it is removed if anything fails, since it can hold a token.
+
+    Args:
+        path: The file to replace.
+        data: Its new contents.
+        mode: The permission bits it ends with.
+
+    Raises:
+        OSError: When the write or the replace fails.
+    """
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False) as fh:
+        tmp = Path(fh.name)
+    try:
+        tmp.write_bytes(data)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _blank_ra_login() -> None:
+    """Rewrite `BROKER_CFG` with empty RetroAchievements credentials, if it pins any.
+
+    Every other line is kept as it is, so a RetroArch still reading the file
+    sees the same session config. A missing file, or one whose credentials are
+    already empty, is left alone. A temp file a killed write left behind is
+    removed too, since it can hold a token. Never raises: a failure is logged
+    with the path only, never a value.
+    """
+    for tmp in BROKER_CFG.parent.glob(f".{BROKER_CFG.name}.*"):
+        try:
+            tmp.unlink()
+        except OSError as exc:
+            log.warning("ra login: could not remove the leftover %s: %s", tmp, exc)
+    try:
+        data = BROKER_CFG.read_bytes()
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        log.warning("ra login: could not read %s to clear it: %s", BROKER_CFG, exc)
+        return
+    lines = data.splitlines(keepends=True)
+    kept = [line for line in lines if not RA_CREDENTIAL_LINE.match(line)]
+    if kept and not kept[-1].endswith(b"\n"):
+        kept[-1] += b"\n"
+    blanked = b"".join(kept) + _ra_credential_lines(None).encode()
+    if blanked == data:
+        return
+    try:
+        _write_with_mode(BROKER_CFG, blanked, 0o600)
+    except OSError as exc:
+        log.warning("ra login: could not clear %s: %s", BROKER_CFG, exc)
+        return
+    log.info("ra login: cleared the pinned login from %s", BROKER_CFG)
 
 
 def _state_suffix(slot: int) -> str:
@@ -2830,6 +2916,8 @@ class Retroarch(Emulator):
         RetroArch has no way to read the mounted disc back, so the broker
         remembers what it did and steps relative to that.
         """
+        self._ra_login: Optional[RetroAchievementsLogin] = None
+        """The login `apply_ra_login` handed over, held only until `launch` writes it to `broker.cfg`."""
         self._disc_lock = threading.Lock()
         """Serializes `swap_disc`, `save_state` and one resume load attempt.
 
@@ -3468,6 +3556,23 @@ class Retroarch(Emulator):
                 return None
             return self._wait_for_reply(prefixes, timeout)
 
+    def apply_ra_login(self, login: Optional[RetroAchievementsLogin]) -> None:
+        """Hold the player's RetroAchievements login for `launch` to pin in `broker.cfg`.
+
+        Args:
+            login: The controlling player's login, or None to pin it empty.
+        """
+        self._ra_login = login
+
+    @classmethod
+    def clear_ra_login(cls) -> None:
+        """Blank the RetroAchievements credentials in `broker.cfg`; see `_blank_ra_login`.
+
+        With `config_save_on_exit` pinned off, RetroArch never copies the pin
+        into `retroarch.cfg`, its keychain or an override.
+        """
+        _blank_ra_login()
+
     def launch(self, rom_path: Path, resume_slot: Optional[int]) -> None:
         """Start RetroArch on `rom_path` with the platform's core.
 
@@ -3507,7 +3612,10 @@ class Retroarch(Emulator):
         _pin_core_options(info)
         self._resume_settle = info.get("resume_settle", RESUME_LOAD_SETTLE)
         self._state_confirm_wait = info.get("state_confirm_wait", STATE_CONFIRM_WAIT)
-        cfg_path = _write_broker_cfg()
+        # The login is on disk from here until a teardown path clears it; the
+        # object lets go of it at once, since it outlives the session.
+        login, self._ra_login = self._ra_login, None
+        cfg_path = _write_broker_cfg(login)
 
         env = base_launch_env()
         binary = os.environ.get("RETROARCH_BIN", "retroarch")
