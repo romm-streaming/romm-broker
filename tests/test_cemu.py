@@ -231,6 +231,24 @@ def test_rom_pick_refuses_a_link_out_of_the_library(rom_root: Path, tmp_path: Pa
     assert cemu.Cemu().resolve_rom_file(game) is None
 
 
+def test_rom_pick_skips_a_nus_dump_under_a_hidden_subfolder(rom_root: Path) -> None:
+    """A NUS title.tmd under a hidden subfolder is ignored while a visible NUS dump boots."""
+    game = rom_root / "Game"
+    snap = _tmd(game / ".snapshot" / "title.tmd", "0005000010101000")
+    trash = _tmd(game / ".Trash-1000" / "title.tmd", "0005000010101000")
+    visible = _tmd(game / "Library" / "Game (USA)" / "title.tmd", "0005000010101000")
+
+    assert cemu.Cemu().resolve_rom_file(game) == visible
+    assert cemu._pick_rom_file([snap, trash, visible], game) == visible
+
+    hidden_only = rom_root / "HiddenOnly"
+    hidden_snap = _tmd(hidden_only / ".snapshot" / "title.tmd", "0005000010101000")
+    hidden_trash = _tmd(hidden_only / ".Trash-1000" / "title.tmd", "0005000010101000")
+
+    assert cemu.Cemu().resolve_rom_file(hidden_only) is None
+    assert cemu._pick_rom_file([hidden_snap, hidden_trash], hidden_only) is None
+
+
 def test_resolve_takes_a_file_as_given(rom_root: Path) -> None:
     """A path that is already a file resolves to itself."""
     rom = _touch(rom_root / "Game.wux")

@@ -49,7 +49,16 @@ from pyfatx import Fatx
 
 from .. import imports, settings
 from . import xbox_disc
-from .base import Emulator, _cmdline, _proc_pids, base_launch_env, disc_number, scrubbed_env
+from .base import (
+    Emulator,
+    _cmdline,
+    _proc_pids,
+    base_launch_env,
+    disc_number,
+    has_hidden_part,
+    scrubbed_env,
+    search_rom_folder,
+)
 
 log = logging.getLogger(__name__)
 
@@ -134,8 +143,6 @@ _IMAGE_SUFFIXES = (".qcow2", ".img", ".raw", ".vhd", ".vhdx", ".vmdk")
 
 ROM_EXTENSIONS = (".iso",)
 """Bootable disc formats: only XISO, always named `.iso`, including the `.xiso.iso` double extension."""
-_ROM_SEARCH_GLOBS = ("*", "*/*")
-"""Glob patterns a ROM folder is searched with, one level of wrapper folder deep."""
 
 
 def _hdd_image_path() -> Path:
@@ -318,16 +325,14 @@ def _pick_rom_file(candidates: Iterable[Path], base: Path) -> Optional[Path]:
     ranked = []
     rom_root = settings.rom_root()
     for p in candidates:
-        if p.name.startswith("."):
-            continue
         ext = p.suffix.lower()
         if ext not in ROM_EXTENSIONS:
             continue
         try:
-            if not p.is_file():
+            rel = p.relative_to(base)
+            if has_hidden_part(rel) or not p.is_file():
                 continue
             real = p.resolve()
-            rel = p.relative_to(base)
         except (OSError, ValueError) as exc:
             log.debug("xemu: skipping candidate %s: %s", p, exc)
             continue
@@ -960,7 +965,7 @@ class Xemu(Emulator):
         files = [
             p for p in sorted(self.staging_dir.rglob("*"))
             if p.is_file() and not p.is_symlink()
-            and not any(part.startswith(".") for part in p.relative_to(self.staging_dir).parts)
+            and not has_hidden_part(p.relative_to(self.staging_dir))
         ]
         if not files:
             return 0
@@ -1199,13 +1204,7 @@ class Xemu(Emulator):
             return path
         if not path.is_dir():
             return None
-        candidates: list[Path] = []
-        for pattern in _ROM_SEARCH_GLOBS:
-            try:
-                candidates.extend(path.glob(pattern))
-            except OSError as exc:
-                log.warning("xemu: could not search %s for a disc image (%s)", path, exc)
-                return None
+        candidates = search_rom_folder(path, logger=log)
         return _pick_rom_file(candidates, path)
 
     def prepare_restore(self) -> None:

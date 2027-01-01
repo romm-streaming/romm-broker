@@ -45,7 +45,16 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Optional, Union
 
 from .. import imports
-from .base import Emulator, ImportPendingError, base_launch_env, xdg_config_dir, xdg_data_dir
+from .base import (
+    ADDON_RE,
+    Emulator,
+    ImportPendingError,
+    base_launch_env,
+    has_hidden_part,
+    search_rom_folder,
+    xdg_config_dir,
+    xdg_data_dir,
+)
 
 log = logging.getLogger(__name__)
 
@@ -125,10 +134,6 @@ ROM_EXTENSIONS = (".nup", ".xci", ".nsp", ".nca", ".nro")
 
 A `.nup` leads: a Lichii NUP package is the base game with its newest update already merged.
 """
-_ROM_SEARCH_GLOBS = ("*", "*/*")
-"""Glob patterns a ROM folder is searched with, one level of wrapper folder deep."""
-_ADDON_RE = re.compile(r"(?:^|[^a-z0-9])(?:update|upd|dlc|patch)(?:[^a-z0-9]|$)", re.IGNORECASE)
-"""Matches update and DLC names: they sit beside base games in library folders, and the base game boots."""
 
 _INI_PATCHES: dict[tuple[str, str], str] = {
     ("UI", "confirmStop\\default"): "confirmStop\\default = false",
@@ -168,16 +173,14 @@ def _pick_rom_file(candidates: Iterable[Path], base: Path) -> Optional[Path]:
     """
     ranked = []
     for p in candidates:
-        if p.name.startswith("."):
-            continue
         ext = p.suffix.lower()
         if ext not in ROM_EXTENSIONS:
             continue
         try:
-            if not p.is_file():
+            rel = p.relative_to(base)
+            if has_hidden_part(rel) or not p.is_file():
                 continue
             real = p.resolve()
-            rel = p.relative_to(base)
         except (OSError, ValueError) as exc:
             log.debug("lichii: skipping candidate %s: %s", p, exc)
             continue
@@ -186,7 +189,7 @@ def _pick_rom_file(candidates: Iterable[Path], base: Path) -> Optional[Path]:
         if ext == ".nup":
             is_addon = 0
         else:
-            is_addon = 1 if _ADDON_RE.search(str(rel)) else 0
+            is_addon = 1 if ADDON_RE.search(str(rel)) else 0
         ranked.append(
             (is_addon, ROM_EXTENSIONS.index(ext), len(rel.parts), p.name.lower(), real)
         )
@@ -689,14 +692,7 @@ class Lichii(Emulator):
             return path
         if not path.is_dir():
             return None
-        candidates: list[Path] = []
-        for pattern in _ROM_SEARCH_GLOBS:
-            try:
-                candidates.extend(path.glob(pattern))
-            except OSError as exc:
-                # One unreadable subdirectory must not discard what the other
-                # patterns already found and report the title as unbootable.
-                log.warning("lichii: search of %s for %s failed: %s", path, pattern, exc)
+        candidates = search_rom_folder(path, logger=log)
         return _pick_rom_file(candidates, path)
 
     def launch(self, rom_path: Path, resume_slot: Optional[int]) -> None:

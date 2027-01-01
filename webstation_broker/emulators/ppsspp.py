@@ -35,7 +35,15 @@ from typing import Any, Optional, Union
 
 from .. import imports, settings
 from . import extraction_cache
-from .base import Emulator, base_launch_env, xdg_config_dir, xdg_data_dir
+from .base import (
+    ROM_SEARCH_GLOBS,
+    Emulator,
+    base_launch_env,
+    has_hidden_part,
+    search_rom_folder,
+    xdg_config_dir,
+    xdg_data_dir,
+)
 from .extraction_cache import ExtractionCache
 
 log = logging.getLogger(__name__)
@@ -146,7 +154,6 @@ Best means most likely to be the verified, compressed copy; a folder holding
 several candidates picks by this order. PSP has no multi-disc titles, so
 there is no disc number to rank on.
 """
-_ROM_SEARCH_GLOBS = ("*", "*/*")
 
 _ARCHIVE_EXTS = extraction_cache._ARCHIVE_EXTS
 """Archive formats a ROM can come in: `.7z`, `.zip` and `.rar`. PPSSPP boots none of them itself."""
@@ -166,8 +173,8 @@ The least recently booted ROMs are evicted to make room for a new one.
 ARCHIVE_LIST_TIMEOUT = 60.0
 """Seconds `7z` or `unrar` gets to list an archive's members before it is considered hung."""
 
-_MAX_MEMBER_DEPTH = max(len(PurePosixPath(g).parts) for g in _ROM_SEARCH_GLOBS)
-"""How deep in an archive a PSP image can sit and still be found once extracted, from `_ROM_SEARCH_GLOBS`."""
+_MAX_MEMBER_DEPTH = max(len(PurePosixPath(g).parts) for g in ROM_SEARCH_GLOBS)
+"""How deep in an archive a PSP image can sit and still be found once extracted, from `ROM_SEARCH_GLOBS`."""
 
 _STAGING_SUFFIX = ".tmp"
 """Suffix PPSSPP saves a state under before renaming it over the real name once the save succeeds."""
@@ -275,13 +282,14 @@ def _qualifying(
     """
     for p in candidates:
         ext = p.suffix.lower()
-        if p.name.startswith(".") or ext not in exts:
+        if ext not in exts:
             continue
         try:
-            if not p.is_file():
+            rel = p.relative_to(base)
+            if has_hidden_part(rel) or not p.is_file():
                 continue
             real = p.resolve()
-            depth = len(p.relative_to(base).parts)
+            depth = len(rel.parts)
         except (OSError, ValueError) as exc:
             log.debug("ppsspp: skipping candidate %s: %s", p, exc)
             continue
@@ -313,27 +321,6 @@ def _pick_rom_file(candidates: Iterable[Path], base: Path, root: Optional[Path] 
     return min(ranked)[-1]
 
 
-def _search(folder: Path) -> list[Path]:
-    """The ROM candidates under `folder`, one level deep.
-
-    A pattern that cannot be walked (an unreadable subdirectory, a broken
-    mount) costs only what that pattern would have contributed.
-
-    Args:
-        folder: The folder to search.
-
-    Returns:
-        Every path the search patterns matched.
-    """
-    candidates: list[Path] = []
-    for pattern in _ROM_SEARCH_GLOBS:
-        try:
-            candidates.extend(folder.glob(pattern))
-        except OSError as exc:
-            log.warning("rom search %r under %s failed: %s", pattern, folder, exc)
-    return candidates
-
-
 def _extracted_rom(folder: Path) -> Optional[Path]:
     """The ROM to boot out of an extracted archive, ranked as a ROM folder is.
 
@@ -348,7 +335,7 @@ def _extracted_rom(folder: Path) -> Optional[Path]:
     except OSError as exc:
         log.warning("ppsspp: could not resolve the extraction %s: %s", folder, exc)
         return None
-    return _pick_rom_file(_search(folder), folder, root)
+    return _pick_rom_file(search_rom_folder(folder, logger=log), folder, root)
 
 
 def _archive_holds_rom(archive: Path) -> bool:
@@ -372,7 +359,7 @@ def _archive_holds_rom(archive: Path) -> bool:
         return False
     for member in members:
         path = PurePosixPath(member.replace("\\", "/"))
-        reachable = 1 <= len(path.parts) <= _MAX_MEMBER_DEPTH and not path.name.startswith(".")
+        reachable = 1 <= len(path.parts) <= _MAX_MEMBER_DEPTH and not has_hidden_part(path)
         if reachable and path.suffix.lower() in ROM_EXTENSIONS:
             return True
     log.warning(
@@ -1045,7 +1032,7 @@ class Ppsspp(Emulator):
             return path
         if not path.is_dir():
             return None
-        candidates = _search(path)
+        candidates = search_rom_folder(path, logger=log)
         resolved = _pick_rom_file(candidates, path)
         if resolved is None:
             resolved = self._folder_archive(candidates, path)

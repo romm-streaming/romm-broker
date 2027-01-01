@@ -223,6 +223,22 @@ def test_resolve_prefers_an_executable_or_disc_over_a_container(rom_root: Path) 
     assert xenia.Xenia().resolve_rom_file(game) == iso
 
 
+def test_resolve_skips_container_under_hidden_subfolder(rom_root: Path) -> None:
+    """An STFS container under a hidden subfolder (.snapshot/) is ignored."""
+    game = rom_root / "DOOM"
+    _container(game / ".snapshot" / "000D0000" / "OLDSTFS")
+    real = _container(
+        game / "Content" / "0000000000000000" / "58410824" / "000D0000" / "REALSTFS"
+    )
+
+    assert xenia.Xenia().resolve_rom_file(game) == real
+
+    hidden_only = rom_root / "HiddenOnly"
+    _container(hidden_only / ".snapshot" / "000D0000" / "OLDSTFS")
+
+    assert xenia.Xenia().resolve_rom_file(hidden_only) is None
+
+
 # -- Launch --
 
 

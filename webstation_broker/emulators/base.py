@@ -14,9 +14,9 @@ import shutil
 import signal
 import subprocess
 import time
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Any, Optional, Union
 
 from .. import imports, memcard, selkies
@@ -243,6 +243,76 @@ def disc_number(rel: Path) -> int:
     if match is None:
         return 1
     return max(1, int(match.group(1)))
+
+
+ADDON_RE = re.compile(r"(?:^|[^a-z0-9])(?:update|upd|dlc|patch)(?:[^a-z0-9]|$)", re.IGNORECASE)
+"""Matches update, patch and DLC markers in a ROM's relative path.
+
+Updates and DLC often sit beside the base game in library folders; ranking
+them behind the base game keeps the game itself booting.
+"""
+
+ROM_SEARCH_GLOBS: tuple[str, ...] = ("*", "*/*")
+"""Default glob patterns a ROM folder is searched with, top level and one wrapper folder deep."""
+
+
+def has_hidden_part(rel: PurePath) -> bool:
+    """Whether any component of `rel` starts with a dot.
+
+    Checking every part rather than only the file name keeps ROMs inside
+    hidden subfolders (such as `.snapshot/` or `.Trash-1000/`) from being
+    picked alongside dotfiles.
+
+    Args:
+        rel: A path relative to the ROM folder or archive root.
+
+    Returns:
+        True when any part of `rel` starts with `.`.
+    """
+    return any(part.startswith(".") for part in rel.parts)
+
+
+def search_rom_folder(
+    folder: Path,
+    patterns: Iterable[str] = ROM_SEARCH_GLOBS,
+    *,
+    logger: Optional[logging.Logger] = None,
+) -> list[Path]:
+    """Gather non-hidden candidate paths under `folder` across `patterns`.
+
+    Each pattern is globbed independently so an `OSError` on one unreadable
+    pattern or subdirectory is logged and costs only what that pattern failed
+    to yield, rather than discarding candidates found by the other patterns.
+    Any match with a dot-prefixed component relative to `folder` (a dotfile
+    or a path inside a hidden subfolder) is skipped.
+
+    Args:
+        folder: The ROM folder to search.
+        patterns: Relative glob patterns to evaluate under `folder`.
+        logger: Logger to warn on when a pattern fails; defaults to this
+            module's logger.
+
+    Returns:
+        Matching paths whose components relative to `folder` are all visible.
+    """
+    target_log = logger or log
+    candidates: list[Path] = []
+    for pattern in patterns:
+        try:
+            for candidate in folder.glob(pattern):
+                try:
+                    rel = candidate.relative_to(folder)
+                except ValueError as exc:
+                    target_log.debug("skipping rom candidate %s outside %s: %s", candidate, folder, exc)
+                    continue
+                if has_hidden_part(rel):
+                    continue
+                candidates.append(candidate)
+        except OSError as exc:
+            # One unreadable subdirectory must not discard what the other
+            # patterns already found and report the title as unbootable.
+            target_log.warning("rom search of %s for %r failed: %s", folder, pattern, exc)
+    return candidates
 
 
 def _xdg_dir(app: str, var: str, fallback: str) -> Path:

@@ -59,7 +59,15 @@ from typing import BinaryIO, Optional, Union
 
 from .. import imports, settings
 from . import extraction_cache, pine
-from .base import XDG_RUNTIME_DIR, Emulator, base_launch_env, raise_spawn_error, xdg_config_dir
+from .base import (
+    XDG_RUNTIME_DIR,
+    Emulator,
+    base_launch_env,
+    has_hidden_part,
+    raise_spawn_error,
+    search_rom_folder,
+    xdg_config_dir,
+)
 from .extraction_cache import ExtractionCache
 
 log = logging.getLogger(__name__)
@@ -210,8 +218,6 @@ def _pick_rom_file(candidates: Iterable[Path], base: Path) -> Optional[Path]:
     """
     ranked = []
     for p in candidates:
-        if p.name.startswith("."):
-            continue
         ext = p.suffix.lower()
         if ext not in ROM_EXTENSIONS:
             continue
@@ -226,10 +232,10 @@ def _pick_rom_file(candidates: Iterable[Path], base: Path) -> Optional[Path]:
         if ext in _EBOOT_EXTS and not p.name.upper().startswith("EBOOT"):
             continue
         try:
-            if not p.is_file():
+            rel = p.relative_to(base)
+            if has_hidden_part(rel) or not p.is_file():
                 continue
             real = p.resolve()
-            rel = p.relative_to(base)
         except (OSError, ValueError) as exc:
             log.debug("rpcs3: skipping unusable boot candidate %s: %s", p, exc)
             continue
@@ -1807,13 +1813,7 @@ class Rpcs3(Emulator):
             return path
         if not path.is_dir():
             return None
-        candidates: list[Path] = []
-        for pattern in _ROM_SEARCH_GLOBS:
-            try:
-                candidates.extend(path.glob(pattern))
-            except OSError as exc:
-                log.debug("rpcs3: could not search %s for a boot target (%s): %s", path, pattern, exc)
-                return None
+        candidates = search_rom_folder(path, _ROM_SEARCH_GLOBS, logger=log)
         picked = _pick_rom_file(candidates, path)
         self._pending_rom = picked
         return picked

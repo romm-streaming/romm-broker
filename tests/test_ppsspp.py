@@ -1546,6 +1546,13 @@ def test_an_archive_in_a_subfolder_never_makes_the_games_own_ambiguous(
     assert ppsspp.Ppsspp().resolve_rom_file(rom_root / "game") == archive.resolve()
 
 
+def test_an_archive_holding_only_hidden_subfolder_roms_is_refused(rom_root: Path, cache: Path) -> None:
+    """An archive whose only PSP image sits under a hidden subfolder is refused up front."""
+    archive = _zip(rom_root / "HiddenOnly.zip", {".snapshot/Game.iso": b"iso"})
+
+    assert ppsspp.Ppsspp().resolve_rom_file(archive) is None
+
+
 def test_an_extracted_archive_is_not_listed_again(
     rom_root: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
