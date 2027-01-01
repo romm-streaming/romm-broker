@@ -46,15 +46,16 @@ Supermodel prefers native Wayland (`SDL_VIDEODRIVER=wayland,x11`) and uses
 PCSX2's data folder isn't configurable here. Everything (`inis/PCSX2.ini`,
 `sstates/`, `memcards/`) lives under `/config/.config/PCSX2`.
 
-The Ubuntu PCSX2 package ships without `patches.zip`, the bundle of
-widescreen and compatibility patches PCSX2 applies per game, and PCSX2 only
-reads it from `/usr/share/PCSX2/resources/`. Before each launch the broker
-downloads it from the `latest` release of `PCSX2/pcsx2_patches` when it is
-missing, invalid, or older than a week, checks the download is a valid zip of
-`.pnach` patches, and moves it into place with `sudo`. A missing or invalid
-bundle is fetched before the game starts, which can hold a launch for up to
-about a minute; a week-old one is refreshed in the background. A failed
-fetch is logged and the game boots with whatever bundle is there, or none.
+The image ships `patches.zip`, the bundle of widescreen and compatibility
+patches PCSX2 applies per game, at `/usr/share/PCSX2/resources/patches.zip`
+through the `pcsx2-patches` package. PCSX2 only reads that path. When
+`PCSX2_PATCHES_FETCH` is enabled, the broker refreshes the bundle in the
+background from the `latest` release of `PCSX2/pcsx2_patches` once it is
+older than 7 days, or fetches it before launch if it is missing or invalid on
+a custom image (which can hold a launch for up to about a minute). Each
+download is checked to be a valid zip of `.pnach` patches before it is moved
+into place with `sudo`. A failed fetch is logged and the game boots with
+whatever bundle is there, or none.
 
 ## DuckStation
 
