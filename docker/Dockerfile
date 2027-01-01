@@ -591,9 +591,6 @@ RUN --mount=type=secret,id=github_token --mount=type=bind,source=docker/scripts/
   mv \
     squashfs-root \
     /opt/azahar && \
-  ln -s \
-    /opt/azahar/AppRun \
-    /usr/bin/azahar && \
   echo "**** install dosbox ****" && \
   if [ -z ${DSTAGING_VERSION+x} ]; then \
     DSTAGING_VERSION=$(/gh-api "repos/dosbox-staging/dosbox-staging/releases/latest" \
@@ -710,9 +707,6 @@ RUN --mount=type=secret,id=github_token --mount=type=bind,source=docker/scripts/
   mv \
     AppDir \
     /opt/rpcs3 && \
-  ln -s \
-    /opt/rpcs3/AppRun \
-    /usr/bin/rpcs3 && \
   echo "**** install scummvm ****" && \
   apt-get install -y \
     scummvm && \

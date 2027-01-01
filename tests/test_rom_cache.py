@@ -311,7 +311,9 @@ class TestHitAndMiss:
 class TestSkipped:
     """ROMs the cache leaves on the library, booted exactly as before."""
 
-    @pytest.mark.parametrize("name", ["game.cue", "game.m3u", "game.gdi", "game.ccd", "game.toc", "game.mds"])
+    @pytest.mark.parametrize(
+        "name", ["game.cue", "game.m3u", "game.gdi", "game.ccd", "game.toc", "game.mds", "title.tmd"]
+    )
     def test_a_lone_sheet_file_is_not_cached(self, roms: Path, cache_root: Path, name: str) -> None:
         """A sheet RomM handed over as a single file names tracks the copy would not have."""
         rom = _write(roms / "psx" / name)

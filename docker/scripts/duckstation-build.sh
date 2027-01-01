@@ -34,6 +34,13 @@ git clone https://github.com/stenzek/duckstation "${src}"
 cd "${src}"
 git checkout -f "${version}"
 
+# Refuse any tag or override that carries PolyForm-Strict-1.0.0 source or
+# licence text, which prohibits redistributing compiled binaries.
+if grep -rq "PolyForm-Strict" "${src}/LICENSE" "${src}/src"; then
+  echo "duckstation ${version} contains PolyForm-Strict licensed files; refusing to stage" >&2
+  exit 1
+fi
+
 # Qt, SDL3, FFmpeg, shaderc, spirv-cross and friends come from the same prebuilt
 # dependency tree upstream's own release build uses; the checksums are the ones
 # committed upstream next to the version pointer.
