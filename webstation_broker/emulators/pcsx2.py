@@ -22,7 +22,7 @@ from pathlib import Path, PurePosixPath
 from threading import Lock, Thread
 from typing import Any, Optional, Union
 
-from .. import firmware, imports, memcard
+from .. import firmware, imports, memcard, settings
 from . import pine
 from .base import (
     XDG_RUNTIME_DIR,
@@ -103,8 +103,19 @@ _INSTALL = "/usr/bin/install"
 """Copies the validated download to a root-owned staging name beside `PATCHES_ZIP`."""
 _MV = "/usr/bin/mv"
 """Renames the staged copy over `PATCHES_ZIP`, atomic because both sit in one directory."""
+_TRUE = "/usr/bin/true"
+"""Target of the `sudo -n` availability probe, absolute like `_INSTALL` and `_MV`."""
 _PATCHES_LOCK = Lock()
 """Held for a whole fetch, so overlapping launches never run two at once."""
+_PATCHES_SUDO_LOCK = Lock()
+"""Serializes the one-time sudo availability probe across launch and background threads."""
+_patches_sudo_usable: Optional[bool] = None
+"""Cached sudo availability for patches refresh (`None` until first checked).
+
+Once sudo is found disabled or unusable, the process remembers that so later
+launches skip quietly without re-probing, re-downloading, or repeating the
+warning.
+"""
 
 
 def _fetch_enabled(value: str) -> bool:
@@ -740,6 +751,70 @@ def _run_step(verb: str, cmd: list[str], timeout: float) -> bool:
     return True
 
 
+def _sudo_unavailable_reason() -> Optional[str]:
+    """Report why passwordless sudo cannot install `patches.zip`, or None if it can.
+
+    Checks `DISABLE_SUDO` and the sudo binary's own existence and execute bit
+    before spawning a subprocess, then probes with `sudo -n /usr/bin/true` so
+    missing sudoers rules are caught before curl downloads anything.
+
+    Returns:
+        None when passwordless sudo is usable, otherwise a short reason it is not.
+    """
+    if settings.truthy(os.environ.get("DISABLE_SUDO")):
+        return "DISABLE_SUDO is set"
+    try:
+        if not Path(_SUDO).is_file() or not os.access(_SUDO, os.X_OK):
+            return f"{_SUDO} is missing or not executable"
+    except OSError as exc:
+        return f"cannot check {_SUDO}: {exc}"
+    try:
+        result = subprocess.run(
+            [_SUDO, "-n", _TRUE],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=5,
+            env=scrubbed_env(),
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"sudo probe failed: {exc}"
+    if result.returncode != 0:
+        detail = result.stderr.strip()
+        if detail:
+            return f"sudo -n exited {result.returncode}: {detail}"
+        return f"sudo -n exited {result.returncode}"
+    return None
+
+
+def _patches_sudo_available() -> bool:
+    """Check whether passwordless sudo is usable, warning once when it is not.
+
+    Caches the result for the rest of the process so a hardened container
+    (such as `DISABLE_SUDO=true` or `HARDEN_DESKTOP=true`) logs a single clear
+    warning and skips later launches without re-downloading `patches.zip`.
+
+    Returns:
+        True when passwordless sudo is available, False otherwise.
+    """
+    global _patches_sudo_usable
+    with _PATCHES_SUDO_LOCK:
+        if _patches_sudo_usable is not None:
+            return _patches_sudo_usable
+        reason = _sudo_unavailable_reason()
+        if reason is None:
+            _patches_sudo_usable = True
+            return True
+        _patches_sudo_usable = False
+        log.warning(
+            "patches fetch: sudo is unavailable (%s), skipping patches.zip refresh "
+            "(install %s at container init or set PCSX2_PATCHES_FETCH=false)",
+            reason,
+            PATCHES_ZIP,
+        )
+        return False
+
+
 def _refresh_patches_zip() -> bool:
     """Download the patch bundle and move it into the path PCSX2 reads.
 
@@ -771,6 +846,8 @@ def _refresh_patches_zip() -> bool:
                 "patches fetch: %s does not exist, is PCSX2 installed? skipping",
                 PATCHES_ZIP.parent,
             )
+            return False
+        if not _patches_sudo_available():
             return False
         with tempfile.TemporaryDirectory(prefix="pcsx2-patches-") as tmp:
             download = Path(tmp) / "patches.zip"
@@ -850,12 +927,16 @@ def _ensure_patches_zip() -> None:
     A missing or unusable bundle is fetched inline, since PCSX2 opens it at
     boot and a later fetch would come too late for this session. A usable but
     stale one is refreshed on a background thread and this launch boots with
-    what is there. A fresh one costs nothing.
+    what is there. A fresh one costs nothing. When passwordless sudo is
+    disabled or unavailable, one warning is logged and refreshes are skipped
+    for the rest of the process.
     """
-    if not PATCHES_FETCH:
+    if not PATCHES_FETCH or _patches_sudo_usable is False:
         return
     problem = _patches_zip_problem(PATCHES_ZIP)
     if problem is not None:
+        if not _patches_sudo_available():
+            return
         log.info("patches fetch: %s is %s, fetching it before launch", PATCHES_ZIP, problem)
         _refresh_patches_zip()
         return
@@ -865,6 +946,8 @@ def _ensure_patches_zip() -> None:
         log.warning("patches fetch: could not stat %s: %s", PATCHES_ZIP, exc)
         return
     if age >= PATCHES_MAX_AGE:
+        if not _patches_sudo_available():
+            return
         log.info(
             "patches fetch: %s is %.0f days old, refreshing in the background",
             PATCHES_ZIP,
