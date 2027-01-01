@@ -22,12 +22,15 @@ it did not close flycast even with the default keybinds (HOM-2118). After the
 close request comes the base SIGTERM->SIGKILL escalation, the same
 graceful-trigger-then-escalate shape shadPS4 uses for its IPC STOP command.
 
-Everything the broker needs (auto-load, auto-save, slot, fullscreen) rides
-`-config section:key=value` transient overrides on the command line rather
-than a patched ini, so nothing here touches emu.cfg. The section for the
-typed Dreamcast.* options is "config" (that's the whole key, dot included;
-see core/cfg/option.cpp), not "Dreamcast" as the key's own name might
-suggest.
+Session preferences (auto-load, auto-save, slot, fullscreen, and the optional
+RetroAchievements enabled and hardcore flags when a login is pinned) ride
+`-config section:key=value` transient overrides on the command line rather than
+modifying `emu.cfg`. The section for the typed Dreamcast.* options is "config"
+(that's the whole key, dot included; see core/cfg/option.cpp), not "Dreamcast"
+as the key's own name might suggest. RetroAchievements credentials (`UserName`
+and `Token` under `[achievements]`) are edited in place in `CONFIG_DIR/emu.cfg`
+at mode 0600 and blanked on teardown, never passed through `-config`, so the
+token never appears in the process command line.
 
 Save state is a single deterministic file, `<rom-basename>.state`, in the
 flat XDG data dir ($XDG_DATA_HOME/flycast or ~/.local/share/flycast, same
@@ -68,13 +71,30 @@ from typing import Optional, Union
 
 from .. import firmware, imports
 from . import rom_cache
-from .base import Emulator, base_launch_env, disc_number, xdg_data_dir
+from .base import (
+    Emulator,
+    RetroAchievementsLogin,
+    base_launch_env,
+    disc_number,
+    remove_stale_temp,
+    set_ini_keys,
+    xdg_config_dir,
+    xdg_data_dir,
+)
 
 log = logging.getLogger(__name__)
 
 ROM_ROOT = Path(os.environ.get("ROM_ROOT", "/romm"))
 
 FLYCAST_BIN = os.environ.get("FLYCAST_BIN", "/opt/flycast/AppRun")
+
+CONFIG_DIR = xdg_config_dir("flycast")
+"""Flycast's config directory (`$XDG_CONFIG_HOME/flycast`), where `emu.cfg` lives.
+
+Not configurable, for the same reason as `DATA_DIR`: nothing on Flycast's
+command line names it, so `launch` exports `XDG_CONFIG_HOME` to keep Flycast's
+`emu.cfg` aligned with the file the broker pins and scrubs.
+"""
 
 DATA_DIR = xdg_data_dir("flycast")
 """Flycast's data directory, holding the VMU saves and the savestate.
@@ -85,6 +105,27 @@ Flycast writing its own. That loses saves without reporting anything. `launch`
 exports the root this resolved to instead.
 """
 FLYCAST_LOG_PATH = Path(os.environ.get("FLYCAST_LOG_PATH", "/config/flycast.log"))
+
+RA_FORCE_ENABLED = True
+"""Whether to turn `[achievements] Enabled` on via `-config` when a login is pinned.
+
+Left alone when no login is sent, so Flycast's own setting stays untouched.
+"""
+
+RA_PIN_HARDCORE: Optional[bool] = False
+"""Value to pin `[achievements] HardcoreMode` to via `-config` when a login is pinned, or None.
+
+False keeps save-state resume usable until per-user hardcore selection lands.
+"""
+
+_RA_SECTION = "achievements"
+"""INI section in `emu.cfg` holding Flycast's RetroAchievements settings."""
+_RA_USER_KEY = "UserName"
+"""INI key in `[achievements]` holding the RetroAchievements username."""
+_RA_TOKEN_KEY = "Token"
+"""INI key in `[achievements]` holding the RetroAchievements Connect token."""
+_RA_CREDENTIAL_KEYS_LOWER = frozenset({b"username", b"token"})
+"""Lowercased key names checked when deciding whether `emu.cfg` still holds a login."""
 
 # Discs flycast boots, best first, so a folder holding several candidates
 # picks the compressed image over the raw one beside it. .elf is homebrew;
@@ -156,8 +197,109 @@ CONTAINER_FILES = frozenset({*BIOS_FILES, "emu.cfg"})
 The Dreamcast BIOS pair is uploaded once during setup and every session needs
 it, and emu.cfg holds the graphics, audio and controller preferences the
 desktop session set. Everything else in the flat data dir is one player's
-progress, so `clear_working_slot` sweeps it and leaves these three.
+progress, so `clear_working_slot` sweeps it and leaves these three, and
+`dump_excluded_paths` leaves all three out of the exit archive.
 """
+
+
+def _emu_cfg() -> Path:
+    """The `emu.cfg` file Flycast reads and writes under `CONFIG_DIR`.
+
+    Returns:
+        `CONFIG_DIR / "emu.cfg"`.
+    """
+    return CONFIG_DIR / "emu.cfg"
+
+
+def _has_nonempty_ra_credentials(data: bytes) -> bool:
+    """Whether raw `emu.cfg` bytes hold a non-empty `UserName` or `Token` under `[achievements]`.
+
+    Uses the same BOM, CRLF, section, comment, and case-insensitive key matching
+    rules as `set_ini_keys` so already-blank files are left untouched and
+    `clear_ra_login` stays idempotent.
+
+    Args:
+        data: Raw bytes of `emu.cfg`.
+
+    Returns:
+        True when any `UserName` or `Token` entry inside `[achievements]` has a
+        non-empty value.
+    """
+    section_lower = _RA_SECTION.encode("utf-8").lower()
+    in_target = False
+    for idx, raw_line in enumerate(data.split(b"\n")):
+        if idx == 0 and raw_line.startswith(b"\xef\xbb\xbf"):
+            raw_line = raw_line[3:]
+        if raw_line.endswith(b"\r"):
+            raw_line = raw_line[:-1]
+        stripped = raw_line.strip(b" \t")
+        if stripped.startswith(b"[") and stripped.endswith(b"]") and b"]" not in stripped[1:-1]:
+            in_target = stripped[1:-1].lower() == section_lower
+            continue
+        if not in_target or not stripped or stripped.startswith((b"#", b";")) or b"=" not in raw_line:
+            continue
+        raw_key, _, raw_value = raw_line.partition(b"=")
+        if raw_key.strip(b" \t").lower() in _RA_CREDENTIAL_KEYS_LOWER and raw_value.strip(b" \t"):
+            return True
+    return False
+
+
+def _pin_ra_login(login: Optional[RetroAchievementsLogin]) -> None:
+    """Pin `login` into `emu.cfg` at mode 0600, or blank any existing login when `login` is None.
+
+    When `login` is None and `emu.cfg` does not exist or already holds no
+    credentials, the file is left untouched. Any read or write error propagates
+    so `launch` aborts before spawning the emulator on a stale login.
+
+    Args:
+        login: The controlling player's RetroAchievements login, or None.
+
+    Raises:
+        OSError: When reading, writing, or replacing `emu.cfg` fails.
+        ValueError: When a credential contains a forbidden INI control character.
+    """
+    cfg = _emu_cfg()
+    remove_stale_temp(cfg)
+    if login is not None:
+        set_ini_keys(
+            cfg,
+            _RA_SECTION,
+            {_RA_USER_KEY: login.username, _RA_TOKEN_KEY: login.token},
+            mode=0o600,
+        )
+        return
+    try:
+        data = cfg.read_bytes()
+    except FileNotFoundError:
+        return
+    if _has_nonempty_ra_credentials(data):
+        set_ini_keys(cfg, _RA_SECTION, {_RA_USER_KEY: "", _RA_TOKEN_KEY: ""}, mode=0o600)
+
+
+def _blank_ra_login() -> None:
+    """Blank RetroAchievements credentials in `emu.cfg` and remove leftover temp files.
+
+    Idempotent and never raises: missing files and already-blank files are left
+    untouched, and any I/O failure is logged with the file path only, never a
+    credential value.
+    """
+    cfg = _emu_cfg()
+    remove_stale_temp(cfg)
+    try:
+        data = cfg.read_bytes()
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        log.warning("ra login: could not read %s to clear it: %s", cfg, exc)
+        return
+    if not _has_nonempty_ra_credentials(data):
+        return
+    try:
+        set_ini_keys(cfg, _RA_SECTION, {_RA_USER_KEY: "", _RA_TOKEN_KEY: ""}, mode=0o600)
+    except OSError as exc:
+        log.warning("ra login: could not clear %s: %s", cfg, exc)
+        return
+    log.info("ra login: cleared the pinned login from %s", cfg)
 
 
 def _is_quarantined(name: str) -> bool:
@@ -596,9 +738,34 @@ class Flycast(Emulator):
     term_timeout = float(os.environ.get("FLYCAST_STOP_WAIT", "20"))
 
     def __init__(self) -> None:
-        """Initialize the emulator with no ROM loaded yet."""
+        """Initialize the emulator with no ROM or RetroAchievements login loaded yet."""
         super().__init__()
         self._rom_path: Optional[Path] = None
+        self._ra_login: Optional[RetroAchievementsLogin] = None
+
+    @property
+    def dump_excluded_paths(self) -> frozenset[str]:
+        """Leave container-owned files (`emu.cfg` and the BIOS pair) out of the exit archive.
+
+        Returns:
+            Root-relative posix paths under `DATA_DIR.name` for every entry in
+            `CONTAINER_FILES`. Built from `DATA_DIR` on each call so tests
+            patching `DATA_DIR` stay in sync.
+        """
+        return frozenset(f"{DATA_DIR.name}/{name}" for name in CONTAINER_FILES)
+
+    def apply_ra_login(self, login: Optional[RetroAchievementsLogin]) -> None:
+        """Hold the player's RetroAchievements login for `launch` to pin in `emu.cfg`.
+
+        Args:
+            login: The controlling player's login, or None to blank any existing login.
+        """
+        self._ra_login = login
+
+    @classmethod
+    def clear_ra_login(cls) -> None:
+        """Blank the RetroAchievements credentials in `emu.cfg`; see `_blank_ra_login`."""
+        _blank_ra_login()
 
     def save_file_kind(self, rel: str) -> str:
         """Classify an archive member for the manifest.
@@ -844,7 +1011,7 @@ class Flycast(Emulator):
         return self._send_alt_f4(win_id)
 
     def launch(self, rom_path: Path, resume_slot: Optional[int]) -> None:
-        """Stop any running instance and launch Flycast for the given ROM.
+        """Stop any running instance, pin or blank RA credentials, and launch Flycast.
 
         Args:
             rom_path: The resolved disc image or file to boot.
@@ -852,9 +1019,12 @@ class Flycast(Emulator):
                 this rom exists, enable auto-load on boot; otherwise boot
                 fresh.
         """
+        login = self._ra_login
+        self._ra_login = None
         self.stop()
         self._rom_path = rom_path
         DATA_DIR.mkdir(parents=True, exist_ok=True)
+        _pin_ra_login(login)
 
         resume_path = _state_path_for(rom_path) if resume_slot is not None else None
         config_opts = [
@@ -867,20 +1037,29 @@ class Flycast(Emulator):
                 log.warning("resume requested but no resume state at %s", resume_path)
             elif _state_belongs_to(resume_path, rom_path):
                 config_opts.append("config:Dreamcast.AutoLoadState=yes")
+        if login is not None:
+            if RA_FORCE_ENABLED:
+                config_opts.append("achievements:Enabled=yes")
+            if RA_PIN_HARDCORE is not None:
+                config_opts.append(
+                    f"achievements:HardcoreMode={'yes' if RA_PIN_HARDCORE else 'no'}"
+                )
 
         # -config carries settings, not paths, so nothing on the command line
-        # names the data dir and Flycast resolves it itself. Export the root
-        # the broker resolved so the tree it dumps and restores is the one
-        # this launch writes its VMUs and savestate into.
+        # names the config or data dirs and Flycast resolves them itself.
+        # Export both roots the broker resolved so the emu.cfg just pinned and
+        # the tree the broker dumps and restores are the ones this launch uses.
         env = base_launch_env()
         # Force SDL onto Xwayland so xdotool and x11_close can find the window
         # and deliver WM_DELETE_WINDOW (SDL_QUIT) for a clean VMU/state flush.
         env["SDL_VIDEODRIVER"] = "x11"
+        env["XDG_CONFIG_HOME"] = str(CONFIG_DIR.parent)
         env["XDG_DATA_HOME"] = str(DATA_DIR.parent)
         log.info(
-            "launching flycast (rom=%s, resume_slot=%s, data=%s)",
+            "launching flycast (rom=%s, resume_slot=%s, config=%s, data=%s)",
             rom_path,
             resume_slot,
+            CONFIG_DIR,
             DATA_DIR,
         )
         self._spawn([FLYCAST_BIN, "-config", ",".join(config_opts), str(rom_path)], env)

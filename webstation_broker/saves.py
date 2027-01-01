@@ -335,6 +335,7 @@ def build_save_archive(
     classify: Optional[Callable[[str], str]] = None,
     *,
     always_include: frozenset[str] = frozenset(),
+    exclude: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """Zip every save file modified since `baseline` (the launch timestamp).
 
@@ -360,6 +361,10 @@ def build_save_archive(
             mtime: the files this session's declared imports placed. The walk
             still decides what exists, so a placed file that was deleted or
             set aside is simply absent.
+        exclude: Paths relative to `root` that never ship, whatever their
+            mtime or `always_include` membership: container-owned files (such
+            as BIOS images or container config) sitting inside a flat save
+            subtree.
 
     Returns:
         A report dict of the shape
@@ -391,8 +396,10 @@ def build_save_archive(
     candidates = 0
     cutoff = baseline - _BASELINE_MTIME_SLACK
     for p in _iter_save_files(root, subtrees):
-        candidates += 1
         rel = p.relative_to(root).as_posix()
+        if rel in exclude:
+            continue
+        candidates += 1
         try:
             st = p.stat()
         except OSError as exc:

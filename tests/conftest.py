@@ -29,6 +29,7 @@ from webstation_broker import imports, saves, screenshot, selkies, session, sett
 from webstation_broker.app import create_app
 from webstation_broker.emulators import (
     base,
+    flycast,
     ppsspp,
     retroarch,
     retroarch_cores,
@@ -385,6 +386,25 @@ def broker_cfg_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.
     """
     path = tmp_path_factory.mktemp("broker-cfg") / "broker.cfg"
     monkeypatch.setattr(retroarch, "BROKER_CFG", path)
+    return path
+
+
+@pytest.fixture(autouse=True)
+def flycast_config_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Point Flycast's `CONFIG_DIR` into a temp dir, so no test can read or blank a real `emu.cfg`.
+
+    Broker startup and every activate clear or pin the RetroAchievements login in it.
+    The dir is its own, not under `tmp_path`, which several tests expect to find empty.
+
+    Args:
+        monkeypatch: Pytest's attribute patcher, undone when the test ends.
+        tmp_path_factory: Makes the per-test directory.
+
+    Returns:
+        The redirected config directory; `emu.cfg` does not exist yet.
+    """
+    path = tmp_path_factory.mktemp("flycast-cfg") / "flycast"
+    monkeypatch.setattr(flycast, "CONFIG_DIR", path)
     return path
 
 

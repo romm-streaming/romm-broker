@@ -2178,6 +2178,20 @@ class Emulator:
             return "state_screenshot" if rel.lower().endswith((".png", ".jpg")) else "state"
         return "save"
 
+    @property
+    def dump_excluded_paths(self) -> frozenset[str]:
+        """Root-relative posix paths under `save_subtrees` that a dump never ships.
+
+        Container-owned files sitting inside a flat save directory (such as BIOS
+        images or container config) belong to the container rather than to one
+        player's session, so leaving them out keeps them from riding the exit
+        archive even when their mtime moves past the launch baseline.
+
+        Returns:
+            Posix paths relative to `save_root` to omit from `build_save_archive`.
+        """
+        return frozenset()
+
     def always_restore(self, rel: str) -> bool:
         """Whether an archive member outranks whatever sits on disk at activate.
 

@@ -103,6 +103,43 @@ def test_build_ships_only_files_written_since_the_baseline(tmp_path: Path) -> No
         assert zf.namelist() == ["memcards/new.bin"]
 
 
+def test_build_omits_excluded_paths_even_when_fresh_or_always_included(tmp_path: Path) -> None:
+    """Paths in `exclude` never ship, whatever their mtime or `always_include` membership."""
+    _write(tmp_path / "flycast" / "emu.cfg", b"[achievements]\nToken = \n", mtime=NEW)
+    _write(tmp_path / "flycast" / "dc_boot.bin", b"bios", mtime=NEW)
+    _write(tmp_path / "flycast" / "vmu_save_A1.bin", b"vmu", mtime=NEW)
+
+    report = saves.build_save_archive(
+        tmp_path,
+        ("flycast",),
+        baseline=BASELINE,
+        always_include=frozenset({"flycast/emu.cfg"}),
+        exclude=frozenset({"flycast/emu.cfg", "flycast/dc_boot.bin"}),
+    )
+
+    assert report["error"] is None
+    assert [f["path"] for f in report["files"]] == ["flycast/vmu_save_A1.bin"]
+    assert report["zip_bytes"] is not None
+    with zipfile.ZipFile(io.BytesIO(report["zip_bytes"])) as zf:
+        assert zf.namelist() == ["flycast/vmu_save_A1.bin"]
+
+
+def test_build_returns_clean_empty_report_when_only_excluded_files_exist(tmp_path: Path) -> None:
+    """A subtree holding only excluded files reports no changes and no error."""
+    _write(tmp_path / "flycast" / "emu.cfg", b"[config]\n", mtime=NEW)
+
+    report = saves.build_save_archive(
+        tmp_path,
+        ("flycast",),
+        baseline=BASELINE,
+        exclude=frozenset({"flycast/emu.cfg"}),
+    )
+
+    assert report["error"] is None
+    assert report["files"] == []
+    assert report["zip_bytes"] is None
+
+
 def test_build_ignores_subtrees_it_was_not_given(tmp_path: Path) -> None:
     """Build ignores subtrees it was not given."""
     _write(tmp_path / "memcards" / "card.bin", mtime=NEW)
