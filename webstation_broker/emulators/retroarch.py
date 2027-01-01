@@ -81,6 +81,7 @@ import httpx
 from .. import firmware, imports, settings
 from . import arcade_cores, extraction_cache, retroarch_cores, rom_cache, wii_nand
 from .base import (
+    ADDON_RE,
     Emulator,
     EmulatorNotInstalledError,
     RetroAchievementsLogin,
@@ -719,10 +720,6 @@ _MSU1_ROM_EXTS = (".sfc", ".smc")
 """ROM formats an MSU-1 game ships as."""
 _MSU1_TRACK_RE = re.compile(r"-\d+\.pcm", re.IGNORECASE)
 """The part of an MSU-1 audio track's name after the ROM's stem: `-<track>.pcm`."""
-_ADDON_RE = re.compile(
-    r"(?:^|[^a-z0-9])(?:update|upd|dlc|patch)(?:[^a-z0-9]|$)", re.IGNORECASE
-)
-"""Matches paths that look like an update, DLC or patch rather than the game itself."""
 
 
 def _platform_info(platform: Optional[str]) -> Optional[dict[str, Any]]:
@@ -2271,7 +2268,7 @@ def _ranked_rom_files(candidates: Iterable[Path], base: Path, extensions: tuple[
             continue
         if not real.is_relative_to(ROM_ROOT):
             continue
-        is_addon = 1 if _ADDON_RE.search(str(rel)) else 0
+        is_addon = 1 if ADDON_RE.search(str(rel)) else 0
         ranked.append(
             (
                 is_addon,

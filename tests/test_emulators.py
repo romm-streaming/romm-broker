@@ -1560,6 +1560,98 @@ def test_disc_number_reads_only_a_disc_marker(name: str, expected: int) -> None:
     assert base.disc_number(Path(name)) == expected
 
 
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("Game [Update v1.2].nsp", True),
+        ("Game (UPD).cia", True),
+        ("Game_DLC_Pack.nsp", True),
+        ("Game-patch-1.01.pkg", True),
+        ("Updates/Game.wua", False),
+        ("Update/Game.wua", True),
+        ("DLC/Costume.nsp", True),
+        ("Patch/Fix.iso", True),
+        # Word boundaries keep ordinary titles containing the substrings out.
+        ("Super Mario Odyssey.xci", False),
+        ("Dispatcher.iso", False),
+        ("Updated Edition.iso", False),
+        ("Game.iso", False),
+    ],
+)
+def test_addon_re_matches_only_update_dlc_or_patch_markers(name: str, expected: bool) -> None:
+    """Shared ADDON_RE recognizes update, upd, dlc and patch markers on word boundaries."""
+    assert bool(base.ADDON_RE.search(name)) is expected
+
+
+@pytest.mark.parametrize(
+    ("rel", "expected"),
+    [
+        ("game.iso", False),
+        ("sub/game.iso", False),
+        ("sub/inner/game.iso", False),
+        (".game.iso", True),
+        (".snapshot/old.iso", True),
+        (".Trash-1000/files/game.iso", True),
+        ("sub/.hidden/game.iso", True),
+        ("sub/.game.iso", True),
+    ],
+)
+def test_has_hidden_part_catches_dotfiles_and_hidden_subfolders(rel: str, expected: bool) -> None:
+    """Any dot-prefixed segment in a relative path marks the path as hidden."""
+    assert base.has_hidden_part(Path(rel)) is expected
+
+
+def test_search_rom_folder_skips_hidden_files_and_subfolders(tmp_path: Path) -> None:
+    """Dotfiles and candidates inside hidden subfolders are omitted, even under a hidden parent root."""
+    folder = tmp_path / ".hidden_mount" / "MyGame"
+    folder.mkdir(parents=True)
+    visible = folder / "game.iso"
+    visible.write_bytes(b"a")
+    nested = folder / "disc1" / "track.iso"
+    nested.parent.mkdir()
+    nested.write_bytes(b"b")
+    (folder / ".dotfile.iso").write_bytes(b"c")
+    snap = folder / ".snapshot" / "old.iso"
+    snap.parent.mkdir()
+    snap.write_bytes(b"d")
+    trash = folder / ".Trash-1000" / "big.iso"
+    trash.parent.mkdir()
+    trash.write_bytes(b"e")
+
+    found = base.search_rom_folder(folder)
+
+    assert visible in found
+    assert nested in found
+    assert (folder / ".dotfile.iso") not in found
+    assert snap not in found
+    assert trash not in found
+
+
+def test_search_rom_folder_keeps_other_patterns_when_one_glob_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An OSError on one pattern logs a warning and preserves what the other patterns found."""
+    folder = tmp_path / "MyGame"
+    folder.mkdir()
+    top = folder / "game.iso"
+    top.write_bytes(b"a")
+    real_glob = Path.glob
+
+    def flaky_glob(self: Path, pattern: str) -> object:
+        if pattern == "*/*":
+            raise OSError("permission denied")
+        return real_glob(self, pattern)
+
+    monkeypatch.setattr(Path, "glob", flaky_glob)
+
+    with caplog.at_level("WARNING"):
+        found = base.search_rom_folder(folder)
+
+    assert top in found
+    assert "rom search of" in caplog.text
+    assert "permission denied" in caplog.text
+
+
 def test_the_scrubbed_env_strips_secrets_but_leaves_the_displays(monkeypatch: pytest.MonkeyPatch) -> None:
     """Helper tools lose the secrets without being pointed at the session's displays."""
     monkeypatch.setenv("BROKER_SECRET", "s3cret")

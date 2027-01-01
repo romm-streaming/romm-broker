@@ -45,7 +45,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Optional, Union
 
 from .. import imports
-from .base import Emulator, ImportPendingError, base_launch_env, xdg_config_dir, xdg_data_dir
+from .base import ADDON_RE, Emulator, ImportPendingError, base_launch_env, xdg_config_dir, xdg_data_dir
 
 log = logging.getLogger(__name__)
 
@@ -127,8 +127,6 @@ A `.nup` leads: a Lichii NUP package is the base game with its newest update alr
 """
 _ROM_SEARCH_GLOBS = ("*", "*/*")
 """Glob patterns a ROM folder is searched with, one level of wrapper folder deep."""
-_ADDON_RE = re.compile(r"(?:^|[^a-z0-9])(?:update|upd|dlc|patch)(?:[^a-z0-9]|$)", re.IGNORECASE)
-"""Matches update and DLC names: they sit beside base games in library folders, and the base game boots."""
 
 _INI_PATCHES: dict[tuple[str, str], str] = {
     ("UI", "confirmStop\\default"): "confirmStop\\default = false",
@@ -186,7 +184,7 @@ def _pick_rom_file(candidates: Iterable[Path], base: Path) -> Optional[Path]:
         if ext == ".nup":
             is_addon = 0
         else:
-            is_addon = 1 if _ADDON_RE.search(str(rel)) else 0
+            is_addon = 1 if ADDON_RE.search(str(rel)) else 0
         ranked.append(
             (is_addon, ROM_EXTENSIONS.index(ext), len(rel.parts), p.name.lower(), real)
         )

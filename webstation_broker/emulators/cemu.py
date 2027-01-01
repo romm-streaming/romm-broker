@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any, NamedTuple, Optional, Union
 
 from .. import imports
-from .base import Emulator, base_launch_env, xdg_config_dir, xdg_data_dir
+from .base import ADDON_RE, Emulator, base_launch_env, xdg_config_dir, xdg_data_dir
 
 log = logging.getLogger(__name__)
 
@@ -72,8 +72,6 @@ _ROM_SEARCH_GLOBS = ("*", "*/*", "*/*/*")
 An extracted dump boots from `<game>/code/<title>.rpx`, two levels down; a
 library folder wrapping one adds a third.
 """
-_ADDON_RE = re.compile(r"(?:^|[^a-z0-9])(?:update|upd|dlc|patch)(?:[^a-z0-9]|$)", re.IGNORECASE)
-"""Matches update and DLC names: they sit beside base games in library folders, and the base game boots."""
 
 _HEX8_RE = re.compile(r"^[0-9a-fA-F]{8}$")
 """Matches a title id half.
@@ -261,7 +259,7 @@ def _pick_rom_file(candidates: Iterable[Path], base: Path) -> Optional[Path]:
             continue
         if not real.is_relative_to(ROM_ROOT):
             continue
-        is_addon = 1 if _ADDON_RE.search(str(rel)) else 0
+        is_addon = 1 if ADDON_RE.search(str(rel)) else 0
         ranked.append(
             (is_addon, ROM_EXTENSIONS.index(ext), len(rel.parts), p.name.lower(), real)
         )
