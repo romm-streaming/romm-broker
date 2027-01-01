@@ -61,6 +61,15 @@ INI_PATH = SYSTEM_DIR / "ppsspp.ini"
 """The main ini the broker patches before every launch."""
 CONTROLS_INI_PATH = SYSTEM_DIR / "controls.ini"
 """The control mapping ini the broker patches before every launch."""
+INSTANCE_SHM_PATH = Path("/dev/shm/PPSSPP_ID")
+"""POSIX shared-memory file PPSSPP uses to count running instances.
+
+PPSSPP creates `/PPSSPP_ID` via `shm_open` (which lands at
+`/dev/shm/PPSSPP_ID` on Linux) and increments its counter at startup, only
+unlinking the file on a clean exit. Because the broker ends PPSSPP with a
+signal, a leftover file makes every later launch treat itself as a secondary
+instance and mute game audio (`iGameVolume = 0`).
+"""
 STATE_DIR = PSP_DIR / "PPSSPP_STATE"
 """Directory PPSSPP writes its `.ppst` save states and their `.jpg` screenshots into."""
 PPSSPP_LOG_PATH = Path(os.environ.get("PPSSPP_LOG_PATH", "/config/ppsspp.log"))
@@ -466,6 +475,18 @@ def _patch_ini_file(
     except (OSError, UnicodeDecodeError) as exc:
         log.exception("ppsspp: %s patch failed at %s, refusing to launch", path.name, path)
         raise RuntimeError(f"could not apply broker settings to {path}: {exc}") from exc
+
+
+def _clear_instance_shm() -> None:
+    """Unlink `INSTANCE_SHM_PATH` if present so the next launch keeps audio.
+
+    Missing files are a no-op; `OSError` is logged as a warning so an
+    unwritable `/dev/shm` never blocks launch or teardown.
+    """
+    try:
+        INSTANCE_SHM_PATH.unlink(missing_ok=True)
+    except OSError as exc:
+        log.warning("clear instance shm: could not unlink %s: %s", INSTANCE_SHM_PATH, exc)
 
 
 def _patch_config() -> None:
@@ -1414,6 +1435,8 @@ class Ppsspp(Emulator):
         }
 
     def stop(self) -> None:
-        """Invalidate any in-flight deferred state load before the kill."""
+        """Invalidate any in-flight deferred state load, stop PPSSPP, and clear its shm counter."""
         self._launch_seq += 1
         super().stop()
+        if not self.alive():
+            _clear_instance_shm()

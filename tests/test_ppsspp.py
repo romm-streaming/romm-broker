@@ -58,6 +58,22 @@ def state_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     return d
 
 
+@pytest.fixture(autouse=True)
+def instance_shm(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """Redirect PPSSPP's shared-memory instance counter file into tmp_path.
+
+    Args:
+        monkeypatch: The pytest monkeypatch fixture.
+        tmp_path: The per-test temporary directory.
+
+    Returns:
+        The redirected `INSTANCE_SHM_PATH`, not created yet.
+    """
+    shm = tmp_path / "PPSSPP_ID"
+    monkeypatch.setattr(ppsspp, "INSTANCE_SHM_PATH", shm)
+    return shm
+
+
 @pytest.fixture
 def config_inis(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[Path, Path]:
     """Point both inis the broker patches at files under tmp_path.
@@ -440,11 +456,101 @@ def test_a_launch_sends_ppsspp_to_the_config_root_the_broker_uses(
     assert Path(spawned["env"]["XDG_CONFIG_HOME"]) / "ppsspp" == ppsspp.CONFIG_DIR
 
 
-class _FakeProc:
-    """Stand-in for a spawned emulator process, carrying only the pid the window search matches on."""
+def test_stop_removes_a_stale_instance_shm_file_after_terminating_a_live_process(
+    instance_shm: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stopping a live PPSSPP unlinks `/dev/shm/PPSSPP_ID` only after the process is gone."""
+    instance_shm.write_bytes(b"\x00\x00\x01\x01")
+    emu = ppsspp.Ppsspp()
+    emu._proc = _FakeProc(pid=4242)
+    shm_present_during_stop: list[bool] = []
 
-    def __init__(self, pid: int = 4242) -> None:
+    def fake_stop(self: ppsspp.Ppsspp) -> None:
+        shm_present_during_stop.append(instance_shm.exists())
+        self._proc = None
+
+    monkeypatch.setattr(ppsspp.Emulator, "stop", fake_stop)
+
+    emu.stop()
+
+    assert shm_present_during_stop == [True]
+    assert not instance_shm.exists()
+
+
+def test_stop_leaves_instance_shm_alone_when_the_process_is_still_alive(
+    instance_shm: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If stopping failed and PPSSPP is still alive, its live instance counter is not unlinked."""
+    instance_shm.write_bytes(b"\x00\x00\x01\x01")
+    emu = ppsspp.Ppsspp()
+    emu._proc = _FakeProc(pid=4242)
+    monkeypatch.setattr(ppsspp.Emulator, "stop", lambda self: None)
+
+    emu.stop()
+
+    assert instance_shm.exists()
+
+
+def test_launch_removes_a_stale_instance_shm_file_before_spawning(
+    config_inis: tuple[Path, Path], instance_shm: Path, tmp_path: Path
+) -> None:
+    """Launch clears a leftover instance counter through `stop()` before spawning."""
+    instance_shm.write_bytes(b"\x00\x00\x01\x01")
+    emu = ppsspp.Ppsspp()
+    shm_present_at_spawn: list[bool] = []
+    emu._spawn = lambda cmd, env: shm_present_at_spawn.append(instance_shm.exists())
+
+    emu.launch(tmp_path / "Game.iso", None)
+
+    assert shm_present_at_spawn == [False]
+    assert not instance_shm.exists()
+
+
+def test_clearing_instance_shm_is_a_noop_when_absent(
+    instance_shm: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A missing `/dev/shm/PPSSPP_ID` produces no error or warning."""
+    with caplog.at_level("WARNING"):
+        ppsspp._clear_instance_shm()
+
+    assert caplog.text == ""
+
+
+def test_clearing_instance_shm_warns_once_and_continues_on_oserror(
+    config_inis: tuple[Path, Path],
+    instance_shm: Path,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An unlink failure logs one warning per stop/launch and never blocks either path."""
+    instance_shm.mkdir()
+    emu = ppsspp.Ppsspp()
+    spawned: list[list[str]] = []
+    emu._spawn = lambda cmd, env: spawned.append(cmd)
+
+    with caplog.at_level("WARNING"):
+        emu.stop()
+    stop_warnings = [r for r in caplog.records if "clear instance shm" in r.message]
+    assert len(stop_warnings) == 1
+
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        emu.launch(tmp_path / "Game.iso", None)
+    launch_warnings = [r for r in caplog.records if "clear instance shm" in r.message]
+    assert len(launch_warnings) == 1
+    assert len(spawned) == 1
+
+
+class _FakeProc:
+    """Stand-in for a spawned emulator process carrying pid and liveness state."""
+
+    def __init__(self, pid: int = 4242, returncode: Optional[int] = None) -> None:
         self.pid = pid
+        self.returncode = returncode
+
+    def poll(self) -> Optional[int]:
+        """Return `returncode`, or None while still running."""
+        return self.returncode
 
 
 def test_the_game_window_is_this_launchs_window_titled_with_a_running_game() -> None:
