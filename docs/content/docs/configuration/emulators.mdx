@@ -88,6 +88,15 @@ the rest) lives under `/config/.config/dolphin-emu`, and save data
 A desktop session opens Dolphin using these same folders, so if you rebind a
 controller there, that change also applies to broker-launched games.
 
+To confirm hotkey loads, the broker first checks whether access times
+(`atime`) advance on `StateSaves/`. On a `noatime` mount where access times do
+not move, it falls back to Linux `inotify` (`IN_OPEN` and `IN_ACCESS`) to
+observe Dolphin reading the state file. If neither `atime` nor `inotify`
+observes reads on that mount, the broker sends the load hotkey, waits only
+`DOLPHIN_LOAD_SETTLE` (never `DOLPHIN_LOAD_WAIT`), logs a warning, and returns
+`status: "unconfirmed"` with `loaded: true` so the session lock is released
+promptly.
+
 ## Cemu
 
 | Env var | Default | Purpose |
