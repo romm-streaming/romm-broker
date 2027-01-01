@@ -88,7 +88,9 @@ from .base import (
     _record_pid,
     base_launch_env,
     disc_number,
+    has_hidden_part,
     raise_spawn_error,
+    search_rom_folder,
     xdg_config_dir,
 )
 from .retroarch_cores import safe_dir_name
@@ -701,8 +703,6 @@ _ROMSET_CORE_PREFIXES = ("fbneo", "fbalpha", "mame", "hbmame", "supermodel")
 """Cores that load parent and BIOS romsets from beside the game, so the ROM cache leaves them be."""
 ARCHIVE_LIST_TIMEOUT = 30.0
 """Seconds `7z l` gets to list a ROM archive for an untested core's extension check."""
-_ROM_SEARCH_GLOBS = ("*", "*/*")
-"""Globs a ROM folder is searched with: its top level and one level of subfolders."""
 MSU1_CACHE_DIR = Path(os.environ.get("RETROARCH_MSU1_CACHE_DIR", str(RA_DATA_DIR / "msu1")))
 """Where zipped MSU-1 games are extracted and booted from (env `RETROARCH_MSU1_CACHE_DIR`).
 
@@ -2099,8 +2099,8 @@ def _holds_msu1(archive: Path) -> bool:
         archive: A `.zip` or `.7z`.
 
     Returns:
-        True when exactly one ROM, at the top or one folder down as
-        `_ROM_SEARCH_GLOBS` searches, has MSU-1 data beside it; False
+        True when exactly one visible ROM, at the top or one folder down as
+        `base.ROM_SEARCH_GLOBS` searches, has MSU-1 data beside it; False
         otherwise, or when the archive cannot be listed.
     """
     members = [PurePosixPath(m.replace("\\", "/")) for m in _archive_member_names(archive) or []]
@@ -2109,6 +2109,7 @@ def _holds_msu1(archive: Path) -> bool:
         for p in members
         if p.suffix.lower() in _MSU1_ROM_EXTS
         and len(p.parts) <= 2
+        and not has_hidden_part(p)
         and any(q.parent == p.parent and _is_msu1_companion(p.stem, q.name) for q in members)
     ]
     if len(roms) != 1 and any(p.suffix.lower() in (".msu", ".pcm") for p in members):
@@ -2179,8 +2180,7 @@ def _stage_msu1(archive: Path, staged: Path, scratch: Path, emulator: Emulator, 
     extraction_cache.extract_archive(archive, staged, MSU1_EXTRACT_TIMEOUT, owner="retroarch")
     roms = [
         f
-        for pattern in _ROM_SEARCH_GLOBS
-        for f in staged.glob(pattern)
+        for f in search_rom_folder(staged, logger=log)
         if f.suffix.lower() in _MSU1_ROM_EXTS and f.is_file() and _msu1_companions(f)
     ]
     if len(roms) != 1:
@@ -2253,16 +2253,14 @@ def _ranked_rom_files(candidates: Iterable[Path], base: Path, extensions: tuple[
     """
     ranked = []
     for p in candidates:
-        if p.name.startswith("."):
-            continue
         ext = p.suffix.lower()
         if ext not in extensions:
             continue
         try:
-            if not p.is_file():
+            rel = p.relative_to(base)
+            if has_hidden_part(rel) or not p.is_file():
                 continue
             real = p.resolve()
-            rel = p.relative_to(base)
         except (OSError, ValueError) as exc:
             log.debug("retroarch: skipping candidate %s, could not resolve it: %s", p, exc)
             continue
@@ -3389,13 +3387,7 @@ class Retroarch(Emulator):
             return path
         if not path.is_dir():
             return None
-        candidates: list[Path] = []
-        for pattern in _ROM_SEARCH_GLOBS:
-            try:
-                candidates.extend(path.glob(pattern))
-            except OSError as exc:
-                log.debug("retroarch: could not scan rom folder %s for %r: %s", path, pattern, exc)
-                return None
+        candidates = search_rom_folder(path, logger=log)
         picked = _pick_rom_file(candidates, path, info["extensions"])
         if picked is None:
             picked = _pick_folder_archive(candidates, path, info)

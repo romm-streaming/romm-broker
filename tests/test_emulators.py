@@ -4,6 +4,7 @@ Covers registry lookups, the declarations the routes read off each emulator, and
 record.
 """
 
+import importlib
 import inspect
 import json
 import os
@@ -18,7 +19,7 @@ from typing import Any, Optional
 
 import pytest
 
-from webstation_broker import emulators, imports, saves
+from webstation_broker import emulators, imports, saves, settings
 from webstation_broker.emulators import base, retroarch, rpcs3, scummvm, xbased, xemu, xenia
 
 from .conftest import (
@@ -1650,6 +1651,84 @@ def test_search_rom_folder_keeps_other_patterns_when_one_glob_raises(
     assert top in found
     assert "rom search of" in caplog.text
     assert "permission denied" in caplog.text
+
+
+def _write_rom_fixture(path: Path, *, xbox: bool = False) -> Path:
+    """Create a ROM fixture file on disk (valid XISO header when `xbox` is True)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if xbox:
+        xiso(path)
+    else:
+        path.write_bytes(b"rom")
+    return path
+
+
+@pytest.mark.parametrize(
+    ("name", "module_name", "hidden_name", "real_name", "platform", "xbox"),
+    [
+        ("azahar", "azahar", "old.3ds", "game.bin", None, False),
+        ("cemu", "cemu", "old.wua", "game.elf", None, False),
+        ("dolphin", "dolphin", "old.rvz", "game.iso", None, False),
+        ("duckstation", "duckstation", "old.m3u", "game.bin", None, False),
+        ("eden", "eden", "old.xci", "game.nro", None, False),
+        ("flycast", "flycast", "old.chd", "game.cdi", None, False),
+        ("lichii", "lichii", "old.nup", "game.nro", None, False),
+        ("pcsx2", "pcsx2", "old.chd", "game.bin", None, False),
+        ("ppsspp", "ppsspp", "old.chd", "game.iso", None, False),
+        ("retroarch", "retroarch", "old.chd", "game.bin", "psx", False),
+        ("rpcs3", "rpcs3", "old.iso", "game.pkg", None, False),
+        ("xbased", "xbased", "Game (Disc 1).iso", "Game (Disc 2).iso", None, True),
+        ("xemu", "xemu", "Game (Disc 1).iso", "Game (Disc 2).iso", None, False),
+        ("xenia", "xenia", "old.iso", "game.xex", None, False),
+    ],
+)
+def test_emulator_rom_pickers_skip_hidden_subfolders(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    module_name: str,
+    hidden_name: str,
+    real_name: str,
+    platform: Optional[str],
+    xbox: bool,
+) -> None:
+    """ROMs under hidden subfolders (.snapshot, .Trash-1000) never outrank or boot as the game."""
+    mod = importlib.import_module(f"webstation_broker.emulators.{module_name}")
+    rom_root = tmp_path / "roms"
+    rom_root.mkdir()
+    monkeypatch.setattr(settings, "ROM_ROOT", rom_root)
+    if hasattr(mod, "ROM_ROOT"):
+        monkeypatch.setattr(mod, "ROM_ROOT", rom_root)
+
+    emu = emulators.get_emulator(name)
+    if platform is not None:
+        emu.platform = platform
+
+    # A folder holding a higher-ranked copy under .snapshot/ and .Trash-1000/
+    # alongside the lower-ranked real game must still pick the real game.
+    folder = rom_root / "MyGame"
+    snap = _write_rom_fixture(folder / ".snapshot" / hidden_name, xbox=xbox)
+    trash = _write_rom_fixture(folder / ".Trash-1000" / hidden_name, xbox=xbox)
+    real = _write_rom_fixture(folder / real_name, xbox=xbox)
+
+    assert emu.resolve_rom_file(folder) == real.resolve()
+
+    # The picker helper itself must also reject hidden-subfolder paths passed directly.
+    if hasattr(mod, "_pick_rom_file"):
+        if name == "retroarch":
+            picked = mod._pick_rom_file([snap, trash, real], folder, emu.rom_extensions)
+        else:
+            picked = mod._pick_rom_file([snap, trash, real], folder)
+        assert picked == real.resolve()
+    elif hasattr(mod, "_pick_rom"):
+        assert mod._pick_rom([snap, trash, real], folder) == real.resolve()
+
+    # A folder holding only hidden-subfolder copies must resolve to None.
+    hidden_only = rom_root / "HiddenOnly"
+    _write_rom_fixture(hidden_only / ".snapshot" / hidden_name, xbox=xbox)
+    _write_rom_fixture(hidden_only / ".Trash-1000" / hidden_name, xbox=xbox)
+
+    assert emu.resolve_rom_file(hidden_only) is None
 
 
 def test_the_scrubbed_env_strips_secrets_but_leaves_the_displays(monkeypatch: pytest.MonkeyPatch) -> None:

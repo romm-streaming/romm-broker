@@ -32,7 +32,15 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Optional, Union
 
 from .. import imports
-from .base import ADDON_RE, Emulator, base_launch_env, xdg_config_dir, xdg_data_dir
+from .base import (
+    ADDON_RE,
+    Emulator,
+    base_launch_env,
+    has_hidden_part,
+    search_rom_folder,
+    xdg_config_dir,
+    xdg_data_dir,
+)
 
 log = logging.getLogger(__name__)
 
@@ -103,8 +111,6 @@ _HOMEBREW_ROOTS = (("JKSV",), ("Checkpoint",), ("switch", "JKSV"), ("switch", "C
 
 ROM_EXTENSIONS = (".xci", ".nsp", ".nca", ".nro")
 """Formats Eden's loader boots directly, best first; a folder holding several picks by this order."""
-_ROM_SEARCH_GLOBS = ("*", "*/*")
-"""Glob patterns a ROM folder is searched with, one level of wrapper folder deep."""
 
 _INI_PATCHES: dict[tuple[str, str], str] = {
     ("UI", "confirmStop\\default"): "confirmStop\\default = false",
@@ -136,16 +142,14 @@ def _pick_rom_file(candidates: Iterable[Path], base: Path) -> Optional[Path]:
     """
     ranked = []
     for p in candidates:
-        if p.name.startswith("."):
-            continue
         ext = p.suffix.lower()
         if ext not in ROM_EXTENSIONS:
             continue
         try:
-            if not p.is_file():
+            rel = p.relative_to(base)
+            if has_hidden_part(rel) or not p.is_file():
                 continue
             real = p.resolve()
-            rel = p.relative_to(base)
         except (OSError, ValueError) as exc:
             log.debug("eden: skipping candidate %s: %s", p, exc)
             continue
@@ -611,14 +615,7 @@ class Eden(Emulator):
             return path
         if not path.is_dir():
             return None
-        candidates: list[Path] = []
-        for pattern in _ROM_SEARCH_GLOBS:
-            try:
-                candidates.extend(path.glob(pattern))
-            except OSError as exc:
-                # One unreadable subdirectory must not discard what the other
-                # patterns already found and report the title as unbootable.
-                log.warning("eden: search of %s for %s failed: %s", path, pattern, exc)
+        candidates = search_rom_folder(path, logger=log)
         return _pick_rom_file(candidates, path)
 
     def launch(self, rom_path: Path, resume_slot: Optional[int]) -> None:

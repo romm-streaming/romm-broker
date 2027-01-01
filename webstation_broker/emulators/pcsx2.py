@@ -29,7 +29,9 @@ from .base import (
     Emulator,
     base_launch_env,
     disc_number,
+    has_hidden_part,
     scrubbed_env,
+    search_rom_folder,
     xdg_config_dir,
 )
 
@@ -239,7 +241,6 @@ ROM_EXTENSIONS = (".chd", ".iso", ".cso", ".zso", ".gz", ".mdf", ".dump", ".bin"
 A folder holding several candidates picks by this order so a `.chd` beats the
 raw `.bin` beside it.
 """
-_ROM_SEARCH_GLOBS = ("*", "*/*")
 
 
 def _pick_rom_file(candidates: Iterable[Path], base: Path) -> Optional[Path]:
@@ -259,16 +260,14 @@ def _pick_rom_file(candidates: Iterable[Path], base: Path) -> Optional[Path]:
     """
     ranked = []
     for p in candidates:
-        if p.name.startswith("."):
-            continue
         ext = p.suffix.lower()
         if ext not in ROM_EXTENSIONS:
             continue
         try:
-            if not p.is_file():
+            rel = p.relative_to(base)
+            if has_hidden_part(rel) or not p.is_file():
                 continue
             real = p.resolve()
-            rel = p.relative_to(base)
         except (OSError, ValueError) as exc:
             log.debug("pcsx2: skipping the unusable rom candidate %s under %s: %s", p, base, exc)
             continue
@@ -1316,14 +1315,7 @@ class Pcsx2(Emulator):
             return path
         if not path.is_dir():
             return None
-        candidates: list[Path] = []
-        for pattern in _ROM_SEARCH_GLOBS:
-            try:
-                candidates.extend(path.glob(pattern))
-            except OSError as exc:
-                # One unreadable subdirectory must not discard what the other
-                # patterns already found and report the disc as unbootable.
-                log.warning("pcsx2: search of %s for %s failed: %s", path, pattern, exc)
+        candidates = search_rom_folder(path, logger=log)
         return _pick_rom_file(candidates, path)
 
     def memory_card_path(self, platform: Optional[str] = None) -> Optional[Path]:
