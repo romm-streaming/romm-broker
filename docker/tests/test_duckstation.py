@@ -65,12 +65,15 @@ def test_ships_the_project_license_and_source(station: Station) -> None:
 
     Upstream's own AppImage tree carries licence text only for the bundled
     libraries, so the build stage adds DuckStation's licence and what it was
-    built from.
+    built from. Newer upstream tags link PolyForm-Strict-1.0.0 files that
+    forbid redistribution, so the check also fails if that licence appears.
     """
-    license_text = station.sh(f"head -1 {INSTALL}/usr/share/doc/duckstation/LICENSE", check=False)
-    assert "NoDerivatives" in license_text, license_text
+    license_text = station.sh(f"cat {INSTALL}/usr/share/doc/duckstation/LICENSE", check=False)
+    assert "Attribution-NonCommercial-NoDerivatives 4.0" in license_text, license_text[:200]
+    assert "PolyForm-Strict" not in license_text, license_text[:200]
     source = station.sh(f"cat {INSTALL}/usr/share/doc/duckstation/SOURCE", check=False)
     assert "github.com/stenzek/duckstation" in source and "commit" in source, source
+    assert "tag: v0.1-12870" in source, source
 
 
 def test_unofficial_build_warning_is_left_to_the_user(station: Station) -> None:
