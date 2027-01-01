@@ -5,6 +5,7 @@ naming contract, and finding the game window among PPSSPP's windows.
 """
 
 import os
+import stat
 import subprocess
 import sys
 import time
@@ -56,6 +57,22 @@ def state_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     # once at import, so the clear would reach outside tmp_path without this.
     monkeypatch.setattr(ppsspp.Ppsspp, "save_root", tmp_path)
     return d
+
+
+@pytest.fixture(autouse=True)
+def instance_shm(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """Redirect PPSSPP's shared-memory instance counter file into tmp_path.
+
+    Args:
+        monkeypatch: The pytest monkeypatch fixture.
+        tmp_path: The per-test temporary directory.
+
+    Returns:
+        The redirected `INSTANCE_SHM_PATH`, not created yet.
+    """
+    shm = tmp_path / "PPSSPP_ID"
+    monkeypatch.setattr(ppsspp, "INSTANCE_SHM_PATH", shm)
+    return shm
 
 
 @pytest.fixture
@@ -338,18 +355,177 @@ def test_patching_the_controls_twice_does_not_stack_the_broker_binding(
     assert "Save State = 10-190,1-71" in body
 
 
-def test_a_missing_controls_file_is_seeded_with_the_broker_bindings(
+def _ini_sections(path: Path) -> dict[str, list[str]]:
+    """Parse a BOM-prefixed ini file into ordered lines grouped by section name.
+
+    Args:
+        path: Path to the ini file to parse.
+
+    Returns:
+        Mapping of section name to non-empty lines directly under that section.
+    """
+    sections: dict[str, list[str]] = {}
+    current = ""
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("[") and stripped.endswith("]"):
+            current = stripped[1:-1]
+            sections.setdefault(current, [])
+            continue
+        sections.setdefault(current, []).append(line)
+    return sections
+
+
+def test_a_missing_controls_file_is_seeded_with_defaults_and_broker_bindings(
     config_inis: tuple[Path, Path],
 ) -> None:
-    """A container with no controls.ini yet is seeded with the bracket bindings, BOM included."""
+    """A container with no controls.ini yet is seeded with PPSSPP's defaults and bracket hotkeys."""
     _ini, controls = config_inis
 
     ppsspp._patch_config()
 
     raw = controls.read_text(encoding="utf-8")
-    assert raw.startswith("\ufeff[ControlMapping]")
-    assert "Save State = 1-71" in raw
-    assert "Load State = 1-72" in raw
+    assert raw.startswith("\ufeff[ControlMapping]\n")
+    assert raw.endswith("\n")
+    mapping_lines = set(_ini_sections(controls)["ControlMapping"])
+    assert "Save State = 1-71" in mapping_lines
+    assert "Load State = 1-72" in mapping_lines
+    # Verify keyboard (device 1) and gamepad (device 10) defaults from Core/KeyMapDefaults.cpp.
+    for (_sec, action), binding in ppsspp._CONTROLS_DEFAULTS.items():
+        assert f"{action} = {binding}" in mapping_lines
+    assert "Up = 1-19,10-19" in mapping_lines
+    assert "Cross = 1-54,10-189" in mapping_lines
+    assert "Circle = 1-52,10-190" in mapping_lines
+    assert "Square = 1-29,10-191" in mapping_lines
+    assert "Triangle = 1-47,10-188" in mapping_lines
+    assert "Start = 1-62,10-197" in mapping_lines
+    assert "Select = 1-66,10-196" in mapping_lines
+    assert "L = 1-45,10-194" in mapping_lines
+    assert "R = 1-51,10-195" in mapping_lines
+    assert "An.Up = 1-37,10-4003" in mapping_lines
+    assert "An.Down = 1-39,10-4002" in mapping_lines
+    assert "An.Left = 1-38,10-4001" in mapping_lines
+    assert "An.Right = 1-40,10-4000" in mapping_lines
+
+
+def test_a_broker_only_controls_file_is_backfilled_with_ppsspp_defaults(
+    config_inis: tuple[Path, Path],
+) -> None:
+    """A controls.ini holding only the broker's two hotkeys is backfilled with PPSSPP's defaults."""
+    _ini, controls = config_inis
+    controls.write_text("\ufeff[ControlMapping]\nSave State = 1-71\nLoad State = 1-72\n", encoding="utf-8")
+
+    ppsspp._patch_config()
+    first = controls.read_text(encoding="utf-8")
+    ppsspp._patch_config()
+    second = controls.read_text(encoding="utf-8")
+
+    assert first == second
+    mapping_lines = set(_ini_sections(controls)["ControlMapping"])
+    assert "Save State = 1-71" in mapping_lines
+    assert "Load State = 1-72" in mapping_lines
+    for (_sec, action), binding in ppsspp._CONTROLS_DEFAULTS.items():
+        assert f"{action} = {binding}" in mapping_lines
+
+
+def test_a_controls_file_without_control_mapping_section_gets_defaults_and_keeps_other_sections(
+    config_inis: tuple[Path, Path],
+) -> None:
+    """An existing controls.ini without `[ControlMapping]` keeps its sections and gets default bindings."""
+    _ini, controls = config_inis
+    controls.write_text("\ufeff[General]\nAutoConfigure = True\n", encoding="utf-8")
+
+    ppsspp._patch_config()
+
+    sections = _ini_sections(controls)
+    assert sections["General"] == ["AutoConfigure = True"]
+    mapping_lines = set(sections["ControlMapping"])
+    assert "Cross = 1-54,10-189" in mapping_lines
+    assert "Save State = 1-71" in mapping_lines
+    assert "Load State = 1-72" in mapping_lines
+
+
+def test_an_empty_or_comment_only_controls_file_is_seeded_with_defaults(
+    config_inis: tuple[Path, Path],
+) -> None:
+    """An empty controls.ini or one with only commented bindings is seeded without a leading blank line."""
+    _ini, controls = config_inis
+    controls.write_text("", encoding="utf-8")
+
+    ppsspp._patch_config()
+
+    raw = controls.read_text(encoding="utf-8")
+    assert raw.startswith("\ufeff[ControlMapping]\n")
+    assert "Cross = 1-54,10-189" in _ini_sections(controls)["ControlMapping"]
+
+    controls.write_text(
+        "\ufeff[ControlMapping]\n# Cross = 1-30\n; Up = 1-19\nSave State = 1-71\n",
+        encoding="utf-8",
+    )
+
+    ppsspp._patch_config()
+
+    mapping_lines = set(_ini_sections(controls)["ControlMapping"])
+    assert "Cross = 1-54,10-189" in mapping_lines
+    assert "Save State = 1-71" in mapping_lines
+    assert "Load State = 1-72" in mapping_lines
+
+
+def test_ini_write_cleans_up_its_temp_file_on_replace_error(
+    config_inis: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed atomic replace removes the staged temp file and leaves no stray dotfiles behind."""
+    _ini, controls = config_inis
+
+    def boom(_src: Path, _dst: Path) -> None:
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(ppsspp.os, "replace", boom)
+
+    with pytest.raises(RuntimeError, match="could not apply broker settings"):
+        ppsspp._patch_config()
+
+    assert list(controls.parent.iterdir()) == []
+
+
+def test_ini_write_sets_readable_default_mode_and_preserves_existing_permissions(
+    config_inis: tuple[Path, Path],
+) -> None:
+    """Fresh inis are written with 0644 permissions and existing files keep their permission bits."""
+    ini, controls = config_inis
+
+    ppsspp._patch_config()
+
+    assert stat.S_IMODE(ini.stat().st_mode) == 0o644
+    assert stat.S_IMODE(controls.stat().st_mode) == 0o644
+
+    os.chmod(controls, 0o640)
+    ppsspp._patch_config()
+
+    assert stat.S_IMODE(controls.stat().st_mode) == 0o640
+
+
+def test_existing_user_controls_bindings_are_preserved_without_re_seeding_defaults(
+    config_inis: tuple[Path, Path],
+) -> None:
+    """An existing user controls.ini keeps custom bindings and intentional unbindings untouched."""
+    _ini, controls = config_inis
+    controls.write_text(
+        "\ufeff[ControlMapping]\nCross = 1-30\nFast-forward = \n",
+        encoding="utf-8",
+    )
+
+    ppsspp._patch_config()
+
+    mapping_lines = set(_ini_sections(controls)["ControlMapping"])
+    assert "Cross = 1-30" in mapping_lines
+    assert "Fast-forward = " in mapping_lines
+    assert "Save State = 1-71" in mapping_lines
+    assert "Load State = 1-72" in mapping_lines
+    assert not any(ln.startswith("Triangle =") for ln in mapping_lines)
+    assert not any(ln.startswith("Up =") for ln in mapping_lines)
 
 
 def test_a_controls_file_without_the_state_actions_gains_them(
@@ -440,11 +616,101 @@ def test_a_launch_sends_ppsspp_to_the_config_root_the_broker_uses(
     assert Path(spawned["env"]["XDG_CONFIG_HOME"]) / "ppsspp" == ppsspp.CONFIG_DIR
 
 
-class _FakeProc:
-    """Stand-in for a spawned emulator process, carrying only the pid the window search matches on."""
+def test_stop_removes_a_stale_instance_shm_file_after_terminating_a_live_process(
+    instance_shm: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stopping a live PPSSPP unlinks `/dev/shm/PPSSPP_ID` only after the process is gone."""
+    instance_shm.write_bytes(b"\x00\x00\x01\x01")
+    emu = ppsspp.Ppsspp()
+    emu._proc = _FakeProc(pid=4242)
+    shm_present_during_stop: list[bool] = []
 
-    def __init__(self, pid: int = 4242) -> None:
+    def fake_stop(self: ppsspp.Ppsspp) -> None:
+        shm_present_during_stop.append(instance_shm.exists())
+        self._proc = None
+
+    monkeypatch.setattr(ppsspp.Emulator, "stop", fake_stop)
+
+    emu.stop()
+
+    assert shm_present_during_stop == [True]
+    assert not instance_shm.exists()
+
+
+def test_stop_leaves_instance_shm_alone_when_the_process_is_still_alive(
+    instance_shm: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If stopping failed and PPSSPP is still alive, its live instance counter is not unlinked."""
+    instance_shm.write_bytes(b"\x00\x00\x01\x01")
+    emu = ppsspp.Ppsspp()
+    emu._proc = _FakeProc(pid=4242)
+    monkeypatch.setattr(ppsspp.Emulator, "stop", lambda self: None)
+
+    emu.stop()
+
+    assert instance_shm.exists()
+
+
+def test_launch_removes_a_stale_instance_shm_file_before_spawning(
+    config_inis: tuple[Path, Path], instance_shm: Path, tmp_path: Path
+) -> None:
+    """Launch clears a leftover instance counter through `stop()` before spawning."""
+    instance_shm.write_bytes(b"\x00\x00\x01\x01")
+    emu = ppsspp.Ppsspp()
+    shm_present_at_spawn: list[bool] = []
+    emu._spawn = lambda cmd, env: shm_present_at_spawn.append(instance_shm.exists())
+
+    emu.launch(tmp_path / "Game.iso", None)
+
+    assert shm_present_at_spawn == [False]
+    assert not instance_shm.exists()
+
+
+def test_clearing_instance_shm_is_a_noop_when_absent(
+    instance_shm: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A missing `/dev/shm/PPSSPP_ID` produces no error or warning."""
+    with caplog.at_level("WARNING"):
+        ppsspp._clear_instance_shm()
+
+    assert caplog.text == ""
+
+
+def test_clearing_instance_shm_warns_once_and_continues_on_oserror(
+    config_inis: tuple[Path, Path],
+    instance_shm: Path,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An unlink failure logs one warning per stop/launch and never blocks either path."""
+    instance_shm.mkdir()
+    emu = ppsspp.Ppsspp()
+    spawned: list[list[str]] = []
+    emu._spawn = lambda cmd, env: spawned.append(cmd)
+
+    with caplog.at_level("WARNING"):
+        emu.stop()
+    stop_warnings = [r for r in caplog.records if "clear instance shm" in r.message]
+    assert len(stop_warnings) == 1
+
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        emu.launch(tmp_path / "Game.iso", None)
+    launch_warnings = [r for r in caplog.records if "clear instance shm" in r.message]
+    assert len(launch_warnings) == 1
+    assert len(spawned) == 1
+
+
+class _FakeProc:
+    """Stand-in for a spawned emulator process carrying pid and liveness state."""
+
+    def __init__(self, pid: int = 4242, returncode: Optional[int] = None) -> None:
         self.pid = pid
+        self.returncode = returncode
+
+    def poll(self) -> Optional[int]:
+        """Return `returncode`, or None while still running."""
+        return self.returncode
 
 
 def test_the_game_window_is_this_launchs_window_titled_with_a_running_game() -> None:

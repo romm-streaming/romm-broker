@@ -129,6 +129,98 @@ def test_rom_pick_skips_the_update_beside_the_base_game(rom_root: Path) -> None:
     assert cemu.Cemu().resolve_rom_file(game) == base
 
 
+def test_rom_pick_boots_a_nus_dump_from_its_title_tmd(rom_root: Path) -> None:
+    """A NUS dump resolves to its title.tmd, not to one of its encrypted contents."""
+    game = rom_root / "Game"
+    _touch(game / "00000000.app")
+    _touch(game / "title.tik")
+    tmd = _touch(game / "title.tmd")
+
+    assert cemu.Cemu().resolve_rom_file(game) == tmd
+
+
+def test_rom_pick_goes_by_folder_names_when_no_title_tmd_can_be_read(rom_root: Path) -> None:
+    """With unreadable title ids, the dump not named as an update or DLC boots, though it sorts last."""
+    game = rom_root / "Game"
+    for name in ("Game [DLC]", "Game [UPDATE v16]", "Game [USA]"):
+        _touch(game / name / "00000000.app")
+        _touch(game / name / "title.tmd")
+
+    assert cemu.Cemu().resolve_rom_file(game) == game / "Game [USA]" / "title.tmd"
+
+
+def test_rom_pick_accepts_a_nus_dump_with_upper_case_names(rom_root: Path) -> None:
+    """A dump copied off a FAT card can come with upper case names."""
+    game = rom_root / "Game"
+    _touch(game / "00000000.APP")
+    tmd = _touch(game / "TITLE.TMD")
+
+    assert cemu.Cemu().resolve_rom_file(game) == tmd
+
+
+def _tmd(path: Path, title_id: str) -> Path:
+    """Write a minimal NUS dump: a content file, and a title.tmd with `title_id` at its offset.
+
+    Args:
+        path: The title.tmd to create.
+        title_id: Sixteen hex digits.
+
+    Returns:
+        The path that was written.
+    """
+    _touch(path.with_name("00000000.app"))
+    path.write_bytes(bytes.fromhex("00010004") + bytes(0x18C - 4) + bytes.fromhex(title_id) + bytes(64))
+    return path
+
+
+def test_rom_pick_reads_the_title_id_when_names_do_not_say_update(rom_root: Path) -> None:
+    """An update or DLC folder named only by version still loses to the base title."""
+    game = rom_root / "Game"
+    _tmd(game / "Game (v32)" / "title.tmd", "0005000E10101000")
+    _tmd(game / "Game (Add-On Content)" / "title.tmd", "0005000C10101000")
+    base = _tmd(game / "Game (USA)" / "title.tmd", "0005000010101000")
+
+    assert cemu.Cemu().resolve_rom_file(game) == base
+
+
+def test_rom_pick_trusts_the_title_id_over_a_name_that_looks_like_an_update(rom_root: Path) -> None:
+    """A base title whose name happens to say update is still the one booted."""
+    game = rom_root / "Game"
+    base = _tmd(game / "Quest (Update Edition)" / "title.tmd", "0005000010101000")
+    _tmd(game / "Quest v16" / "title.tmd", "0005000E10101000")
+
+    assert cemu.Cemu().resolve_rom_file(game) == base
+
+
+def test_rom_pick_prefers_another_base_format_over_a_nus_dump(rom_root: Path) -> None:
+    """A folder that booted from its .wua still does with a NUS dump of the same game beside it."""
+    game = rom_root / "Game"
+    _tmd(game / "title.tmd", "0005000010101000")
+    best = _touch(game / "Game" / "Game.wua")
+
+    assert cemu.Cemu().resolve_rom_file(game) == best
+
+
+def test_rom_pick_ignores_a_tmd_not_named_title_tmd(rom_root: Path) -> None:
+    """Only a NUS dump's title.tmd is bootable; another .tmd file is not a candidate."""
+    game = rom_root / "Game"
+    _touch(game / "00000000.app")
+    _touch(game / "backup.tmd")
+
+    assert cemu.Cemu().resolve_rom_file(game) is None
+
+
+def test_rom_pick_boots_the_rpx_of_an_extracted_dump_not_its_title_tmd(rom_root: Path) -> None:
+    """An extracted dump can hold a title.tmd, which cannot boot without the .app contents."""
+    # Named like an add-on, so the .rpx would rank below any title.tmd that counts as a base game.
+    code = rom_root / "Game" / "Patch Quest" / "code"
+    rpx = _touch(code / "quest.rpx")
+    _tmd(code / "title.tmd", "0005000010101000")
+    (code / "00000000.app").unlink()
+
+    assert cemu.Cemu().resolve_rom_file(rom_root / "Game") == rpx
+
+
 def test_rom_pick_refuses_a_link_out_of_the_library(rom_root: Path, tmp_path: Path) -> None:
     """A title symlinked from outside the ROM root is never picked."""
     outside = _touch(tmp_path / "outside" / "Game.wua")
