@@ -29,6 +29,7 @@ from webstation_broker import imports, saves, screenshot, selkies, session, sett
 from webstation_broker.app import create_app
 from webstation_broker.emulators import (
     base,
+    pcsx2,
     ppsspp,
     retroarch,
     retroarch_cores,
@@ -386,6 +387,32 @@ def broker_cfg_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.
     path = tmp_path_factory.mktemp("broker-cfg") / "broker.cfg"
     monkeypatch.setattr(retroarch, "BROKER_CFG", path)
     return path
+
+
+@pytest.fixture(autouse=True)
+def pcsx2_inis_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Point PCSX2's data root and INI files into a temp dir, so no test can touch real ones.
+
+    Broker startup and every activate clear the RetroAchievements login in
+    `PCSX2.ini` and `secrets.ini`. Uses its own directory outside `tmp_path` so
+    tests expecting an empty `tmp_path` still see one.
+
+    Args:
+        monkeypatch: Pytest's attribute patcher, undone when the test ends.
+        tmp_path_factory: Makes the per-test directory.
+
+    Returns:
+        The redirected PCSX2 data root; nothing inside exists yet.
+    """
+    root = tmp_path_factory.mktemp("pcsx2-data")
+    monkeypatch.setattr(pcsx2, "DATA_DIR", root)
+    monkeypatch.setattr(pcsx2, "INI_PATH", root / "inis" / "PCSX2.ini")
+    monkeypatch.setattr(pcsx2, "SECRETS_INI_PATH", root / "inis" / "secrets.ini")
+    monkeypatch.setattr(pcsx2, "SSTATE_DIR", root / "sstates")
+    monkeypatch.setattr(pcsx2, "MEMCARD_DIR", root / "memcards")
+    monkeypatch.setattr(pcsx2.Pcsx2, "save_root", root)
+    monkeypatch.setattr(pcsx2.Pcsx2, "state_dir", root / "sstates")
+    return root
 
 
 @pytest.fixture(autouse=True)
