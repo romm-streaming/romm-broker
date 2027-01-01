@@ -53,8 +53,11 @@ downloads it from the `latest` release of `PCSX2/pcsx2_patches` when it is
 missing, invalid, or older than a week, checks the download is a valid zip of
 `.pnach` patches, and moves it into place with `sudo`. A missing or invalid
 bundle is fetched before the game starts, which can hold a launch for up to
-about a minute; a week-old one is refreshed in the background. A failed
-fetch is logged and the game boots with whatever bundle is there, or none.
+about a minute; a week-old one is refreshed in the background. When `sudo` is
+disabled or unavailable (such as `DISABLE_SUDO=true` or `HARDEN_DESKTOP=true`),
+the broker logs one warning and skips fetching for the rest of the process
+instead of re-downloading on every launch. A failed fetch is logged and the
+game boots with whatever bundle is there, or none.
 
 ## DuckStation
 
