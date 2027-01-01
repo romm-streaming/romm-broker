@@ -20,7 +20,16 @@ from typing import Any, Optional, Union
 
 from .. import imports, memcard
 from . import wii_nand
-from .base import Emulator, base_launch_env, disc_number, xdg_config_dir, xdg_data_dir
+from .base import (
+    Emulator,
+    RetroAchievementsLogin,
+    base_launch_env,
+    disc_number,
+    remove_stale_temp,
+    set_ini_keys,
+    xdg_config_dir,
+    xdg_data_dir,
+)
 
 log = logging.getLogger(__name__)
 
@@ -51,6 +60,32 @@ Dolphin's own default, which is what the desktop launcher reads, so a pad a
 player rebinds in a desktop session is the same pad a broker launch gets. Not
 configurable, for the same reason as `USER_DIR`.
 """
+RA_CONFIG = CONFIG_DIR / "RetroAchievements.ini"
+"""Dolphin's RetroAchievements config, the only file its `Achievements` settings live in.
+
+Dolphin maps `Config::System::Achievements` to this one INI
+(`BaseConfigLoader.cpp`, `system_to_ini`), so the pinned login is written here
+and nowhere else, before the spawn, since Dolphin reads it once at startup.
+"""
+RA_SECTION = "Achievements"
+"""The INI section that holds `Username`, `ApiToken`, `Enabled` and `HardcoreEnabled`."""
+RA_FORCE_ENABLED = True
+"""Switch achievements on for a session that pins a login (romm-broker#117).
+
+Dolphin's own default is off, and with it off the pinned login is never used.
+Passed as a `-C` override, so it lasts one run and never lands in the user's
+config. A session without a login leaves the setting as the config has it.
+"""
+RA_PIN_HARDCORE: Optional[bool] = False
+"""Hardcore setting pinned while a login is pinned, or None to leave Dolphin's own (romm-broker#117).
+
+Dolphin defaults hardcore on, and hardcore refuses to load save states, which
+is what a broker resume is. Pinned off until a hardcore preference lets the
+player choose. Like `RA_FORCE_ENABLED`, a one-run `-C` override.
+"""
+_DOLPHIN_TEMP_SUFFIX = ".xxx"
+"""Suffix of the temp file Dolphin's own `IniFile::Save` writes beside an INI before renaming it over."""
+
 DOLPHIN_LOG_PATH = Path(os.environ.get("DOLPHIN_LOG_PATH", "/config/dolphin.log"))
 """Log file the broker tails for this emulator (env `DOLPHIN_LOG_PATH`, default `/config/dolphin.log`)."""
 
@@ -419,6 +454,113 @@ def _seed_gcpad() -> None:
         log.info("seeded %s", path)
     except OSError as exc:
         log.warning("could not seed the pad bindings at %s: %s", path, exc)
+
+
+def _ra_login_on_disk(data: bytes) -> bool:
+    """Whether a `RetroAchievements.ini` text still names a user or holds a token.
+
+    Only the `[Achievements]` section counts, matched case-insensitively like
+    Dolphin's `IniFile::GetSection` and `set_ini_keys`, with keys matched
+    case-insensitively; any non-empty `Username` or `ApiToken` line is a login,
+    duplicates included.
+
+    Args:
+        data: The file's raw bytes.
+
+    Returns:
+        True when `Username` or `ApiToken` has a non-empty value.
+    """
+    section_lower = RA_SECTION.encode("utf-8").lower()
+    in_section = False
+    if data.startswith(b"\xef\xbb\xbf"):
+        data = data[3:]
+    for raw in data.split(b"\n"):
+        line = raw.strip(b" \t\r")
+        if line.startswith(b"[") and line.endswith(b"]") and b"]" not in line[1:-1]:
+            in_section = line[1:-1].lower() == section_lower
+            continue
+        if not in_section or line.startswith((b"#", b";")) or b"=" not in line:
+            continue
+        key, _, value = line.partition(b"=")
+        if key.strip().lower() in (b"username", b"apitoken") and value.strip():
+            return True
+    return False
+
+
+def _blank_ra_login() -> bool:
+    """Blank `Username` and `ApiToken` in `RA_CONFIG`, keeping every other key and line.
+
+    A missing file, or one with both already empty, is left alone. Temp files a
+    killed write left beside it, the broker's own and Dolphin's `.xxx`, are
+    removed too, since either can hold a token. Never raises: a failure is
+    logged with the path only, never a value.
+
+    Returns:
+        False when the file holds a login and the rewrite failed, True otherwise.
+    """
+    remove_stale_temp(RA_CONFIG)
+    dolphin_temp = RA_CONFIG.with_name(RA_CONFIG.name + _DOLPHIN_TEMP_SUFFIX)
+    try:
+        dolphin_temp.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        log.warning("ra login: could not remove the leftover %s: %s", dolphin_temp, exc)
+    try:
+        data = RA_CONFIG.read_bytes()
+    except FileNotFoundError:
+        return True
+    except OSError as exc:
+        # Dolphin runs as the broker's user, so a file the broker cannot read
+        # is one Dolphin cannot log in from either.
+        log.warning("ra login: could not read %s to clear it: %s", RA_CONFIG, exc)
+        return True
+    if not _ra_login_on_disk(data):
+        return True
+    try:
+        set_ini_keys(RA_CONFIG, RA_SECTION, {"Username": "", "ApiToken": ""}, 0o600)
+    except (OSError, ValueError) as exc:
+        log.warning("ra login: could not clear %s: %s", RA_CONFIG, exc)
+        return False
+    log.info("ra login: cleared the pinned login from %s", RA_CONFIG)
+    return True
+
+
+def _pin_ra_login(login: Optional[RetroAchievementsLogin]) -> list[str]:
+    """Put `login` in `RA_CONFIG` before the spawn, or make sure none is there.
+
+    The token goes in the file and never on the command line, where `ps`
+    would show it: a `-C Achievements.Achievements.ApiToken=` override would
+    keep it off disk, but in every process listing instead. The file is 0600
+    from its first byte. With no login, one left in the file (a player's own,
+    or a previous session's a killed broker never cleared) is blanked, so the
+    session cannot log in as somebody else.
+
+    Args:
+        login: The login to pin, or None for none.
+
+    Returns:
+        The `-C` overrides that go with it: `Enabled` and `HardcoreEnabled`
+        per `RA_FORCE_ENABLED` and `RA_PIN_HARDCORE` with a login, none
+        without. They carry no credential.
+
+    Raises:
+        OSError: When the login cannot be written, or a login already in the
+            file cannot be blanked.
+    """
+    if login is None:
+        if not _blank_ra_login():
+            raise OSError(f"could not clear the RetroAchievements login in {RA_CONFIG}")
+        return []
+    remove_stale_temp(RA_CONFIG)
+    set_ini_keys(RA_CONFIG, RA_SECTION, {"Username": login.username, "ApiToken": login.token}, 0o600)
+    log.info("ra login: pinned a login in %s", RA_CONFIG)
+    overrides = []
+    if RA_FORCE_ENABLED:
+        overrides += ["-C", f"Achievements.{RA_SECTION}.Enabled=True"]
+    if RA_PIN_HARDCORE is not None:
+        overrides += ["-C", f"Achievements.{RA_SECTION}.HardcoreEnabled={RA_PIN_HARDCORE}"]
+    return overrides
 
 
 def _state_for_slot(slot: int) -> Optional[Path]:
@@ -1018,6 +1160,8 @@ class Dolphin(Emulator):
         """Set up the process state and the launch sequence counter that fences deferred loads."""
         super().__init__()
         self._launch_seq = 0
+        self._ra_login: Optional[RetroAchievementsLogin] = None
+        """The login `apply_ra_login` handed over, held only until `launch` writes it to `RA_CONFIG`."""
 
     @property
     def memory_card_subtree(self) -> Optional[str]:
@@ -1253,9 +1397,17 @@ class Dolphin(Emulator):
         Args:
             rom_path: The disc image to boot.
             resume_slot: Slot to resume from, or None to boot clean.
+
+        Raises:
+            OSError: When the RetroAchievements login cannot be pinned or
+                cleared; see `_pin_ra_login`.
         """
         self.stop()
         _seed_gcpad()
+        # On disk from here until a teardown path clears it; the object lets
+        # go of it at once, since it outlives the session.
+        login, self._ra_login = self._ra_login, None
+        ra_overrides = _pin_ra_login(login)
         self._launch_seq += 1
         seq = self._launch_seq
 
@@ -1285,6 +1437,7 @@ class Dolphin(Emulator):
             # the card sync has to know which layout it is reading, and a
             # default that moved would silently change where saves live.
             "-C", f"Dolphin.Core.SlotA={GC_SLOT_A_DEVICE}",
+            *ra_overrides,
         ]
 
         # A state already on disk (restored from the save archive) loads at boot,
@@ -1647,6 +1800,25 @@ class Dolphin(Emulator):
             "state_slot": STATE_SLOT if slot is not None else None,
             "state_file": state_file,
         }
+
+    def apply_ra_login(self, login: Optional[RetroAchievementsLogin]) -> None:
+        """Hold the player's RetroAchievements login for `launch` to pin in `RA_CONFIG`.
+
+        Args:
+            login: The controlling player's login, or None to pin it empty.
+        """
+        self._ra_login = login
+
+    @classmethod
+    def clear_ra_login(cls) -> None:
+        """Blank `Username` and `ApiToken` in `RA_CONFIG`; see `_blank_ra_login`.
+
+        Dolphin keeps its achievements settings in that file alone and writes
+        the token back there (on login, and blank on a rejected token), so
+        blanking it after the process is gone takes the login off disk. The
+        `-C` overrides for `Enabled` and `HardcoreEnabled` were never saved.
+        """
+        _blank_ra_login()
 
     def stop(self) -> None:
         """Invalidate any in-flight deferred state load before the kill."""
