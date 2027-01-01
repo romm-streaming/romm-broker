@@ -233,6 +233,25 @@ def test_xbased_installed(station: Station) -> None:
     assert not unresolved, f"xbased has unresolved libraries: {unresolved}"
 
 
+@pytest.mark.parametrize("emulator", ("azahar", "rpcs3"))
+def test_apprun_wrappers_in_image(station: Station, emulator: str) -> None:
+    """Azahar and RPCS3 ship /usr/bin wrapper scripts rather than symlinks to AppRun."""
+    wrapper = f"/usr/bin/{emulator}"
+    apprun = f"/opt/{emulator}/AppRun"
+
+    assert station.exec("test", "!", "-L", wrapper, check=False).returncode == 0, (
+        f"{wrapper} is a symlink; linuxdeploy AppRun requires a wrapper script (#222)"
+    )
+    station.exec("test", "-f", wrapper)
+    station.exec("s6-setuidgid", "abc", "test", "-r", wrapper)
+    station.exec("s6-setuidgid", "abc", "test", "-x", wrapper)
+    station.exec("s6-setuidgid", "abc", "test", "-x", apprun)
+
+    lines = station.exec("cat", wrapper).stdout.splitlines()
+    assert lines and lines[0] == "#!/bin/sh", f"{wrapper} must start with #!/bin/sh"
+    assert f'exec {apprun} "$@"' in lines, f"{wrapper} does not exec {apprun}"
+
+
 def _broker_source_digest_script() -> str:
     """Python that prints one sha256 over the broker package under the cwd.
 

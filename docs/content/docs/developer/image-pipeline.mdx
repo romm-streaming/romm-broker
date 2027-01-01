@@ -82,7 +82,9 @@ to the repository.
 | `image.yml` | by hand | `Actions > image > Run workflow`. Pick the channel and, for stable, give a release tag as the ref. Publish is off unless you turn it on. `rebuild_emulators` compiles the four emulators again even when their cached images exist, and `legacy_tests` adds the `EDEN_LEGACY` and `XEMU_LEGACY` checks. This is also how to retry a release whose build failed or was dropped from the queue: channel stable, the release tag as ref, publish and force on. |
 
 Lichii is pinned through the repository variable `LICHII_VERSION`, not
-resolved from upstream.
+resolved from upstream. DuckStation is pinned to `v0.1-12870` in
+`docker/scripts/emulator-version.sh`, the last upstream tag whose source files
+carry no `PolyForm-Strict-1.0.0` licence headers.
 
 `ci` and `image-lint` are the two checks the `master` ruleset requires on a
 pull request.
