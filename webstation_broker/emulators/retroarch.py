@@ -88,6 +88,8 @@ from .base import (
     base_launch_env,
     disc_number,
     raise_spawn_error,
+    remove_stale_temp,
+    write_private_file,
     xdg_config_dir,
 )
 from .retroarch_cores import safe_dir_name
@@ -1347,7 +1349,7 @@ def _write_broker_cfg(login: Optional[RetroAchievementsLogin] = None) -> Path:
     if MENU_COMBO and _user_setting("input_menu_toggle_gamepad_combo") in (None, "", "0"):
         cfg += f'input_menu_toggle_gamepad_combo = "{MENU_COMBO}"\n'
     cfg += _ra_credential_lines(login)
-    _write_with_mode(BROKER_CFG, cfg.encode(), 0o600)
+    write_private_file(BROKER_CFG, cfg.encode(), 0o600)
     return BROKER_CFG
 
 
@@ -1371,31 +1373,6 @@ def _ra_credential_lines(login: Optional[RetroAchievementsLogin]) -> str:
     return f'cheevos_username = "{username}"\ncheevos_token = "{token}"\ncheevos_password = ""\n'
 
 
-def _write_with_mode(path: Path, data: bytes, mode: int) -> None:
-    """Replace `path` atomically with `data`, at `mode` from the first byte written.
-
-    `tempfile` creates the temp file owner-only, it is only set to `mode` once
-    complete, and it is removed if anything fails, since it can hold a token.
-
-    Args:
-        path: The file to replace.
-        data: Its new contents.
-        mode: The permission bits it ends with.
-
-    Raises:
-        OSError: When the write or the replace fails.
-    """
-    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False) as fh:
-        tmp = Path(fh.name)
-    try:
-        tmp.write_bytes(data)
-        os.chmod(tmp, mode)
-        os.replace(tmp, path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
-
-
 def _blank_ra_login() -> None:
     """Rewrite `BROKER_CFG` with empty RetroAchievements credentials, if it pins any.
 
@@ -1405,11 +1382,7 @@ def _blank_ra_login() -> None:
     removed too, since it can hold a token. Never raises: a failure is logged
     with the path only, never a value.
     """
-    for tmp in BROKER_CFG.parent.glob(f".{BROKER_CFG.name}.*"):
-        try:
-            tmp.unlink()
-        except OSError as exc:
-            log.warning("ra login: could not remove the leftover %s: %s", tmp, exc)
+    remove_stale_temp(BROKER_CFG)
     try:
         data = BROKER_CFG.read_bytes()
     except FileNotFoundError:
@@ -1425,7 +1398,7 @@ def _blank_ra_login() -> None:
     if blanked == data:
         return
     try:
-        _write_with_mode(BROKER_CFG, blanked, 0o600)
+        write_private_file(BROKER_CFG, blanked, 0o600)
     except OSError as exc:
         log.warning("ra login: could not clear %s: %s", BROKER_CFG, exc)
         return
