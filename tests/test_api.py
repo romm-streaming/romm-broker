@@ -890,6 +890,44 @@ def test_a_state_load_failure_delegates_through_default_load_state_status(
     )
 
 
+def test_dolphin_noatime_unconfirmed_load_releases_lock_for_immediate_save(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Dolphin on a noatime mount without inotify returns unconfirmed promptly and allows saving."""
+    _activate(client, broker_dirs)
+    state_dir = tmp_path / "StateSaves"
+    state_dir.mkdir()
+    (state_dir / "GXCE01.s01").write_bytes(b"GXCE01state")
+    monkeypatch.setattr(dolphin, "STATE_DIR", state_dir)
+    monkeypatch.setattr(dolphin, "STATE_SLOT", 1)
+    monkeypatch.setattr(dolphin, "LOAD_WAIT", 20.0)
+    monkeypatch.setattr(dolphin, "LOAD_SETTLE", 0.05)
+    monkeypatch.setattr(dolphin, "_atime_tracked", lambda d: False)
+    monkeypatch.setattr(dolphin, "_inotify_tracked", lambda d: False)
+
+    emu = dolphin.Dolphin()
+    monkeypatch.setattr(emu, "alive", lambda: True)
+    monkeypatch.setattr(emu, "_send_key", lambda key: True)
+    monkeypatch.setattr(emu, "save_state", lambda slot: True)
+    assert session.SESSION is not None
+    session.SESSION["game"]["emulator_obj"] = emu
+
+    start = time.monotonic()
+    load_resp = client.post(f"{API}/session/load-state", json={"slot": 1})
+    elapsed = time.monotonic() - start
+    save_resp = client.post(f"{API}/session/save-state", json={"slot": 1})
+
+    assert elapsed < 1.0
+    assert load_resp.status_code == 200
+    assert load_resp.json() == {"status": "unconfirmed", "slot": 1, "loaded": True}
+    assert save_resp.status_code == 200
+    assert save_resp.json() == {"status": "saved", "slot": 1, "saved": True}
+
+
 def test_a_state_route_with_no_session_is_a_conflict(client: TestClient) -> None:
     """A state route with no session is a conflict."""
     assert client.post(f"{API}/session/save-state", json={"slot": 1}).status_code == 409

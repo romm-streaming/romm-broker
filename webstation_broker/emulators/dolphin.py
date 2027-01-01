@@ -8,14 +8,18 @@ mid-session save, which only the hotkey can reach; the broker runs as the
 same user as the session, so xdotool talks to Xwayland directly.
 """
 
+import ctypes
+import ctypes.util
 import logging
 import os
 import re
+import select
+import struct
 import subprocess
 import time
 from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
-from threading import Thread
+from threading import Thread, get_ident
 from typing import Any, Optional, Union
 
 from .. import imports, memcard
@@ -86,16 +90,26 @@ it, so this is the one bounded guess in the load path. Defaults to 2 seconds.
 _ATIME_BACKDATE = 1.0
 """Seconds a state's access time is set behind its mtime, so the next read of it stands out."""
 _ATIME_PROBE_PREFIX = ".atime-probe."
-"""Name prefix of the scratch file the access-time probe measures on.
+"""Name prefix of the scratch files the access-time and inotify probes measure on.
 
-The probe has to sit on the same mount as the states to measure anything, and
+Each probe has to sit on the same mount as the states to measure anything, and
 that mount is inside the tree the exit archive is built from. The prefix is
 what keeps it out of a dump: `saves._iter_save_files` skips it as broker
 scratch. `_clear_atime_probes` sweeps the rest, for a probe whose own cleanup
 never ran because the broker was killed mid-measurement.
 """
+_IN_ACCESS = 0x00000001
+"""Linux inotify mask bit fired when a watched file is read."""
+_IN_OPEN = 0x00000020
+"""Linux inotify mask bit fired when a watched file is opened."""
+_INOTIFY_HEADER = struct.Struct("<iIII")
+"""Layout of Linux `struct inotify_event` header (`wd`, `mask`, `cookie`, `len`)."""
+_INOTIFY_PROBE_WAIT = 0.5
+"""Seconds the inotify self-probe waits for its own read event to arrive."""
+_LIBC_UNSET = object()
+_cached_libc: Any = _LIBC_UNSET
 _UNDO_BUFFER_NAME = "lastState.sav"
-"""The undo-load buffer Dolphin rewrites in the state directory on every state load."""
+"""The undo-save buffer Dolphin writes in the state directory when a save overwrites a slot."""
 RESUME_LOAD_WAIT = float(os.environ.get("DOLPHIN_RESUME_LOAD_WAIT", "90.0"))
 """Seconds a deferred resume waits for a state file to arrive (env `DOLPHIN_RESUME_LOAD_WAIT`, default 90)."""
 RESUME_LOAD_SETTLE = float(os.environ.get("DOLPHIN_RESUME_LOAD_SETTLE", "5.0"))
@@ -707,47 +721,172 @@ def _wait_for_state_read(path: Path, marker: float, deadline: float) -> bool:
     return False
 
 
-def _undo_buffer_stamp() -> Optional[tuple[int, int]]:
-    """Snapshot the undo-load buffer, for telling a rewrite of it apart from the copy already there.
+def _libc() -> Optional[Any]:
+    """Load and cache libc with Linux inotify bindings, or return None when unavailable.
 
     Returns:
-        Its `(size, mtime_ns)`, or None when it is absent or cannot be read.
+        A `ctypes.CDLL` exposing `inotify_init1` and `inotify_add_watch`, or
+        None when libc or those symbols are unavailable.
     """
-    path = STATE_DIR / _UNDO_BUFFER_NAME
+    global _cached_libc
+    if _cached_libc is not _LIBC_UNSET:
+        return _cached_libc
     try:
-        st = path.stat()
-    except FileNotFoundError:
-        log.debug("undo state buffer %s does not exist yet", path)
+        lib_name = ctypes.util.find_library("c") or "libc.so.6"
+        libc = ctypes.CDLL(lib_name, use_errno=True)
+        init1 = libc.inotify_init1
+        add_watch = libc.inotify_add_watch
+    except (OSError, AttributeError) as exc:
+        log.debug("libc inotify bindings unavailable: %s", exc)
+        _cached_libc = None
         return None
-    except OSError as exc:
-        log.warning("could not stat the undo state buffer %s: %s", path, exc)
-        return None
-    return st.st_size, st.st_mtime_ns
+    init1.argtypes = [ctypes.c_int]
+    init1.restype = ctypes.c_int
+    add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+    add_watch.restype = ctypes.c_int
+    _cached_libc = libc
+    return libc
 
 
-def _wait_for_undo_write(before: Optional[tuple[int, int]], deadline: float) -> bool:
-    """Poll until Dolphin rewrites the undo-load buffer, or the deadline passes.
-
-    Dolphin dumps the pre-load machine state into the undo buffer as part of
-    every state load, so a rewrite of it is a load that reached the core. This
-    is the confirmation the load path falls back to where the state's own read
-    leaves no trace, on a `noatime` mount or when the access-time marker could
-    not be stamped.
+def _inotify_watch_open(path: Path) -> Optional[int]:
+    """Create an inotify descriptor watching `path` for open or read events.
 
     Args:
-        before: `_undo_buffer_stamp` taken before the load hotkey was sent.
+        path: The file to watch for `IN_OPEN` or `IN_ACCESS`.
+
+    Returns:
+        An open non-blocking, close-on-exec inotify file descriptor, or None
+        when inotify is unavailable or the watch could not be armed.
+    """
+    libc = _libc()
+    if libc is None:
+        return None
+    if not hasattr(os, "O_NONBLOCK") or not hasattr(os, "O_CLOEXEC"):
+        return None
+    flags = os.O_NONBLOCK | os.O_CLOEXEC
+    ctypes.set_errno(0)
+    fd = int(libc.inotify_init1(flags))
+    if fd < 0:
+        err = ctypes.get_errno()
+        log.warning("inotify_init1 failed: %s", os.strerror(err) if err else "unknown error")
+        return None
+    try:
+        encoded = os.fsencode(path)
+        ctypes.set_errno(0)
+        wd = int(libc.inotify_add_watch(fd, encoded, _IN_OPEN | _IN_ACCESS))
+    except Exception:
+        os.close(fd)
+        raise
+    if wd < 0:
+        err = ctypes.get_errno()
+        log.warning(
+            "inotify_add_watch failed for %s: %s",
+            path,
+            os.strerror(err) if err else "unknown error",
+        )
+        os.close(fd)
+        return None
+    return fd
+
+
+def _wait_for_inotify_read(fd: int, deadline: float) -> bool:
+    """Wait until `fd` emits an `IN_OPEN` or `IN_ACCESS` event, or `deadline` passes.
+
+    Unrelated events (such as `IN_IGNORED` when a watched file is unlinked
+    without being read) are ignored until a matching read event arrives or the
+    deadline expires.
+
+    Args:
+        fd: Non-blocking inotify file descriptor armed by `_inotify_watch_open`.
         deadline: A `time.monotonic()` value to give up at.
 
     Returns:
-        True once the buffer exists and differs from `before`, False on timeout.
+        True once an `IN_OPEN` or `IN_ACCESS` event is observed, False on
+        timeout or read error.
     """
-    POLL_SECS = 0.1
-    while time.monotonic() < deadline:
-        current = _undo_buffer_stamp()
-        if current is not None and current != before:
-            return True
-        time.sleep(POLL_SECS)
-    return False
+    read_mask = _IN_OPEN | _IN_ACCESS
+    header_size = _INOTIFY_HEADER.size
+    while True:
+        timeout = max(0.0, deadline - time.monotonic())
+        try:
+            ready, _, _ = select.select([fd], [], [], timeout)
+        except OSError as exc:
+            log.warning("inotify select failed: %s", exc)
+            return False
+        if not ready:
+            return False
+        try:
+            data = os.read(fd, 4096)
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                return False
+            continue
+        except OSError as exc:
+            log.warning("inotify read failed: %s", exc)
+            return False
+        if not data:
+            return False
+        offset = 0
+        total = len(data)
+        while offset + header_size <= total:
+            _wd, mask, _cookie, name_len = _INOTIFY_HEADER.unpack_from(data, offset)
+            offset += header_size + name_len
+            if mask & read_mask:
+                return True
+        if time.monotonic() >= deadline:
+            return False
+
+
+def _inotify_probe_path(dir_path: Path) -> Path:
+    """The scratch file this process probes inotify read tracking with, inside `dir_path`.
+
+    Uses `_ATIME_PROBE_PREFIX` so `saves._BROKER_SCRATCH`, `_PROTECTED`, and
+    `_clear_atime_probes` treat it the same as an access-time probe.
+
+    Args:
+        dir_path: The directory being measured.
+
+    Returns:
+        The probe path, scoped per process and thread.
+    """
+    return dir_path / f"{_ATIME_PROBE_PREFIX}inotify.{os.getpid()}.{get_ident()}"
+
+
+def _inotify_tracked(dir_path: Path) -> bool:
+    """Tell whether Linux inotify observes reads of a file in `dir_path`.
+
+    Measured on a scratch file in `dir_path` by arming an `IN_OPEN | IN_ACCESS`
+    watch, reading one byte, and verifying that the event arrives.
+
+    Args:
+        dir_path: The directory the state file lives in.
+
+    Returns:
+        True only when the probe's own read produced an inotify read event.
+    """
+    probe = _inotify_probe_path(dir_path)
+    fd: Optional[int] = None
+    try:
+        probe.write_bytes(b"probe")
+        fd = _inotify_watch_open(probe)
+        if fd is None:
+            return False
+        with probe.open("rb") as fh:
+            fh.read(1)
+        return _wait_for_inotify_read(fd, time.monotonic() + _INOTIFY_PROBE_WAIT)
+    except OSError as exc:
+        log.warning("could not probe inotify read tracking in %s: %s", dir_path, exc)
+        return False
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError as exc:
+                log.debug("could not close inotify probe fd %d: %s", fd, exc)
+        try:
+            probe.unlink(missing_ok=True)
+        except OSError as exc:
+            log.warning("could not remove the inotify probe %s: %s", probe, exc)
 
 
 def _restamp_slot(filename: str, slot: int) -> Optional[str]:
@@ -965,16 +1104,18 @@ class Dolphin(Emulator):
     render window is activated, `SAVE_KEY` is sent through XTEST, and the state
     directory is polled until the file settles, since the hotkey gives no
     acknowledgement. A hotkey load is confirmed the other way round, off the
-    access time of the state Dolphin has to read to deserialize it, or off the
-    undo buffer it rewrites on every load where the mount records no access
-    times.
+    access time of the state Dolphin has to read to deserialize it, or via
+    Linux `inotify` (`IN_OPEN` / `IN_ACCESS`) on `noatime` mounts where access
+    times do not move, falling back to a bounded `LOAD_SETTLE` wait
+    (`unconfirmed`) when neither channel can observe reads.
 
     Save data rides the save archive: `GC` holds the memory cards as loose
     `.gci` files, `Wii` the NAND, so nothing here needs the whole-card
     routes. A state is named for the game id, so pushed names are restamped
     into the broker's slot, the working slot is cleared before a boot, and
-    Dolphin's undo-load buffer is dropped on exit so the archive does not
-    carry a second full-size copy of a state RomM already stores.
+    Dolphin's undo-save buffer (`lastState.sav`, written when a save overwrites
+    a slot) is dropped on exit so the archive does not carry a second
+    full-size copy of a state RomM already stores.
 
     Declared imports take GameCube GCIs, Wii NAND title saves and one
     state; see `import_spec`.
@@ -1339,8 +1480,13 @@ class Dolphin(Emulator):
                 "resume: the working slot holds no state for %s, no load sent", rom_path.name
             )
             return
-        ok = self.load_state(STATE_SLOT)
-        log.info("resume: deferred load %s", "delivered" if ok else "failed")
+        status = self.load_state_status(STATE_SLOT)
+        if status == "loaded":
+            log.info("resume: deferred load delivered")
+        elif status == "unconfirmed":
+            log.warning("resume: deferred load unconfirmed")
+        else:
+            log.warning("resume: deferred load failed")
 
     def save_state(self, slot: int) -> bool:
         """Save a state into the broker's slot over the hotkey and wait for it to land.
@@ -1362,60 +1508,103 @@ class Dolphin(Emulator):
         pid = self._proc.pid if self._proc is not None else None
         return _wait_for_state_write(before, time.monotonic() + STATE_WAIT, pid)
 
-    def load_state(self, slot: int) -> bool:
-        """Load the broker's slot over the hotkey and confirm Dolphin read the state back.
+    def load_state_status(self, slot: int) -> str:
+        """Load the broker's slot over the hotkey and report whether the load was confirmed.
 
-        The hotkey is silent on an empty slot, so an absent file has to be
-        caught here or the caller reads a no-op as success. A hotkey that was
-        sent is no proof either: Dolphin drops one that lands before the core
-        is running and says nothing about it, so the state's access time is
-        backdated first and the load only counts once a read has moved it.
-        Where that read leaves no trace, on a `noatime` mount or when the
-        marker could not be stamped, the undo buffer Dolphin rewrites as part
-        of a load is what confirms it; an unconfirmable load is reported as a
-        failure rather than taken on trust, since the caller would otherwise
-        hand the player a session still sitting where it was.
-        The deserialize the load starts is unobservable, and `LOAD_SETTLE`
-        covers it rather than handing the caller a session mid-restore.
+        The hotkey is silent on an empty slot, so an absent file is caught here
+        first. On a mount that tracks access times, the state's atime is
+        backdated and polled until Dolphin reads it. On a `noatime` mount (or
+        when `utime` cannot stamp the file), Linux `inotify` (`IN_OPEN` /
+        `IN_ACCESS`) is probed and used to confirm the read instead. When
+        neither mechanism can observe reads on `STATE_DIR`, the hotkey is still
+        sent and waited on only for `LOAD_SETTLE` (never `LOAD_WAIT`), returning
+        `"unconfirmed"` so the session lock is not held for 20 s.
 
         Args:
             slot: The slot RomM requested; the broker's `STATE_SLOT` is what gets loaded.
 
         Returns:
-            True once the load has been confirmed and settled, False when the slot is empty,
-            the hotkey could not be sent, or nothing confirmed the load within `LOAD_WAIT`.
+            `"loaded"` once the read has been confirmed and settled,
+            `"unconfirmed"` when the hotkey was sent without an observable read
+            channel, or `"failed"` when the slot is empty, the hotkey could not
+            be sent, or a working confirmation channel timed out.
         """
         state = self.state_path()
         if state is None:
             log.warning("load state: slot %d holds no state file", STATE_SLOT)
-            return False
-        undo_before = _undo_buffer_stamp()
+            return "failed"
+
         marker = _backdate_atime(state) if _atime_tracked(STATE_DIR) else None
-        if not self._send_key(LOAD_KEY):
-            log.warning("load state: could not send the load hotkey for %s", state.name)
-            return False
-        deadline = time.monotonic() + LOAD_WAIT
-        if marker is None:
-            if not _wait_for_undo_write(undo_before, deadline):
-                log.warning(
-                    "load state: %s could not be confirmed, no access time moved under %s "
-                    "and the undo buffer was not rewritten within %.1fs",
-                    state.name,
-                    STATE_DIR,
-                    LOAD_WAIT,
-                )
-                return False
-            confirmed_by = "the undo buffer"
-        else:
+        if marker is not None:
+            if not self._send_key(LOAD_KEY):
+                log.warning("load state: could not send the load hotkey for %s", state.name)
+                return "failed"
+            deadline = time.monotonic() + LOAD_WAIT
             if not _wait_for_state_read(state, marker, deadline):
                 log.warning(
                     "load state: dolphin never read %s back within %.1fs", state.name, LOAD_WAIT
                 )
-                return False
-            confirmed_by = "its access time"
+                return "failed"
+            time.sleep(LOAD_SETTLE)
+            log.info("load state: %s confirmed by its access time and settled", state.name)
+            return "loaded"
+
+        if _inotify_tracked(STATE_DIR):
+            fd = _inotify_watch_open(state)
+            if fd is not None:
+                try:
+                    if not self._send_key(LOAD_KEY):
+                        log.warning("load state: could not send the load hotkey for %s", state.name)
+                        return "failed"
+                    deadline = time.monotonic() + LOAD_WAIT
+                    if not _wait_for_inotify_read(fd, deadline):
+                        log.warning(
+                            "load state: dolphin never read %s back within %.1fs (inotify)",
+                            state.name,
+                            LOAD_WAIT,
+                        )
+                        return "failed"
+                finally:
+                    try:
+                        os.close(fd)
+                    except OSError as exc:
+                        log.debug("could not close inotify fd %d: %s", fd, exc)
+                time.sleep(LOAD_SETTLE)
+                log.info("load state: %s confirmed by inotify and settled", state.name)
+                return "loaded"
+            if not state.exists():
+                log.warning(
+                    "load state: %s disappeared before inotify watch could be armed", state.name
+                )
+                return "failed"
+
+        if not self._send_key(LOAD_KEY):
+            log.warning("load state: could not send the load hotkey for %s", state.name)
+            return "failed"
         time.sleep(LOAD_SETTLE)
-        log.info("load state: %s confirmed by %s and settled", state.name, confirmed_by)
-        return True
+        log.warning(
+            "load state: read confirmation is unavailable on %s (neither atime nor inotify "
+            "observed reads); hotkey sent for %s and waited %.1fs settle",
+            STATE_DIR,
+            state.name,
+            LOAD_SETTLE,
+        )
+        return "unconfirmed"
+
+    def load_state(self, slot: int) -> bool:
+        """Load the broker's slot over the hotkey.
+
+        Delegates to `load_state_status`, returning True for both `"loaded"`
+        and `"unconfirmed"` and False for `"failed"`.
+
+        Args:
+            slot: The slot RomM requested; the broker's `STATE_SLOT` is what gets loaded.
+
+        Returns:
+            True when `load_state_status` returns `"loaded"` or `"unconfirmed"`,
+            False when it returns `"failed"`.
+        """
+        return self.load_state_status(slot) != "failed"
 
     def state_path(self) -> Optional[Path]:
         """Return the newest state file in the broker's slot, or None when it holds nothing."""
@@ -1596,12 +1785,12 @@ class Dolphin(Emulator):
         return imports.IdentitySource("gc_wii_disc", rom_reader=_rom_game_id)
 
     def _drop_undo_buffer(self) -> None:
-        """Delete the undo-load-state buffer before the save archive is built.
+        """Delete the undo-save-state buffer before the save archive is built.
 
-        Dolphin rewrites this on every state load, so it lands in the dump as a
-        second full-size copy of a state RomM is already storing, for the sake
-        of an undo hotkey a streaming session has no way to press. A failure
-        to remove it is logged, not raised.
+        Dolphin writes `lastState.sav` when a save overwrites a slot, so it can
+        land in the dump as a second full-size copy of a state RomM is already
+        storing, for the sake of an undo hotkey a streaming session has no way
+        to press. A failure to remove it is logged, not raised.
         """
         undo = STATE_DIR / _UNDO_BUFFER_NAME
         try:
