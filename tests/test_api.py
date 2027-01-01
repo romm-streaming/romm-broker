@@ -843,6 +843,53 @@ def test_a_state_load_answers_with_the_same_working_slot(
     assert body == {"status": "loaded", "slot": 3, "loaded": True}
 
 
+def test_a_state_load_unconfirmed_returns_loaded_true_and_releases_session_lock(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An unconfirmed load reports loaded=True, logs a warning, and releases _SESSION_LOCK."""
+    _activate(client, broker_dirs)
+    monkeypatch.setattr(fake_emulator[0], "load_state_status", lambda slot: "unconfirmed")
+
+    with caplog.at_level(logging.WARNING, logger=api.log.name):
+        load_resp = client.post(f"{API}/session/load-state", json={"slot": 1})
+    save_resp = client.post(f"{API}/session/save-state", json={"slot": 1})
+
+    assert load_resp.status_code == 200
+    assert load_resp.json() == {"status": "unconfirmed", "slot": 3, "loaded": True}
+    assert any(
+        record.levelno == logging.WARNING and "unconfirmed" in record.getMessage()
+        for record in caplog.records
+    )
+    assert save_resp.status_code == 200
+    assert save_resp.json() == {"status": "saved", "slot": 3, "saved": True}
+
+
+def test_a_state_load_failure_delegates_through_default_load_state_status(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Emulators that only override load_state report failed through load_state_status."""
+    _activate(client, broker_dirs)
+    monkeypatch.setattr(fake_emulator[0], "load_state", lambda slot: False)
+
+    with caplog.at_level(logging.ERROR, logger=api.log.name):
+        resp = client.post(f"{API}/session/load-state", json={"slot": 1})
+
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "failed", "slot": 3, "loaded": False}
+    assert any(
+        record.levelno == logging.ERROR and "failed" in record.getMessage()
+        for record in caplog.records
+    )
+
+
 def test_a_state_route_with_no_session_is_a_conflict(client: TestClient) -> None:
     """A state route with no session is a conflict."""
     assert client.post(f"{API}/session/save-state", json={"slot": 1}).status_code == 409

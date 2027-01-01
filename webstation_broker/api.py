@@ -2579,7 +2579,9 @@ async def load_state(body: StateIn) -> dict[str, Any]:
         body: The requested slot.
 
     Returns:
-        A dict with `status` (`loaded` or `failed`), the `slot` used and a `loaded` flag.
+        A dict with `status` (`loaded`, `unconfirmed`, or `failed`), the `slot`
+        used and a `loaded` flag (`True` for `loaded` and `unconfirmed`, `False`
+        for `failed`).
 
     Raises:
         HTTPException: 403 on a bad secret; 409 when no session is active, the
@@ -2588,14 +2590,17 @@ async def load_state(body: StateIn) -> dict[str, Any]:
     """
     with _session_operation("load-state"):
         emulator = _state_emulator()
-        loaded = await anyio.to_thread.run_sync(emulator.load_state, body.slot)
+        status = await anyio.to_thread.run_sync(emulator.load_state_status, body.slot)
         slot = emulator.state_slot
-    if loaded:
+    loaded = status != "failed"
+    if status == "loaded":
         log.info("load state slot %d: ok", slot)
+    elif status == "unconfirmed":
+        log.warning("load state slot %d: unconfirmed", slot)
     else:
         log.error("load state slot %d: failed", slot)
     return {
-        "status": "loaded" if loaded else "failed",
+        "status": status,
         "slot": slot,
         "loaded": loaded,
     }

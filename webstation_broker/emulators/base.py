@@ -1651,6 +1651,27 @@ class Emulator:
         """
         raise NotImplementedError
 
+    def load_state_status(self, slot: int) -> str:
+        """Load `slot` into the running game and report whether the load was confirmed.
+
+        Only called when `supports_states`. Returns `"loaded"` when the load
+        was confirmed, `"unconfirmed"` when the load was sent without an
+        observable read-confirmation channel on the mount, or `"failed"` when
+        the slot is empty, dispatch failed, or a working confirmation channel
+        timed out.
+
+        The default delegates to `load_state`, mapping True to `"loaded"` and
+        False to `"failed"`.
+
+        Args:
+            slot: The slot RomM asked for; implementations may resolve it to
+                `state_slot`.
+
+        Returns:
+            `"loaded"`, `"unconfirmed"`, or `"failed"`.
+        """
+        return "loaded" if self.load_state(slot) else "failed"
+
     def state_path(self) -> Optional[Path]:
         """The file the working slot holds right now, or None if it is empty.
 
