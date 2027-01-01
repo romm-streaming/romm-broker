@@ -7919,10 +7919,10 @@ class TestRetroAchievementsLogin:
 
 
 @pytest.mark.parametrize("name", sorted(REGISTRY))
-def test_only_retroarch_has_retroachievements_hooks(name: str) -> None:
-    """AC6: every other emulator keeps the no-op default, so it launches unchanged with or without a login."""
+def test_only_ra_emulators_have_retroachievements_hooks(name: str) -> None:
+    """AC6: every emulator without RA support yet keeps the no-op default, launching as before."""
     cls = REGISTRY[name]
     overridden = cls.apply_ra_login is not base.Emulator.apply_ra_login or (
         cls.clear_ra_login.__func__ is not base.Emulator.clear_ra_login.__func__
     )
-    assert overridden == (name == "retroarch")
+    assert overridden == (name in ("duckstation", "retroarch"))

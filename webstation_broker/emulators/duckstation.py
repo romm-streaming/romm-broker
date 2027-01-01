@@ -32,13 +32,21 @@ import os
 import re
 import shutil
 import stat
+import time
 from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
 from typing import Any, Optional, Union
 
 from .. import firmware, imports
-from . import rom_cache
-from .base import Emulator, base_launch_env, disc_number
+from . import ra_crypto, rom_cache
+from .base import (
+    Emulator,
+    RetroAchievementsLogin,
+    base_launch_env,
+    disc_number,
+    remove_stale_temp,
+    set_ini_keys,
+)
 
 log = logging.getLogger(__name__)
 
@@ -82,6 +90,28 @@ exports the root this resolved to instead.
 """
 INI_PATH = DATA_DIR / "settings.ini"
 """The settings.ini the broker patches before every launch."""
+RA_SECTION = "Cheevos"
+"""DuckStation's `settings.ini` section for RetroAchievements settings."""
+RA_FORCE_ENABLED = True
+"""Switch `[Cheevos] Enabled = true` when a login is pinned (HOM-1864 card).
+
+Without a login, `Enabled` is left as the file has it.
+"""
+RA_PIN_HARDCORE: Optional[bool] = False
+"""Hardcore mode (`ChallengeMode`) pinned while a login is pinned, or None to leave it alone.
+
+Hardcore blocks save states, which breaks broker resume; pinned off until the
+hardcore follow-up adds a per-user choice (HOM-1864 card).
+"""
+_RA_SCRUB_KEYS: dict[str, Optional[str]] = {
+    "Username": None,
+    "Token": None,
+    "LoginTimestamp": None,
+    "AvatarURL": None,
+}
+"""Keys removed from `[Cheevos]` on teardown, matching DuckStation's `ClearLoginSettings`."""
+_RA_FORBIDDEN_TOKEN_CHARS = ("\r", "\n", "\x00")
+"""Control characters refused in a token before encrypting (defence in depth behind `RA_CREDENTIAL_RE`)."""
 SSTATE_DIR = DATA_DIR / "savestates"
 """Directory DuckStation writes `<serial>_resume.sav` into on shutdown."""
 MEMCARD_DIR = DATA_DIR / "memcards"
@@ -247,6 +277,68 @@ def _patch_ini() -> None:
         raise RuntimeError(
             f"could not apply broker settings to {INI_PATH}: {exc}"
         ) from exc
+
+
+def _blank_ra_login() -> bool:
+    """Remove RetroAchievements login keys from `INI_PATH`, keeping every other key and line.
+
+    Deletes `Username`, `Token`, `LoginTimestamp` and `AvatarURL` from
+    `[Cheevos]` and cleans up any leftover broker temp files beside `INI_PATH`.
+    A missing file, or one that holds none of those keys, is left untouched.
+    Never raises: failures are logged with the path only, never a credential.
+
+    Returns:
+        False when removing keys failed, True otherwise.
+    """
+    remove_stale_temp(INI_PATH)
+    try:
+        changed = set_ini_keys(INI_PATH, RA_SECTION, _RA_SCRUB_KEYS, 0o600)
+    except (OSError, ValueError) as exc:
+        log.warning("ra login: could not clear %s: %s", INI_PATH, exc)
+        return False
+    if changed:
+        log.info("ra login: cleared the pinned login from %s", INI_PATH)
+    return True
+
+
+def _pin_ra_login(login: Optional[RetroAchievementsLogin]) -> None:
+    """Write `login` into `INI_PATH` `[Cheevos]` at 0600, or ensure no login remains there.
+
+    Encrypts the Connect token with `ra_crypto.encrypt_duckstation_token` so
+    DuckStation's `DecryptLoginToken()` accepts it on startup, writes
+    `Username`, `Token` and `LoginTimestamp` (epoch seconds), clears any stale
+    `AvatarURL`, and applies `RA_FORCE_ENABLED` / `RA_PIN_HARDCORE`. When
+    `login` is None, removes any leftover login keys without touching `Enabled`
+    or `ChallengeMode`.
+
+    Args:
+        login: The login to pin, or None for no login.
+
+    Raises:
+        ValueError: When `login.username` or `login.token` contains a forbidden
+            control character (never echoed in the exception text).
+        OSError: When writing the pin or clearing a leftover login fails.
+    """
+    if login is None:
+        if not _blank_ra_login():
+            raise OSError(f"could not clear the RetroAchievements login in {INI_PATH}")
+        return
+    if any(ch in login.token for ch in _RA_FORBIDDEN_TOKEN_CHARS):
+        raise ValueError("retroachievements token contains a forbidden control character")
+    remove_stale_temp(INI_PATH)
+    encrypted = ra_crypto.encrypt_duckstation_token(login.token, login.username)
+    updates: dict[str, Optional[str]] = {
+        "Username": login.username,
+        "Token": encrypted,
+        "LoginTimestamp": str(int(time.time())),
+        "AvatarURL": None,
+    }
+    if RA_FORCE_ENABLED:
+        updates["Enabled"] = "true"
+    if RA_PIN_HARDCORE is not None:
+        updates["ChallengeMode"] = "true" if RA_PIN_HARDCORE else "false"
+    set_ini_keys(INI_PATH, RA_SECTION, updates, 0o600)
+    log.info("ra login: pinned a login in %s", INI_PATH)
 
 
 def _bios_dir() -> Path:
@@ -756,6 +848,8 @@ class Duckstation(Emulator):
         super().__init__()
         self._rom_path: Optional[Path] = None
         self._exit_state: Optional[Path] = None
+        self._ra_login: Optional[RetroAchievementsLogin] = None
+        """The login `apply_ra_login` handed over, held only until `launch` writes it to `INI_PATH`."""
 
     def save_file_kind(self, rel: str) -> str:
         """Classify an archive member for the manifest.
@@ -999,11 +1093,22 @@ class Duckstation(Emulator):
                 applied, which would cost the session its exit save state,
                 or when an older archive's memory card cannot be carried
                 over, which would boot the session on a blank card.
+            OSError: When the RetroAchievements login cannot be pinned or a
+                leftover login cannot be cleared before spawn.
+            ValueError: When a held RetroAchievements login fails defence-in-depth
+                validation.
         """
         self.stop()
         self._exit_state = None
+        # Drop the held credential at once so the instance never retains it past launch.
+        login, self._ra_login = self._ra_login, None
+        # Scrub any leftover login before `_patch_ini()` rewrites `settings.ini`
+        # through its `.tmp` file so a stale token is never copied at default umask.
+        if not _blank_ra_login():
+            raise OSError(f"could not clear the RetroAchievements login in {INI_PATH}")
         _patch_ini()
         _migrate_memory_card()
+        _pin_ra_login(login)
 
         cmd = [os.environ.get("DUCKSTATION_BIN", "/usr/bin/duckstation-qt"), "-batch", "-fullscreen"]
         state = _resume_state_for(rom_path) if resume_slot is not None else None
@@ -1099,6 +1204,25 @@ class Duckstation(Emulator):
                         state_file = {"path": str(p), "size": st.st_size, "mtime": st.st_mtime}
                         self._exit_state = p
         return {"state_saved": saved, "state_slot": slot, "state_file": state_file}
+
+    def apply_ra_login(self, login: Optional[RetroAchievementsLogin]) -> None:
+        """Hold the player's RetroAchievements login for `launch` to pin in `INI_PATH`.
+
+        Args:
+            login: The controlling player's login, or None to pin no login.
+        """
+        self._ra_login = login
+
+    @classmethod
+    def clear_ra_login(cls) -> None:
+        """Remove RetroAchievements login keys from `INI_PATH`; see `_blank_ra_login`.
+
+        DuckStation stores its RetroAchievements credentials in `settings.ini`
+        `[Cheevos]` (`Username`, encrypted `Token`, `LoginTimestamp`,
+        `AvatarURL`) and rewrites the file on in-emulator login, so removing
+        those keys after the process is dead leaves no credential on disk.
+        """
+        _blank_ra_login()
 
     def state_path(self) -> Optional[Path]:
         """Return the resume state the last saving exit confirmed, or None.
