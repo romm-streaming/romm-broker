@@ -513,10 +513,45 @@ RUN --mount=type=secret,id=github_token --mount=type=bind,source=docker/scripts/
     /usr/bin/chromium \
     /usr/bin/chromium-browser && \
   echo "**** install pcsx2 ****" && \
+  # Temporary noble fallback for pcsx2-patches: remove once
+  # ppa:pcsx2-team/pcsx2-daily publishes pcsx2-patches for Ubuntu 26.04 (resolute).
   add-apt-repository ppa:pcsx2-team/pcsx2-daily && \
   apt-get update && \
-  apt-get install --no-install-recommends -y \
-    pcsx2 && \
+  if ! command -v setcap >/dev/null 2>&1; then \
+    DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends -y libcap2-bin; \
+  fi && \
+  if apt-cache show pcsx2-patches 2>/dev/null | grep -q '^Filename:'; then \
+    DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends -y pcsx2-stable; \
+  else \
+    PCSX2_PPA_BASE="https://ppa.launchpadcontent.net/pcsx2-team/pcsx2-daily/ubuntu" && \
+    PCSX2_ARCH="$(dpkg --print-architecture)" && \
+    PCSX2_PATCHES_META="$(curl -fsSL "${PCSX2_PPA_BASE}/dists/noble/main/binary-${PCSX2_ARCH}/Packages.gz" \
+      | python3 -c 'import gzip, sys; data = gzip.decompress(sys.stdin.buffer.read()).decode("utf-8"); stanzas = [s for s in data.strip().split("\n\n") if any(line == "Package: pcsx2-patches" for line in s.splitlines())]; fields = dict(line.split(": ", 1) for line in stanzas[-1].splitlines() if ": " in line) if stanzas else {}; fn, sha = fields.get("Filename", ""), fields.get("SHA256", ""); assert fn.startswith("pool/") and fn.endswith(".deb") and ".." not in fn and not any(c.isspace() for c in fn), f"bad pcsx2-patches Filename: {fn!r}"; assert len(sha) == 64 and all(c in "0123456789abcdef" for c in sha.lower()), f"bad pcsx2-patches SHA256: {sha!r}"; print(f"{sha} {fn}")')" && \
+    PCSX2_PATCHES_SHA256="${PCSX2_PATCHES_META%% *}" && \
+    PCSX2_PATCHES_FILE="${PCSX2_PATCHES_META#* }" && \
+    curl -fsSL -o /tmp/pcsx2-patches.deb "${PCSX2_PPA_BASE}/${PCSX2_PATCHES_FILE}" && \
+    printf '%s  /tmp/pcsx2-patches.deb\n' "${PCSX2_PATCHES_SHA256}" | sha256sum -c - && \
+    DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends -y \
+      /tmp/pcsx2-patches.deb \
+      pcsx2-stable && \
+    rm -f /tmp/pcsx2-patches.deb; \
+  fi && \
+  if [ -n "$(getcap /usr/bin/pcsx2-qt)" ]; then \
+    setcap -r /usr/bin/pcsx2-qt; \
+  fi && \
+  printf '%s\n' \
+    'import errno, os, sys' \
+    'try:' \
+    '    os.getxattr("/usr/bin/pcsx2-qt", "security.capability")' \
+    'except OSError as exc:' \
+    '    if exc.errno == errno.ENODATA:' \
+    '        sys.exit(0)' \
+    '    raise' \
+    'sys.exit("security.capability xattr still present on /usr/bin/pcsx2-qt")' \
+    | python3 - && \
+  test -x /usr/bin/pcsx2-qt && \
+  test ! -e /usr/games/pcsx2-qt && \
+  test -f /usr/share/PCSX2/resources/patches.zip && \
   echo "**** install ppsspp ****" && \
   add-apt-repository ppa:xuzhen666/ppsspp && \
   apt-get update && \
