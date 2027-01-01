@@ -1,14 +1,13 @@
-// Per-player gamepad button remap. Pure helpers plus a hook that sits in front
-// of `navigator.getGamepads` inside the stream frame, so Selkies reads the
+// Per-player gamepad button remap. Pure helpers plus a transform on the shared
+// gamepad hook (gamepadHook.js) of the stream frame, so Selkies reads the
 // remapped pads. No DOM access here; tests run with `npm test` in frontend/.
+
+import { installGamepadHook, addTransform } from './gamepadHook.js';
 
 /** Remappable standard-layout button indices (D-pad 12-15 and Guide 16 pass through). */
 export const BUTTONS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
 
 export const STORAGE_PREFIX = 'gamepadRemap_';
-
-/** Marks a navigator that already carries the hook. */
-export const INSTALLED = Symbol.for('romm.gamepadRemap');
 
 /** How long a changed button is reported released, in ms and in polls. */
 export const RELEASE_MS = 50;
@@ -135,63 +134,22 @@ export const createController = (now = Date.now) => {
     };
 };
 
-const padKey = (pad) => `${pad.id}|${pad.index}`;
-
 /**
- * Puts one accessor on `win.navigator.getGamepads`. Wrappers installed later by
- * plain assignment (the touch pad, a keyboard pad) become the inner function
- * instead of replacing ours, and a wrapper that captured ours as its "original"
- * reaches the native pads rather than looping back.
+ * Registers the remap on the shared gamepad hook of a window. Only physical
+ * pads are remapped; the touch and keyboard pads pass through.
  * @param {Window} win The stream frame's window.
  * @param {Object} controller From `createController`.
  * @returns {?{raw: function(): Array}} Handle with a raw pad reader, or null on failure.
  */
 export const installRemap = (win, controller) => {
-    try {
-        const nav = win.navigator;
-        if (nav[INSTALLED]) return nav[INSTALLED];
-        const native = win.Navigator && win.Navigator.prototype && win.Navigator.prototype.getGamepads;
-        if (typeof native !== 'function') return null;
-        const raw = () => Array.from(native.call(nav) || []);
-
-        const existing = Object.getOwnPropertyDescriptor(nav, 'getGamepads');
-        let inner = existing && typeof existing.value === 'function' ? existing.value : null;
-        let inside = false;
-        let warned = false;
-
-        const outer = function getGamepads() {
-            if (inside) return native.call(nav);
-            inside = true;
-            try {
-                const base = Array.from((inner ? inner.call(nav) : native.call(nav)) || []);
-                try {
-                    const { map, releaseSet } = controller.frame();
-                    const nativePads = inner ? raw() : base;
-                    const keys = new Set(nativePads.filter(Boolean).map(padKey));
-                    return base.map(pad => (pad && keys.has(padKey(pad)) ? remapPad(pad, map, releaseSet) : pad));
-                } catch (err) {
-                    if (!warned) console.warn('[Remap] Leaving pads unmapped:', err);
-                    warned = true;
-                    return base;
-                }
-            } finally {
-                inside = false;
-            }
-        };
-
-        Object.defineProperty(nav, 'getGamepads', {
-            configurable: true,
-            enumerable: false,
-            get: () => outer,
-            set: (fn) => {
-                if (typeof fn === 'function' && fn !== outer) inner = fn;
-            },
+    const hook = installGamepadHook(win);
+    if (!hook) return null;
+    if (!hook.remap) {
+        addTransform(win, (pads, ctx) => {
+            const { map, releaseSet } = controller.frame();
+            return pads.map(pad => (ctx.isPhysical(pad) ? remapPad(pad, map, releaseSet) : pad));
         });
-        const handle = { raw };
-        Object.defineProperty(nav, INSTALLED, { value: handle, configurable: true });
-        return handle;
-    } catch (err) {
-        console.warn('[Remap] Could not install the gamepad hook:', err);
-        return null;
+        hook.remap = { raw: hook.raw };
     }
+    return hook.remap;
 };

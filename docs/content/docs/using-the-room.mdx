@@ -123,12 +123,53 @@ The remap happens in your browser before the stream sees your controller, so
 it takes effect at once with no restart, and it touches nothing on the host.
 It only changes your own controllers, and each player can use a different
 mapping. Because it comes first, hotkey combos such as L3 + R3 follow your
-remap. The D-pad, the Guide button, sticks and the on-screen touch gamepad
-are not remapped, and controllers with a non-standard layout show a note
-instead.
+remap. The D-pad, the Guide button, sticks, the on-screen touch gamepad and
+the keyboard pad are not remapped, and controllers with a non-standard layout
+show a note instead.
 
 The mapping is kept for the current session and survives a stream reload. A
 new session starts at Default.
+
+### Play with your keyboard
+
+If you have no gamepad, your keyboard can act as one. Click the keyboard
+button in the stream controls, or press **Ctrl+Alt+K**, to switch it on. It
+is off until you do, and the room remembers your choice in this browser.
+(The shortcut is ignored while you type in a text field, since on some layouts
+it is AltGr+K; the button always works.)
+
+While it is on, these keys drive a virtual gamepad that only you control:
+
+| Keys | Gamepad |
+| --- | --- |
+| W A S D | Left stick and D-pad |
+| Arrow keys | Right stick |
+| J | Bottom button (Xbox A, Nintendo B) |
+| K | Right button (Xbox B, Nintendo A) |
+| U | Left button (Xbox X, Nintendo Y) |
+| I | Top button (Xbox Y, Nintendo X) |
+| Q / E | Left / right trigger |
+| F / R | Left / right bumper |
+| Enter | Start |
+| Backspace | Back |
+| H | Guide |
+| Z / X | Left / right stick click |
+| Numpad 8 / 2 / 4 / 6 | D-pad up / down / left / right |
+
+Things to know:
+
+- The keyboard pad needs a gamepad slot, like a physical gamepad. If you hold
+  none, the button turns amber and nothing reaches the game.
+- Your physical gamepads keep working and keep the first slots; the keyboard
+  pad comes last.
+- W A S D press the left stick and the D-pad together. In a game where the two
+  do different things (say the D-pad opens a menu), both happen, and there is
+  no way to rebind the keys.
+- Typing in chat or any text field does not move the pad.
+- Mapped keys stop reaching the game as keyboard keys while it is on. Other
+  keys, such as F5 and Tab, behave as usual.
+- Switching it off, switching tabs or clicking away from the window releases
+  every key, so nothing stays held down.
 
 ### Emulator menu
 

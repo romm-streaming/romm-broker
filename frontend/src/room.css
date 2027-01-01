@@ -230,6 +230,15 @@ body {
   }
 }
 
+#keyboard-pad-btn.active {
+  background: var(--button-hover-bg);
+  box-shadow: inset 0 0 0 2px currentColor;
+}
+
+#keyboard-pad-btn.no-slot {
+  color: #f0b429;
+}
+
 #touch-opacity-popover {
   position: fixed;
   z-index: 1000;
