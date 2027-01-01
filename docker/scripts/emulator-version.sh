@@ -23,12 +23,10 @@ case "${1:?emulator name}" in
     curl -fsSL 'https://git.eden-emu.dev/api/v1/repos/eden-emu/eden/releases/latest' | jq -er '.tag_name'
     ;;
   duckstation)
-    # Stable releases are tagged v0.1-<build>. The "latest" and "preview"
-    # releases are rolling names, and their AppImage is what made every PSX
-    # session hang (#210): an image rebuilt without changing a line picked up a
-    # build that cannot start unpacked. Pin a numbered tag instead.
-    "${here}/gh-api.sh" "repos/stenzek/duckstation/tags?per_page=100" \
-      | jq -er '[.[].name | select(test("^v0\\.1-[0-9]+$"))] | max_by(split("-")[1] | tonumber)'
+    # Pinned to the last upstream tag with zero PolyForm-Strict-1.0.0 source
+    # files (commit 2c79bd36a705). Newer tags link PolyForm-Strict-1.0.0 files
+    # into duckstation-qt, which prohibits binary redistribution.
+    echo "v0.1-12870"
     ;;
   lichii)
     # Downloaded, not compiled; lichii-release.sh holds the release guards.

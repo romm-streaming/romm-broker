@@ -72,13 +72,25 @@ SAVE_DIR = MLC_DIR / "usr" / "save"
 CEMU_LOG_PATH = Path(os.environ.get("CEMU_LOG_PATH", "/config/cemu.log"))
 """The emulator log file (env `CEMU_LOG_PATH`, default `/config/cemu.log`)."""
 
-ROM_EXTENSIONS = (".wua", ".wux", ".wud", ".wuhb", ".iso", ".rpx", ".elf")
-"""Formats Cemu boots directly, best first; a folder holding several candidates picks by this order."""
+ROM_EXTENSIONS = (".wua", ".wux", ".wud", ".wuhb", ".iso", ".rpx", ".elf", ".tmd")
+"""Formats Cemu boots directly, best first; a folder holding several candidates picks by this order.
+
+`.tmd` is the `title.tmd` of a NUS dump, the encrypted format a console
+installs from. Cemu mounts it in place, so only that file name counts, and only
+with the dump's `.app` contents beside it.
+"""
+_NUS_TMD = "title.tmd"
+"""The one `.tmd` a NUS dump boots from."""
+_TMD_RSA2048 = bytes.fromhex("00010004")
+"""The signature type a Wii U title.tmd starts with; it fixes where the title id sits."""
+_TMD_TITLE_ID_OFFSET = 0x18C
+"""Byte offset of the title id in a title.tmd signed with `_TMD_RSA2048`."""
 _ROM_SEARCH_GLOBS = ("*", "*/*", "*/*/*")
 """Glob patterns a ROM folder is searched with.
 
 An extracted dump boots from `<game>/code/<title>.rpx`, two levels down; a
-library folder wrapping one adds a third.
+library folder wrapping one adds a third. A NUS dump's `title.tmd` sits at the
+top of its title folder, often beside update and DLC folders in one game folder.
 """
 
 _HEX8_RE = re.compile(r"^[0-9a-fA-F]{8}$")
@@ -236,12 +248,55 @@ def _pad_uuids() -> list[str]:
     return [f"0_{_sdl_guid(0)}", f"0_{_sdl_guid(_crc16(_PAD_NAME.encode()))}"]
 
 
+def _has_nus_contents(tmd: Path) -> bool:
+    """Whether the `.app` contents of a NUS dump sit beside its title.tmd.
+
+    An extracted dump can hold a title.tmd too, and that one boots nothing.
+
+    Args:
+        tmd: The title.tmd, resolved.
+
+    Returns:
+        True when at least one `.app` file is in the same folder.
+    """
+    try:
+        return any(f.suffix.lower() == ".app" and f.is_file() for f in tmd.parent.iterdir())
+    except OSError as exc:
+        log.debug("cemu: could not list %s: %s", tmd.parent, exc)
+        return False
+
+
+def _tmd_is_addon(path: Path) -> Optional[bool]:
+    """Whether a title.tmd is anything but a base game, read from the title id inside it.
+
+    A NUS game folder often holds its update (`0005000E`) and DLC (`0005000C`)
+    beside the base title (`00050000`), and folder names are not reliable.
+
+    Args:
+        path: The title.tmd to read.
+
+    Returns:
+        False for a base title, True for any other title type, or None when the
+        file cannot be read as a title.tmd, so the caller falls back to names.
+    """
+    try:
+        with path.open("rb") as fh:
+            head = fh.read(_TMD_TITLE_ID_OFFSET + 4)
+    except OSError as exc:
+        log.debug("cemu: could not read %s: %s", path, exc)
+        return None
+    if len(head) < _TMD_TITLE_ID_OFFSET + 4 or head[:4] != _TMD_RSA2048:
+        return None
+    return head[_TMD_TITLE_ID_OFFSET:].hex() != _TITLE_HIGH
+
+
 def _pick_rom_file(candidates: Iterable[Path], base: Path) -> Optional[Path]:
     """Pick the best bootable file among `candidates`.
 
     Hidden files, non-files and anything resolving outside `ROM_ROOT` are
-    skipped. Ranking prefers base games over updates and DLC, then the
-    `ROM_EXTENSIONS` order, then the shallowest path, then the lowercased name.
+    skipped. Ranking prefers base games over updates and DLC (by the title id
+    in a title.tmd, else by name), then the `ROM_EXTENSIONS` order, then the
+    shallowest path, then the lowercased name.
 
     Args:
         candidates: Paths found under `base` by the search globs.
@@ -253,7 +308,7 @@ def _pick_rom_file(candidates: Iterable[Path], base: Path) -> Optional[Path]:
     ranked = []
     for p in candidates:
         ext = p.suffix.lower()
-        if ext not in ROM_EXTENSIONS:
+        if ext not in ROM_EXTENSIONS or (ext == ".tmd" and p.name.lower() != _NUS_TMD):
             continue
         try:
             rel = p.relative_to(base)
@@ -266,6 +321,12 @@ def _pick_rom_file(candidates: Iterable[Path], base: Path) -> Optional[Path]:
         if not real.is_relative_to(ROM_ROOT):
             continue
         is_addon = 1 if ADDON_RE.search(str(rel)) else 0
+        if ext == ".tmd":
+            if not _has_nus_contents(real):
+                continue
+            tmd_addon = _tmd_is_addon(real)
+            if tmd_addon is not None:
+                is_addon = int(tmd_addon)
         ranked.append(
             (is_addon, ROM_EXTENSIONS.index(ext), len(rel.parts), p.name.lower(), real)
         )
