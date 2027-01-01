@@ -351,6 +351,12 @@ a SIGTERM shutdown request at all, so
 the broker allows for tearing down Cemu's process group, not for Cemu to
 shut itself down cleanly.
 
+Cemu boots `.wua`, `.wux`, `.wud`, `.wuhb` and `.iso` files, extracted games
+(their `.rpx`), and NUS dumps: the folder of `.app` files with a `title.tmd`
+and `title.tik` that a console installs from. When a game folder also holds its update or DLC
+as NUS dumps, the base game boots. The update and DLC only apply once you
+install them in Cemu.
+
 A [declared import](/docs/api/imports#what-each-emulator-takes) can bring in
 a Wii U save for the game being launched. It is placed under Cemu's own
 account, in place of the account the save was made under.
