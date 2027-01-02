@@ -24,7 +24,15 @@ from typing import Any, Optional, Union
 
 from .. import imports, memcard
 from . import wii_nand
-from .base import Emulator, base_launch_env, disc_number, xdg_config_dir, xdg_data_dir
+from .base import (
+    Emulator,
+    base_launch_env,
+    disc_number,
+    has_hidden_part,
+    search_rom_folder,
+    xdg_config_dir,
+    xdg_data_dir,
+)
 
 log = logging.getLogger(__name__)
 
@@ -125,7 +133,6 @@ ROM_EXTENSIONS = (".rvz", ".wia", ".gcz", ".iso", ".gcm", ".ciso", ".wbfs", ".wa
 A folder holding several candidates picks the compressed image over the raw
 one beside it.
 """
-_ROM_SEARCH_GLOBS = ("*", "*/*")
 
 _STATE_NAME_RE = re.compile(r"(?P<game>[^/]+)\.s\d{2}", re.ASCII)
 """Matches `<game id>.s01`, the name Dolphin builds for a save state."""
@@ -303,16 +310,14 @@ def _pick_rom_file(candidates: Iterable[Path], base: Path) -> Optional[Path]:
     """
     ranked = []
     for p in candidates:
-        if p.name.startswith("."):
-            continue
         ext = p.suffix.lower()
         if ext not in ROM_EXTENSIONS:
             continue
         try:
-            if not p.is_file():
+            rel = p.relative_to(base)
+            if has_hidden_part(rel) or not p.is_file():
                 continue
             real = p.resolve()
-            rel = p.relative_to(base)
         except (OSError, ValueError) as exc:
             log.debug("skipping rom candidate %s: %s", p, exc)
             continue
@@ -1294,13 +1299,7 @@ class Dolphin(Emulator):
             return path
         if not path.is_dir():
             return None
-        candidates: list[Path] = []
-        for pattern in _ROM_SEARCH_GLOBS:
-            try:
-                candidates.extend(path.glob(pattern))
-            except OSError as exc:
-                log.debug("could not search %s for pattern %s: %s", path, pattern, exc)
-                return None
+        candidates = search_rom_folder(path, logger=log)
         picked = _pick_rom_file(candidates, path)
         if picked is not None:
             log.debug("resolved rom file: %s", picked)

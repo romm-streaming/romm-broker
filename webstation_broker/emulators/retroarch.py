@@ -81,13 +81,18 @@ import httpx
 from .. import firmware, imports, settings
 from . import arcade_cores, extraction_cache, retroarch_cores, rom_cache, wii_nand
 from .base import (
+    ADDON_RE,
     Emulator,
     EmulatorNotInstalledError,
     RetroAchievementsLogin,
     _record_pid,
     base_launch_env,
     disc_number,
+    has_hidden_part,
     raise_spawn_error,
+    remove_stale_temp,
+    search_rom_folder,
+    write_private_file,
     xdg_config_dir,
 )
 from .retroarch_cores import safe_dir_name
@@ -700,8 +705,6 @@ _ROMSET_CORE_PREFIXES = ("fbneo", "fbalpha", "mame", "hbmame", "supermodel")
 """Cores that load parent and BIOS romsets from beside the game, so the ROM cache leaves them be."""
 ARCHIVE_LIST_TIMEOUT = 30.0
 """Seconds `7z l` gets to list a ROM archive for an untested core's extension check."""
-_ROM_SEARCH_GLOBS = ("*", "*/*")
-"""Globs a ROM folder is searched with: its top level and one level of subfolders."""
 MSU1_CACHE_DIR = Path(os.environ.get("RETROARCH_MSU1_CACHE_DIR", str(RA_DATA_DIR / "msu1")))
 """Where zipped MSU-1 games are extracted and booted from (env `RETROARCH_MSU1_CACHE_DIR`).
 
@@ -719,10 +722,6 @@ _MSU1_ROM_EXTS = (".sfc", ".smc")
 """ROM formats an MSU-1 game ships as."""
 _MSU1_TRACK_RE = re.compile(r"-\d+\.pcm", re.IGNORECASE)
 """The part of an MSU-1 audio track's name after the ROM's stem: `-<track>.pcm`."""
-_ADDON_RE = re.compile(
-    r"(?:^|[^a-z0-9])(?:update|upd|dlc|patch)(?:[^a-z0-9]|$)", re.IGNORECASE
-)
-"""Matches paths that look like an update, DLC or patch rather than the game itself."""
 
 
 def _platform_info(platform: Optional[str]) -> Optional[dict[str, Any]]:
@@ -1347,7 +1346,7 @@ def _write_broker_cfg(login: Optional[RetroAchievementsLogin] = None) -> Path:
     if MENU_COMBO and _user_setting("input_menu_toggle_gamepad_combo") in (None, "", "0"):
         cfg += f'input_menu_toggle_gamepad_combo = "{MENU_COMBO}"\n'
     cfg += _ra_credential_lines(login)
-    _write_with_mode(BROKER_CFG, cfg.encode(), 0o600)
+    write_private_file(BROKER_CFG, cfg.encode(), 0o600)
     return BROKER_CFG
 
 
@@ -1371,31 +1370,6 @@ def _ra_credential_lines(login: Optional[RetroAchievementsLogin]) -> str:
     return f'cheevos_username = "{username}"\ncheevos_token = "{token}"\ncheevos_password = ""\n'
 
 
-def _write_with_mode(path: Path, data: bytes, mode: int) -> None:
-    """Replace `path` atomically with `data`, at `mode` from the first byte written.
-
-    `tempfile` creates the temp file owner-only, it is only set to `mode` once
-    complete, and it is removed if anything fails, since it can hold a token.
-
-    Args:
-        path: The file to replace.
-        data: Its new contents.
-        mode: The permission bits it ends with.
-
-    Raises:
-        OSError: When the write or the replace fails.
-    """
-    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False) as fh:
-        tmp = Path(fh.name)
-    try:
-        tmp.write_bytes(data)
-        os.chmod(tmp, mode)
-        os.replace(tmp, path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
-
-
 def _blank_ra_login() -> None:
     """Rewrite `BROKER_CFG` with empty RetroAchievements credentials, if it pins any.
 
@@ -1405,11 +1379,7 @@ def _blank_ra_login() -> None:
     removed too, since it can hold a token. Never raises: a failure is logged
     with the path only, never a value.
     """
-    for tmp in BROKER_CFG.parent.glob(f".{BROKER_CFG.name}.*"):
-        try:
-            tmp.unlink()
-        except OSError as exc:
-            log.warning("ra login: could not remove the leftover %s: %s", tmp, exc)
+    remove_stale_temp(BROKER_CFG)
     try:
         data = BROKER_CFG.read_bytes()
     except FileNotFoundError:
@@ -1425,7 +1395,7 @@ def _blank_ra_login() -> None:
     if blanked == data:
         return
     try:
-        _write_with_mode(BROKER_CFG, blanked, 0o600)
+        write_private_file(BROKER_CFG, blanked, 0o600)
     except OSError as exc:
         log.warning("ra login: could not clear %s: %s", BROKER_CFG, exc)
         return
@@ -2102,8 +2072,8 @@ def _holds_msu1(archive: Path) -> bool:
         archive: A `.zip` or `.7z`.
 
     Returns:
-        True when exactly one ROM, at the top or one folder down as
-        `_ROM_SEARCH_GLOBS` searches, has MSU-1 data beside it; False
+        True when exactly one visible ROM, at the top or one folder down as
+        `base.ROM_SEARCH_GLOBS` searches, has MSU-1 data beside it; False
         otherwise, or when the archive cannot be listed.
     """
     members = [PurePosixPath(m.replace("\\", "/")) for m in _archive_member_names(archive) or []]
@@ -2112,6 +2082,7 @@ def _holds_msu1(archive: Path) -> bool:
         for p in members
         if p.suffix.lower() in _MSU1_ROM_EXTS
         and len(p.parts) <= 2
+        and not has_hidden_part(p)
         and any(q.parent == p.parent and _is_msu1_companion(p.stem, q.name) for q in members)
     ]
     if len(roms) != 1 and any(p.suffix.lower() in (".msu", ".pcm") for p in members):
@@ -2182,8 +2153,7 @@ def _stage_msu1(archive: Path, staged: Path, scratch: Path, emulator: Emulator, 
     extraction_cache.extract_archive(archive, staged, MSU1_EXTRACT_TIMEOUT, owner="retroarch")
     roms = [
         f
-        for pattern in _ROM_SEARCH_GLOBS
-        for f in staged.glob(pattern)
+        for f in search_rom_folder(staged, logger=log)
         if f.suffix.lower() in _MSU1_ROM_EXTS and f.is_file() and _msu1_companions(f)
     ]
     if len(roms) != 1:
@@ -2256,22 +2226,20 @@ def _ranked_rom_files(candidates: Iterable[Path], base: Path, extensions: tuple[
     """
     ranked = []
     for p in candidates:
-        if p.name.startswith("."):
-            continue
         ext = p.suffix.lower()
         if ext not in extensions:
             continue
         try:
-            if not p.is_file():
+            rel = p.relative_to(base)
+            if has_hidden_part(rel) or not p.is_file():
                 continue
             real = p.resolve()
-            rel = p.relative_to(base)
         except (OSError, ValueError) as exc:
             log.debug("retroarch: skipping candidate %s, could not resolve it: %s", p, exc)
             continue
         if not real.is_relative_to(ROM_ROOT):
             continue
-        is_addon = 1 if _ADDON_RE.search(str(rel)) else 0
+        is_addon = 1 if ADDON_RE.search(str(rel)) else 0
         ranked.append(
             (
                 is_addon,
@@ -3392,13 +3360,7 @@ class Retroarch(Emulator):
             return path
         if not path.is_dir():
             return None
-        candidates: list[Path] = []
-        for pattern in _ROM_SEARCH_GLOBS:
-            try:
-                candidates.extend(path.glob(pattern))
-            except OSError as exc:
-                log.debug("retroarch: could not scan rom folder %s for %r: %s", path, pattern, exc)
-                return None
+        candidates = search_rom_folder(path, logger=log)
         picked = _pick_rom_file(candidates, path, info["extensions"])
         if picked is None:
             picked = _pick_folder_archive(candidates, path, info)

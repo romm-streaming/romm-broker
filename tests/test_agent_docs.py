@@ -433,6 +433,14 @@ def test_disclosure_label_agrees() -> None:
     assert f"`CONTRIBUTING.md` # {LABEL}" in read(GUIDE), "AGENTS.md does not point at the rule"
 
 
+def test_single_pr_template() -> None:
+    """Only the uppercase pull request template lives under `.github/`."""
+    matches = [
+        path.name for path in (REPO / ".github").iterdir() if path.name.lower() == "pull_request_template.md"
+    ]
+    assert matches == ["PULL_REQUEST_TEMPLATE.md"]
+
+
 def test_gemini_setting() -> None:
     """If the Gemini settings file is tracked, it points the CLI at AGENTS.md."""
     if not GEMINI.exists():
