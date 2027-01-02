@@ -5,8 +5,11 @@ naming contract, the undo buffer, finding the render window, and confirming
 a hotkey load off the access time of the state Dolphin reads back.
 """
 
+import errno
 import io
+import logging
 import os
+import struct
 import time
 import zipfile
 from pathlib import Path, PurePosixPath
@@ -598,7 +601,9 @@ def _loadable(
     state_dir: Path,
     reads: bool,
     tracked: bool = True,
+    inotify: bool = False,
     writes_undo: bool = False,
+    opens_state: bool = False,
 ) -> dolphin.Dolphin:
     """Build an emulator whose load hotkey optionally reads the state back.
 
@@ -607,7 +612,9 @@ def _loadable(
         state_dir: The state directory holding the working slot.
         reads: Whether the hotkey moves the state's access time, as a real load would.
         tracked: What the access-time probe reports for the state directory.
-        writes_undo: Whether the hotkey rewrites the undo buffer, as a real load would.
+        inotify: Whether inotify read tracking is enabled (True uses real inotify, False disables it).
+        writes_undo: Whether the hotkey writes `lastState.sav` (must never confirm a load).
+        opens_state: Whether the hotkey actually opens and reads the state file (triggers inotify).
 
     Returns:
         The emulator, with a state already in the working slot.
@@ -616,14 +623,18 @@ def _loadable(
     monkeypatch.setattr(dolphin, "LOAD_WAIT", 0.5)
     monkeypatch.setattr(dolphin, "LOAD_SETTLE", 0.0)
     monkeypatch.setattr(dolphin, "_atime_tracked", lambda d: tracked)
+    if not inotify:
+        monkeypatch.setattr(dolphin, "_inotify_tracked", lambda d: False)
     state = _touch(state_dir / "GXCE01.s01", mtime=5000)
     emu = dolphin.Dolphin()
 
     def fake_send(key: str) -> bool:
-        """Send the load hotkey, reading the state back when the emulator would."""
+        """Send the load hotkey, simulating the configured filesystem effects."""
         assert key == dolphin.LOAD_KEY
         if reads:
             os.utime(state, (time.time(), 5000))
+        if opens_state:
+            state.read_bytes()
         if writes_undo:
             (state_dir / dolphin._UNDO_BUFFER_NAME).write_bytes(b"undo state")
         return True
@@ -635,9 +646,10 @@ def _loadable(
 def test_load_state_waits_for_dolphin_to_read_the_state_back(
     state_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A load whose state was read back reports success."""
-    emu = _loadable(monkeypatch, state_dir, reads=True)
+    """A load whose state was read back reports loaded on an atime-tracked mount."""
+    emu = _loadable(monkeypatch, state_dir, reads=True, tracked=True)
 
+    assert emu.load_state_status(1) == "loaded"
     assert emu.load_state(1) is True
 
 
@@ -645,67 +657,323 @@ def test_a_dropped_load_hotkey_is_not_reported_as_a_load(
     state_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A hotkey Dolphin dropped before the core was running never reads the state, so it fails."""
-    emu = _loadable(monkeypatch, state_dir, reads=False)
+    emu = _loadable(monkeypatch, state_dir, reads=False, tracked=True)
 
+    assert emu.load_state_status(1) == "failed"
     assert emu.load_state(1) is False
 
 
-def test_a_load_hotkey_that_could_not_be_sent_fails(
-    state_dir: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("tracked", "inotify"),
+    [(True, False), (False, True), (False, False)],
+)
+def test_a_load_hotkey_that_could_not_be_sent_fails_across_all_mount_modes(
+    state_dir: Path, monkeypatch: pytest.MonkeyPatch, tracked: bool, inotify: bool
 ) -> None:
-    """A load with no render window to send the hotkey at fails without waiting it out."""
-    emu = _loadable(monkeypatch, state_dir, reads=False)
+    """A failed hotkey dispatch returns failed immediately and closes any armed inotify FD."""
+    emu = _loadable(monkeypatch, state_dir, reads=False, tracked=tracked, inotify=inotify)
+    monkeypatch.setattr(dolphin, "LOAD_SETTLE", 10.0)
     emu._send_key = lambda key: False
 
+    opened_fds: list[int] = []
+    real_watch = dolphin._inotify_watch_open
+
+    def spy_watch(path: Path) -> Optional[int]:
+        """Record any inotify descriptor opened for the state file."""
+        fd = real_watch(path)
+        if fd is not None:
+            opened_fds.append(fd)
+        return fd
+
+    monkeypatch.setattr(dolphin, "_inotify_watch_open", spy_watch)
+    start = time.monotonic()
+
+    assert emu.load_state_status(1) == "failed"
+    assert time.monotonic() - start < 1.0
+    for fd in opened_fds:
+        with pytest.raises(OSError) as exc_info:
+            os.fstat(fd)
+        assert exc_info.value.errno == errno.EBADF
+
+
+@pytest.mark.parametrize(
+    ("tracked", "inotify"),
+    [(True, False), (False, True), (False, False)],
+)
+def test_load_state_empty_slot_fails_immediately_across_all_mount_modes(
+    state_dir: Path, monkeypatch: pytest.MonkeyPatch, tracked: bool, inotify: bool
+) -> None:
+    """An empty working slot returns failed without probing or sending a hotkey."""
+    monkeypatch.setattr(dolphin, "_atime_tracked", lambda d: tracked)
+    if not inotify:
+        monkeypatch.setattr(dolphin, "_inotify_tracked", lambda d: False)
+    emu = dolphin.Dolphin()
+    emu._send_key = lambda key: pytest.fail("hotkey sent at an empty slot")
+
+    assert emu.load_state_status(1) == "failed"
     assert emu.load_state(1) is False
 
 
-def test_a_load_falls_back_to_the_undo_buffer_where_access_times_are_not_recorded(
+def test_inotify_probe_observes_reads_and_cleans_up(tmp_path: Path) -> None:
+    """The inotify probe succeeds on a Linux filesystem and removes its scratch file."""
+    assert dolphin._inotify_tracked(tmp_path) is True
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_inotify_probe_fails_closed_on_missing_directory(tmp_path: Path) -> None:
+    """An inotify probe against a missing directory returns False without raising."""
+    assert dolphin._inotify_tracked(tmp_path / "gone") is False
+
+
+def test_inotify_probe_scratch_is_excluded_from_archives_and_swept_on_exit(
+    state_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stranded inotify probe never ships in a save archive and is swept by _clear_atime_probes."""
+    monkeypatch.setattr(dolphin, "STATE_SLOT", 1)
+    state = _touch(state_dir / "GXCE01.s01")
+    stranded = dolphin._inotify_probe_path(state_dir)
+    stranded.write_bytes(b"probe")
+
+    report = saves.build_save_archive(tmp_path, ("StateSaves",), 0.0)
+    assert [f["path"] for f in report["files"]] == [f"StateSaves/{state.name}"]
+
+    dolphin._clear_atime_probes(state_dir)
+    assert not stranded.exists()
+    assert state.exists()
+
+
+def test_noatime_mount_with_inotify_confirms_promptly_and_closes_fd(
     state_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """On a noatime mount the undo buffer Dolphin rewrites is what confirms the load."""
-    emu = _loadable(monkeypatch, state_dir, reads=False, tracked=False, writes_undo=True)
+    """On a noatime mount, inotify confirms the read promptly, returns loaded, and closes its FD."""
+    emu = _loadable(monkeypatch, state_dir, reads=False, tracked=False, inotify=True, opens_state=True)
+    monkeypatch.setattr(dolphin, "LOAD_WAIT", 10.0)
+    monkeypatch.setattr(dolphin, "LOAD_SETTLE", 0.0)
 
+    opened_fds: list[int] = []
+    real_watch = dolphin._inotify_watch_open
+
+    def spy_watch(path: Path) -> Optional[int]:
+        """Track the inotify descriptor armed on the state file."""
+        fd = real_watch(path)
+        if fd is not None and path.suffix == ".s01":
+            opened_fds.append(fd)
+        return fd
+
+    monkeypatch.setattr(dolphin, "_inotify_watch_open", spy_watch)
+    start = time.monotonic()
+
+    status = emu.load_state_status(1)
+    elapsed = time.monotonic() - start
+
+    assert status == "loaded"
+    assert elapsed < 1.0
+    assert len(opened_fds) == 1
+    with pytest.raises(OSError) as exc_info:
+        os.fstat(opened_fds[0])
+    assert exc_info.value.errno == errno.EBADF
+
+
+def test_noatime_mount_with_inotify_and_dropped_hotkey_times_out_and_closes_fd(
+    state_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When inotify works but Dolphin drops the hotkey, load_state fails at LOAD_WAIT and closes FD."""
+    emu = _loadable(
+        monkeypatch,
+        state_dir,
+        reads=False,
+        tracked=False,
+        inotify=True,
+        opens_state=False,
+        writes_undo=True,
+    )
+    monkeypatch.setattr(dolphin, "LOAD_WAIT", 0.2)
+
+    opened_fds: list[int] = []
+    real_watch = dolphin._inotify_watch_open
+
+    def spy_watch(path: Path) -> Optional[int]:
+        """Track the inotify descriptor armed on the state file."""
+        fd = real_watch(path)
+        if fd is not None and path.suffix == ".s01":
+            opened_fds.append(fd)
+        return fd
+
+    monkeypatch.setattr(dolphin, "_inotify_watch_open", spy_watch)
+
+    assert emu.load_state_status(1) == "failed"
+    assert len(opened_fds) == 1
+    with pytest.raises(OSError) as exc_info:
+        os.fstat(opened_fds[0])
+    assert exc_info.value.errno == errno.EBADF
+
+
+def test_inotify_unlink_in_ignored_does_not_falsely_confirm(state_dir: Path) -> None:
+    """Unlinking a watched state emits IN_IGNORED without a read and must not confirm."""
+    state = _touch(state_dir / "GXCE01.s01")
+    fd = dolphin._inotify_watch_open(state)
+    assert fd is not None
+    try:
+        state.unlink()
+        assert dolphin._wait_for_inotify_read(fd, time.monotonic() + 0.2) is False
+    finally:
+        os.close(fd)
+
+
+def test_wait_for_inotify_read_ignores_unrelated_events_and_matches_open_or_access() -> None:
+    """Only IN_OPEN or IN_ACCESS masks confirm; IN_IGNORED and other masks are skipped."""
+    r_fd, w_fd = os.pipe()
+    os.set_blocking(r_fd, False)
+    try:
+        in_ignored = 0x00008000
+        in_attrib = 0x00000004
+        os.write(w_fd, struct.pack("<iIII", 1, in_ignored, 0, 0))
+        os.write(w_fd, struct.pack("<iIII", 1, in_attrib, 0, 4) + b"foo\x00")
+        assert dolphin._wait_for_inotify_read(r_fd, time.monotonic() + 0.1) is False
+
+        os.write(w_fd, struct.pack("<iIII", 1, in_ignored, 0, 0))
+        os.write(w_fd, struct.pack("<iIII", 1, dolphin._IN_ACCESS, 0, 0))
+        assert dolphin._wait_for_inotify_read(r_fd, time.monotonic() + 0.5) is True
+    finally:
+        os.close(r_fd)
+        os.close(w_fd)
+
+
+def test_inotify_watch_open_closes_fd_when_add_watch_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If inotify_add_watch fails, _inotify_watch_open closes the descriptor instead of leaking it."""
+    r_fd, w_fd = os.pipe()
+    os.close(w_fd)
+
+    class FakeLibc:
+        """Minimal libc stub whose inotify_init1 returns r_fd and inotify_add_watch fails."""
+
+        def inotify_init1(self, flags: int) -> int:
+            """Return the pre-opened descriptor."""
+            return r_fd
+
+        def inotify_add_watch(self, fd: int, path: bytes, mask: int) -> int:
+            """Simulate ENOENT from inotify_add_watch."""
+            return -1
+
+    monkeypatch.setattr(dolphin, "_libc", lambda: FakeLibc())
+
+    assert dolphin._inotify_watch_open(tmp_path / "missing.s01") is None
+    with pytest.raises(OSError) as exc_info:
+        os.fstat(r_fd)
+    assert exc_info.value.errno == errno.EBADF
+
+
+@pytest.mark.parametrize("mode", ["libc_none", "probe_false"])
+def test_noatime_mount_without_inotify_returns_unconfirmed_after_load_settle(
+    state_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    mode: str,
+) -> None:
+    """Without atime or inotify, load_state waits only LOAD_SETTLE, warns, and returns unconfirmed."""
+    emu = _loadable(monkeypatch, state_dir, reads=False, tracked=False, inotify=True, opens_state=False)
+    monkeypatch.setattr(dolphin, "LOAD_WAIT", 20.0)
+    monkeypatch.setattr(dolphin, "LOAD_SETTLE", 0.05)
+    if mode == "libc_none":
+        monkeypatch.setattr(dolphin, "_libc", lambda: None)
+    else:
+        monkeypatch.setattr(dolphin, "_inotify_tracked", lambda d: False)
+
+    sleeps: list[float] = []
+    real_sleep = time.sleep
+
+    def record_sleep(seconds: float) -> None:
+        """Record sleep durations without waiting long."""
+        sleeps.append(seconds)
+        real_sleep(seconds)
+
+    monkeypatch.setattr(dolphin.time, "sleep", record_sleep)
+
+    with caplog.at_level(logging.WARNING, logger=dolphin.log.name):
+        start = time.monotonic()
+        status = emu.load_state_status(1)
+        elapsed = time.monotonic() - start
+
+    assert status == "unconfirmed"
     assert emu.load_state(1) is True
+    assert elapsed < 1.0
+    assert sleeps == [0.05, 0.05]
+    assert any(
+        record.levelno == logging.WARNING and str(state_dir) in record.getMessage()
+        for record in caplog.records
+    )
 
 
-def test_an_undo_buffer_rewritten_over_an_older_one_still_confirms_the_load(
+def test_failed_atime_backdate_falls_back_to_inotify(
     state_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A second load in one session is confirmed by the undo buffer changing, not by it appearing."""
-    emu = _loadable(monkeypatch, state_dir, reads=False, tracked=False, writes_undo=True)
-    _touch(state_dir / dolphin._UNDO_BUFFER_NAME, mtime=5000)
-
-    assert emu.load_state(1) is True
-
-
-def test_a_load_nothing_can_confirm_is_reported_as_a_failure(
-    state_dir: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """With no access time and no undo buffer rewrite, a load is a failure, not an assumed success."""
-    emu = _loadable(monkeypatch, state_dir, reads=False, tracked=False)
-
-    assert emu.load_state(1) is False
-
-
-def test_an_untouched_undo_buffer_never_confirms_a_load(
-    state_dir: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The undo buffer a previous load left behind is not taken as this load's confirmation."""
-    emu = _loadable(monkeypatch, state_dir, reads=False, tracked=False)
-    _touch(state_dir / dolphin._UNDO_BUFFER_NAME, mtime=5000)
-
-    assert emu.load_state(1) is False
-
-
-def test_a_state_whose_marker_could_not_be_stamped_falls_back_to_the_undo_buffer(
-    state_dir: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A backdate that failed leaves no marker to watch, so the undo buffer stands in for it."""
-    emu = _loadable(monkeypatch, state_dir, reads=False, tracked=True, writes_undo=True)
+    """If utime backdate fails on an atime mount, load_state falls back to inotify."""
+    emu = _loadable(monkeypatch, state_dir, reads=False, tracked=True, inotify=True, opens_state=True)
     monkeypatch.setattr(dolphin, "_backdate_atime", lambda p: None)
 
-    assert emu.load_state(1) is True
+    assert emu.load_state_status(1) == "loaded"
+
+
+def test_undo_buffer_helpers_removed_and_last_state_never_confirms_load(
+    state_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """lastState.sav is no longer polled for load confirmation."""
+    assert not hasattr(dolphin, "_undo_buffer_stamp")
+    assert not hasattr(dolphin, "_wait_for_undo_write")
+    emu = _loadable(
+        monkeypatch,
+        state_dir,
+        reads=False,
+        tracked=False,
+        inotify=True,
+        opens_state=False,
+        writes_undo=True,
+    )
+    monkeypatch.setattr(dolphin, "LOAD_WAIT", 0.15)
+
+    assert emu.load_state_status(1) == "failed"
+
+
+@pytest.mark.parametrize(
+    ("status", "expected_msg"),
+    [
+        ("loaded", "resume: deferred load delivered"),
+        ("unconfirmed", "resume: deferred load unconfirmed"),
+        ("failed", "resume: deferred load failed"),
+    ],
+)
+def test_deferred_load_state_uses_load_state_status_and_logs_outcome(
+    state_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    status: str,
+    expected_msg: str,
+) -> None:
+    """Deferred boot resume delegates to load_state_status and logs delivered/unconfirmed/failed."""
+    monkeypatch.setattr(dolphin, "STATE_SLOT", 1)
+    monkeypatch.setattr(dolphin, "RESUME_LOAD_WAIT", 0.5)
+    monkeypatch.setattr(dolphin, "RESUME_LOAD_SETTLE", 0.0)
+    (state_dir / "GXCE01.s01").write_bytes(b"GXCE01" + b"\0" * 16)
+    rom = _disc(tmp_path / "Game.iso", b"GXCE01")
+    emu = dolphin.Dolphin()
+    emu._launch_seq = 1
+    seen_slots: list[int] = []
+
+    def fake_status(slot: int) -> str:
+        """Record the requested slot and return the parametrised status."""
+        seen_slots.append(slot)
+        return status
+
+    monkeypatch.setattr(emu, "load_state_status", fake_status)
+
+    with caplog.at_level(logging.INFO, logger=dolphin.log.name):
+        emu._deferred_load_state(1, rom)
+
+    assert seen_slots == [1]
+    assert any(expected_msg in record.getMessage() for record in caplog.records)
 
 
 def test_memory_card_is_gamecube_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1163,7 +1431,7 @@ def test_a_state_is_held_to_the_roms_full_id(state_dir: Path, tmp_path: Path) ->
 
 @pytest.mark.parametrize("member", [".import/state/lastState.sav", ".import/state/StateSaves/lastState.sav"])
 def test_the_undo_buffer_is_refused_as_emulator_configuration(state_dir: Path, member: str) -> None:
-    """Dolphin rewrites `lastState.sav` on every load, so it is never a state to resume.
+    """Dolphin writes `lastState.sav` when a save overwrites a slot, so it is never a state to resume.
 
     Args:
         state_dir: The patched state directory.

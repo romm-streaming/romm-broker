@@ -1,0 +1,30 @@
+{
+  "name": "Activate a desktop (romless) session",
+  "source": "backend/endpoints/streaming.py:1721 (desktop session route) -> backend/handler/streaming/webstation.py:401 (activate)",
+  "method": "POST",
+  "path": "/streaming/api/session/activate",
+  "headers": {
+    "X-Broker-Secret": "{secret}",
+    "Content-Type": "application/json",
+    "Content-Length": "{content_length}"
+  },
+  "json": {
+    "session_id": "fedcba9876543210",
+    "user": {
+      "id": 1,
+      "username": "admin",
+      "display_name": "admin"
+    },
+    "emulator": "desktop",
+    "multiplayer": false,
+    "gui_language": "en-us"
+  },
+  "reads": {
+    "url": "str?"
+  },
+  "accepts_status": [
+    200
+  ],
+  "needs_session": false,
+  "notes": "Admin-only bare desktop: no `rom` and no `save` key, multiplayer always false, `gui_language` only when the admin's locale reduces to a code. Must run with no other session active (after the game session's exit). Only `url` is read (empty/absent falls back to the configured host). Errors raise the same way as the game activate. Path carries RomM's default webstation subfolder '/streaming' (config `subfolder`, protocol.py:149-168); it matches the broker's default SUBFOLDER/PREFIX. X-Broker-Secret is only sent when a broker_secret is configured. Sent with stdlib urllib, which also adds Host, User-Agent, Accept-Encoding: identity and Connection: close."
+}

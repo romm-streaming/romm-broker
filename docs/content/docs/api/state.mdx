@@ -12,10 +12,12 @@ curl -X POST http://localhost:3000/streaming/api/session/save-state \
   -d '{ "slot": 3 }'
 ```
 
-`/load-state` takes the same request body. Both routes return
-`{"status": "saved"|"loaded"|"failed", "slot": N, ...}`. Both need the shared
-secret header shown above, so only the parent's backend (usually RomM) can
-call them, not the room UI.
+`/load-state` takes the same request body. `/save-state` returns
+`{"status": "saved"|"failed", "slot": N, "saved": true|false}`, and
+`/load-state` returns
+`{"status": "loaded"|"unconfirmed"|"failed", "slot": N, "loaded": true|false}`.
+Both need the shared secret header shown above, so only the parent's backend
+(usually RomM) can call them, not the room UI.
 
 RomM keeps the full library of states, not the broker. Because of that, each
 emulator here only ever uses one dedicated slot, no matter which `slot`
@@ -43,6 +45,12 @@ A `"failed"` status is a normal answer, not an error. For PCSX2, it means
 PINE (the socket the broker uses to send PCSX2 remote commands) never
 confirmed the save. For any emulator, it also covers loading a slot with no
 state file in it, or a save whose file never showed up on disk.
+
+An `"unconfirmed"` status on `/load-state` returns `"loaded": true` and means
+the load hotkey was dispatched, but the underlying mount cannot confirm reads
+(for example, Dolphin on a `noatime` mount where `inotify` also does not
+observe reads). The broker waits only the short settle delay instead of holding
+the session lock for the full load timeout.
 
 ## Move a state file in or out
 
@@ -108,8 +116,10 @@ session saves a state on the way out, and RomM can only come back for it
 once that shutdown has finished responding, so refusing the GET at that
 point used to leave every exit state stranded in the container with no way
 out. Instead, the broker holds onto the exited session's state until the
-next activate call clears out the working slot. It answers `409` before
-the very first session, and `404` once that slot is empty again. A `413`
+next activate call clears out the working slot. It answers `404` when there
+is nothing to read: before the very first session (or after a broker
+restart), and once that slot is empty again. A `409` on the GET only means
+another session operation, such as an exit, is part way through. A `413`
 response on either route means the file is over
 `BROKER_STATE_FILE_MAX_BYTES` (256 MiB by default). RomM enforces the same
 size limit on its own side, so raising the limit on only one end just moves
@@ -132,10 +142,12 @@ longest side is `BROKER_STATE_SCREENSHOT_SIZE` pixels, and only keeps it once
 the state itself is confirmed saved. This works the same way for every
 emulator, so it never depends on whatever screenshot feature, if any, the
 emulator itself has. Like the state file, it stays readable after the session
-has exited. A `404` response means the state has no picture, either because
-the capture failed or because the Selkies build in the container has no
-screenshot support. Either way, RomM still files the state, just without a
-thumbnail.
+has exited. A `404` response means there is no picture to serve: there has
+been no session since the broker started, or the state has no picture,
+either because the capture failed or because the Selkies build in the
+container has no screenshot support. Either way, RomM still files the state,
+just without a thumbnail. A `409` means another session operation is part
+way through.
 
 ## Resume after activate
 

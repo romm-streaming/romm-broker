@@ -13,9 +13,11 @@ import re
 import shutil
 import signal
 import subprocess
+import tempfile
 import time
-from collections.abc import Callable, Collection, Mapping
-from pathlib import Path
+from collections.abc import Callable, Collection, Iterable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Any, Optional, Union
 
 from .. import imports, memcard, selkies
@@ -24,6 +26,266 @@ if TYPE_CHECKING:
     from .. import firmware
 
 log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class RetroAchievementsLogin:
+    """A player's RetroAchievements login, as RomM stores it for them.
+
+    The token stands in for the password: the emulator logs in with it alone
+    and never needs the password. It stays out of `repr` so a stray log line
+    or traceback cannot print it.
+
+    Attributes:
+        username: The RetroAchievements account name.
+        token: The Connect token RomM got from RetroAchievements when the player linked the account.
+    """
+
+    username: str
+    token: str = field(repr=False)
+
+
+RA_CREDENTIAL_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,128}\Z")
+"""What a RetroAchievements username or token may contain to be written into a quoted config line.
+
+`\\Z`, not `$`, which would also match before a trailing newline and let it through.
+"""
+
+_INI_FORBIDDEN_VALUE_CHARS = ("\r", "\n", "\x00")
+"""Control characters refused in an INI value so a value can never add a line or truncate."""
+
+
+def write_private_file(path: Path, data: bytes, mode: int = 0o600) -> None:
+    """Replace `path` atomically with `data`, at `mode` from the first byte written.
+
+    `tempfile` creates the temp file owner-only, it is only set to `mode` once
+    complete, and it is removed if anything fails, since it can hold a token.
+
+    Args:
+        path: The file to replace.
+        data: Its new contents.
+        mode: The permission bits it ends with (default `0o600`).
+
+    Raises:
+        OSError: When the write or the replace fails.
+    """
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False) as fh:
+        tmp = Path(fh.name)
+    try:
+        tmp.write_bytes(data)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def remove_stale_temp(path: Path) -> None:
+    """Delete `.{name}.*` temp files a killed write left beside `path`.
+
+    `write_private_file` removes its temp file on any Python exception, so a
+    leftover only exists when the broker process was killed mid-write, at which
+    point that temp file can still hold a login token. Never raises: failures
+    are logged with the path only, never a value.
+
+    Args:
+        path: The target file whose sibling temp files should be removed.
+    """
+    prefix = f".{path.name}."
+    try:
+        entries = list(os.scandir(path.parent))
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        log.warning("ra login: could not scan %s for leftover temp files: %s", path.parent, exc)
+        return
+    for entry in entries:
+        if not entry.name.startswith(prefix):
+            continue
+        try:
+            os.unlink(entry.path)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            log.warning("ra login: could not remove the leftover %s: %s", entry.path, exc)
+
+
+def _validate_ini_updates(
+    section: str,
+    values: Mapping[str, Optional[str]],
+) -> dict[bytes, tuple[str, Optional[str]]]:
+    """Validate `section` and `values` for `set_ini_keys`, returning the case-folded lookup table.
+
+    Never echoes a rejected value into the exception text, since values can be
+    login tokens.
+
+    Args:
+        section: Target INI section name, without brackets.
+        values: Key to new string value, or None to remove the key.
+
+    Returns:
+        Lowercased UTF-8 key bytes mapped to `(canonical_key, value)`.
+
+    Raises:
+        ValueError: On an invalid section or key, duplicate case-folded keys, or
+            a value containing CR, LF or NUL.
+    """
+    if not section or any(ch in section for ch in ("\r", "\n", "\x00", "[", "]")):
+        raise ValueError("invalid ini section name")
+    wanted: dict[bytes, tuple[str, Optional[str]]] = {}
+    for key, value in values.items():
+        if (
+            not key
+            or key != key.strip()
+            or key.startswith(("[", "#", ";"))
+            or any(ch in key for ch in ("\r", "\n", "\x00", "="))
+        ):
+            raise ValueError(f"invalid ini key {key!r}")
+        if value is not None and any(ch in value for ch in _INI_FORBIDDEN_VALUE_CHARS):
+            raise ValueError(f"ini value for {key!r} contains a forbidden control character")
+        folded = key.lower().encode("utf-8")
+        if folded in wanted:
+            raise ValueError(f"duplicate ini key {key!r}")
+        wanted[folded] = (key, value)
+    return wanted
+
+
+def _split_lines_preserving_bytes(data: bytes) -> list[bytes]:
+    """Split `data` on LF boundaries only, keeping every byte and line ending intact.
+
+    Unlike `bytes.splitlines(keepends=True)`, bare CR bytes inside an untouched
+    comment or value do not split a line.
+
+    Args:
+        data: Raw file contents.
+
+    Returns:
+        Lines whose concatenation `b"".join(lines)` equals `data`.
+    """
+    if not data:
+        return []
+    parts = data.split(b"\n")
+    lines = [part + b"\n" for part in parts[:-1]]
+    if parts[-1]:
+        lines.append(parts[-1])
+    return lines
+
+
+def set_ini_keys(
+    path: Path,
+    section: str,
+    values: Mapping[str, Optional[str]],
+    mode: int = 0o600,
+) -> bool:
+    """Set or remove keys in one section of an INI file, keeping every other line byte for byte.
+
+    Section headers and keys in `section` are matched case-insensitively, with
+    optional spaces or tabs around `=`. Non-None values are formatted as
+    `Key = Value` using the key casing in `values`; None removes the key.
+    Replaced and inserted lines use LF line endings. Missing sections are
+    appended when setting at least one non-None value. A missing file is created
+    only when setting at least one non-None value. Writes go through
+    `write_private_file` at `mode`.
+
+    Args:
+        path: The INI file to update or create.
+        section: Section name without brackets, matched case-insensitively as
+            `[section]` and used verbatim when appending a missing section.
+        values: Mapping of key names to string values, or None to remove a key.
+        mode: Permission bits passed to `write_private_file` (default `0o600`).
+
+    Returns:
+        True when `path` was created or rewritten (always True when setting at
+        least one non-None value, which rewrites to enforce `mode` even if the
+        bytes are unchanged); False when `values` is empty or all values are
+        None and no matching key was present to remove.
+
+    Raises:
+        ValueError: When `section`, a key, or a value fails validation (such as
+            CR, LF or NUL in a value).
+        OSError: When reading or writing `path` fails.
+    """
+    wanted = _validate_ini_updates(section, values)
+    if not wanted:
+        return False
+    has_non_none = any(val is not None for val in values.values())
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        if not has_non_none:
+            return False
+        path.parent.mkdir(parents=True, exist_ok=True)
+        created = [f"[{section}]\n".encode("utf-8")]
+        for key, val in values.items():
+            if val is not None:
+                created.append(f"{key} = {val}\n".encode("utf-8"))
+        write_private_file(path, b"".join(created), mode)
+        return True
+
+    section_lower = section.encode("utf-8").lower()
+    lines = _split_lines_preserving_bytes(data)
+    out: list[bytes] = []
+    in_target = False
+    insert_at: Optional[int] = None
+    seen: set[bytes] = set()
+
+    for idx, raw_line in enumerate(lines):
+        parse_line = raw_line[3:] if idx == 0 and raw_line.startswith(b"\xef\xbb\xbf") else raw_line
+        body = parse_line.rstrip(b"\n")
+        if body.endswith(b"\r"):
+            body = body[:-1]
+        stripped = body.strip(b" \t")
+        if stripped.startswith(b"[") and stripped.endswith(b"]") and b"]" not in stripped[1:-1]:
+            in_target = stripped[1:-1].lower() == section_lower
+            out.append(raw_line)
+            if in_target and insert_at is None:
+                insert_at = len(out)
+            continue
+        if not in_target or not stripped or stripped.startswith((b"#", b";")) or b"=" not in body:
+            out.append(raw_line)
+            continue
+        raw_key, _, _ = body.partition(b"=")
+        key_lower = raw_key.strip(b" \t").lower()
+        if key_lower not in wanted:
+            out.append(raw_line)
+            insert_at = len(out)
+            continue
+        canonical_key, new_val = wanted[key_lower]
+        if new_val is None:
+            seen.add(key_lower)
+            continue
+        if key_lower not in seen:
+            seen.add(key_lower)
+            out.append(f"{canonical_key} = {new_val}\n".encode("utf-8"))
+            insert_at = len(out)
+
+    remaining = [
+        f"{key} = {val}\n".encode("utf-8")
+        for key, val in values.items()
+        if val is not None and key.lower().encode("utf-8") not in seen
+    ]
+    if insert_at is not None:
+        if remaining:
+            if not out[insert_at - 1].endswith(b"\n"):
+                out[insert_at - 1] += b"\n"
+            out[insert_at:insert_at] = remaining
+    elif remaining:
+        block = [f"[{section}]\n".encode("utf-8"), *remaining]
+        if not out or out == [b"\xef\xbb\xbf"]:
+            out.extend(block)
+        else:
+            if not out[-1].endswith(b"\n"):
+                out[-1] += b"\n"
+            last_check = out[-1][3:] if len(out) == 1 and out[-1].startswith(b"\xef\xbb\xbf") else out[-1]
+            if last_check.strip(b" \t\r\n") != b"":
+                out.append(b"\n")
+            out.extend(block)
+
+    new_data = b"".join(out)
+    if not has_non_none and new_data == data:
+        return False
+    write_private_file(path, new_data, mode)
+    return True
 
 
 class CoreRejectedError(ValueError):
@@ -218,6 +480,76 @@ def disc_number(rel: Path) -> int:
     if match is None:
         return 1
     return max(1, int(match.group(1)))
+
+
+ADDON_RE = re.compile(r"(?:^|[^a-z0-9])(?:update|upd|dlc|patch)(?:[^a-z0-9]|$)", re.IGNORECASE)
+"""Matches update, patch and DLC markers in a ROM's relative path.
+
+Updates and DLC often sit beside the base game in library folders; ranking
+them behind the base game keeps the game itself booting.
+"""
+
+ROM_SEARCH_GLOBS: tuple[str, ...] = ("*", "*/*")
+"""Default glob patterns a ROM folder is searched with, top level and one wrapper folder deep."""
+
+
+def has_hidden_part(rel: PurePath) -> bool:
+    """Whether any component of `rel` starts with a dot.
+
+    Checking every part rather than only the file name keeps ROMs inside
+    hidden subfolders (such as `.snapshot/` or `.Trash-1000/`) from being
+    picked alongside dotfiles.
+
+    Args:
+        rel: A path relative to the ROM folder or archive root.
+
+    Returns:
+        True when any part of `rel` starts with `.`.
+    """
+    return any(part.startswith(".") for part in rel.parts)
+
+
+def search_rom_folder(
+    folder: Path,
+    patterns: Iterable[str] = ROM_SEARCH_GLOBS,
+    *,
+    logger: Optional[logging.Logger] = None,
+) -> list[Path]:
+    """Gather non-hidden candidate paths under `folder` across `patterns`.
+
+    Each pattern is globbed independently so an `OSError` on one unreadable
+    pattern or subdirectory is logged and costs only what that pattern failed
+    to yield, rather than discarding candidates found by the other patterns.
+    Any match with a dot-prefixed component relative to `folder` (a dotfile
+    or a path inside a hidden subfolder) is skipped.
+
+    Args:
+        folder: The ROM folder to search.
+        patterns: Relative glob patterns to evaluate under `folder`.
+        logger: Logger to warn on when a pattern fails; defaults to this
+            module's logger.
+
+    Returns:
+        Matching paths whose components relative to `folder` are all visible.
+    """
+    target_log = logger or log
+    candidates: list[Path] = []
+    for pattern in patterns:
+        try:
+            for candidate in folder.glob(pattern):
+                try:
+                    rel = candidate.relative_to(folder)
+                except ValueError as exc:
+                    target_log.debug("skipping rom candidate %s outside %s: %s", candidate, folder, exc)
+                    continue
+                if has_hidden_part(rel):
+                    continue
+                candidates.append(candidate)
+        except OSError as exc:
+            # One unreadable subdirectory must not discard what the other
+            # patterns already found and report the title as unbootable.
+            target_log.warning("rom search of %s for %r failed: %s", folder, pattern, exc)
+    return candidates
 
 
 def _xdg_dir(app: str, var: str, fallback: str) -> Path:
@@ -1137,6 +1469,7 @@ class Emulator:
         platform: The RomM platform slug the session was activated for, or None.
         language: The language the rom was activated for, or None.
         gui_language: The player's own interface language, or None.
+        romm_version: The version of the RomM that launched the game, or None.
         requires_rom: Whether a launch needs a ROM; the desktop session does not.
         rom_cacheable: Whether the ROM cache may boot this emulator from a
             local copy of its ROM.
@@ -1153,8 +1486,8 @@ class Emulator:
             mid-session.
         supports_disc_swap: Whether the emulator can change the mounted disc
             without restarting.
-        supports_game_swap: Whether a game on it can be swapped for another
-            inside the same room.
+        supports_game_swap: Whether a swap-out saves a live state first.
+        saves_state_on_exit: Whether a graceful stop writes a resume state on its own.
         supports_menu: Whether the room can open and close the emulator's
             own menu.
         supports_settings_reset: Whether the room can ask for the emulator's
@@ -1214,6 +1547,13 @@ class Emulator:
     any use for it (ScummVM pins it in scummvm.ini and falls back to it when
     the rom carries no language of its own).
     """
+    romm_version: Optional[str] = None
+    """The version the RomM that launched the game reported, as a string, or None.
+
+    Set by activate and swap-in once they have detected the version, so an exit can
+    pass it to `compat.supports` where what it ships depends on the RomM that
+    files it. None, like `unknown`, reads as the newest RomM.
+    """
     requires_rom: bool = True
     """Whether a launch needs a ROM; the desktop session is the one that does not."""
     rom_cacheable: bool = False
@@ -1265,13 +1605,20 @@ class Emulator:
     an emulator that has no tray.
     """
     supports_game_swap: bool = False
-    """Whether a game on this emulator can be swapped for another inside the same room.
+    """Whether a swap-out saves a live state before it stops the game.
 
-    The swap-out saves a state with the game running, then stops it the way
-    exit does, so this only counts together with `supports_states`. Off by
-    default: the swap-out route refuses it and RomM disables its picker with a
-    reason. On for RetroArch and PCSX2, whose live save-integrity check is
-    still pending.
+    Every game can be swapped; this picks the state path, and only counts
+    together with `supports_states`. Off by default, so the game is swapped
+    out without a state and starts fresh next time. On for RetroArch and
+    PCSX2, whose live save-integrity check is still pending.
+    """
+    saves_state_on_exit: bool = False
+    """Whether a graceful stop writes a resume state on its own, with no live save.
+
+    On for the exit-only emulators (DuckStation, RPCS3, Flycast). A stateless
+    swap-out passes its slot to `save_and_exit` for these, so the exit state is
+    confirmed and reported as on a saving exit; every other stateless emulator
+    is stopped with no slot.
     """
     supports_menu: bool = False
     """Whether the room can open and close the emulator's own menu.
@@ -1361,6 +1708,7 @@ class Emulator:
         env: dict[str, str],
         stdin_pipe: bool = False,
         stdin_tty: bool = False,
+        cwd: Optional[Path] = None,
     ) -> None:
         """Start the app in its own process group with output captured.
 
@@ -1376,6 +1724,8 @@ class Emulator:
             stdin_tty: Give the child a pseudo-terminal for stdin, for apps
                 that print an error to stdout and exit when stdin is a
                 terminal but raise a blocking dialog when it is not (Xenia).
+            cwd: Working directory for emulators with relative data paths.
+                None inherits the broker's directory.
 
         Raises:
             ValueError: When both `stdin_pipe` and `stdin_tty` are set.
@@ -1411,6 +1761,7 @@ class Emulator:
                 self._proc = subprocess.Popen(
                     cmd,
                     env=env,
+                    cwd=cwd,
                     stdin=stdin,
                     stdout=log_fh if log_fh else subprocess.DEVNULL,
                     stderr=subprocess.STDOUT if log_fh else subprocess.DEVNULL,
@@ -1528,6 +1879,25 @@ class Emulator:
         if gone:
             self._forget()
 
+    def apply_ra_login(self, login: Optional[RetroAchievementsLogin]) -> None:
+        """Hook run at activate, right before `launch`, with the player's RetroAchievements login.
+
+        Called with None when RomM sent no login, so an override pins it empty.
+        An override drops the login once `launch` wrote it: the object outlives
+        the session in `session.LAST_EXIT`.
+
+        Args:
+            login: The controlling player's login, or None.
+        """
+
+    @classmethod
+    def clear_ra_login(cls) -> None:
+        """Hook run on every teardown path and at broker startup: take any pinned login off disk.
+
+        A classmethod, since startup and the orphan reap have no instance.
+        Idempotent and never raises; a failure is logged without the token.
+        """
+
     def prepare_restore(self) -> None:
         """Hook run at activate, after `clear_working_slot` and before any extract.
 
@@ -1587,6 +1957,27 @@ class Emulator:
             NotImplementedError: When the emulator does not support states.
         """
         raise NotImplementedError
+
+    def load_state_status(self, slot: int) -> str:
+        """Load `slot` into the running game and report whether the load was confirmed.
+
+        Only called when `supports_states`. Returns `"loaded"` when the load
+        was confirmed, `"unconfirmed"` when the load was sent without an
+        observable read-confirmation channel on the mount, or `"failed"` when
+        the slot is empty, dispatch failed, or a working confirmation channel
+        timed out.
+
+        The default delegates to `load_state`, mapping True to `"loaded"` and
+        False to `"failed"`.
+
+        Args:
+            slot: The slot RomM asked for; implementations may resolve it to
+                `state_slot`.
+
+        Returns:
+            `"loaded"`, `"unconfirmed"`, or `"failed"`.
+        """
+        return "loaded" if self.load_state(slot) else "failed"
 
     def state_path(self) -> Optional[Path]:
         """The file the working slot holds right now, or None if it is empty.

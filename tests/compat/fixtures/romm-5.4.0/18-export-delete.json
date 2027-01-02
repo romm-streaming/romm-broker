@@ -1,0 +1,15 @@
+{
+  "name": "Delete an exported save archive once collected",
+  "source": "backend/handler/streaming/webstation.py:553 (collect_export)",
+  "method": "DELETE",
+  "path": "/streaming/api/session/exports/0123456789abcdef-saves.zip",
+  "headers": {
+    "X-Broker-Secret": "{secret}"
+  },
+  "reads": {},
+  "accepts_status": [
+    200
+  ],
+  "needs_session": false,
+  "notes": "Sent immediately after a successful export-download with the same name. Nothing in the reply is read and every failure is swallowed. Path carries RomM's default webstation subfolder '/streaming' (config `subfolder`, protocol.py:149-168); it matches the broker's default SUBFOLDER/PREFIX. X-Broker-Secret is only sent when a broker_secret is configured. Sent with stdlib urllib, which also adds Host, User-Agent, Accept-Encoding: identity and Connection: close."
+}

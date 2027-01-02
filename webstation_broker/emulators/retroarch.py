@@ -81,12 +81,18 @@ import httpx
 from .. import firmware, imports, settings
 from . import arcade_cores, extraction_cache, retroarch_cores, rom_cache, wii_nand
 from .base import (
+    ADDON_RE,
     Emulator,
     EmulatorNotInstalledError,
+    RetroAchievementsLogin,
     _record_pid,
     base_launch_env,
     disc_number,
+    has_hidden_part,
     raise_spawn_error,
+    remove_stale_temp,
+    search_rom_folder,
+    write_private_file,
     xdg_config_dir,
 )
 from .retroarch_cores import safe_dir_name
@@ -699,8 +705,6 @@ _ROMSET_CORE_PREFIXES = ("fbneo", "fbalpha", "mame", "hbmame", "supermodel")
 """Cores that load parent and BIOS romsets from beside the game, so the ROM cache leaves them be."""
 ARCHIVE_LIST_TIMEOUT = 30.0
 """Seconds `7z l` gets to list a ROM archive for an untested core's extension check."""
-_ROM_SEARCH_GLOBS = ("*", "*/*")
-"""Globs a ROM folder is searched with: its top level and one level of subfolders."""
 MSU1_CACHE_DIR = Path(os.environ.get("RETROARCH_MSU1_CACHE_DIR", str(RA_DATA_DIR / "msu1")))
 """Where zipped MSU-1 games are extracted and booted from (env `RETROARCH_MSU1_CACHE_DIR`).
 
@@ -718,10 +722,6 @@ _MSU1_ROM_EXTS = (".sfc", ".smc")
 """ROM formats an MSU-1 game ships as."""
 _MSU1_TRACK_RE = re.compile(r"-\d+\.pcm", re.IGNORECASE)
 """The part of an MSU-1 audio track's name after the ROM's stem: `-<track>.pcm`."""
-_ADDON_RE = re.compile(
-    r"(?:^|[^a-z0-9])(?:update|upd|dlc|patch)(?:[^a-z0-9]|$)", re.IGNORECASE
-)
-"""Matches paths that look like an update, DLC or patch rather than the game itself."""
 
 
 def _platform_info(platform: Optional[str]) -> Optional[dict[str, Any]]:
@@ -1232,19 +1232,24 @@ def _pin_core_options(info: Mapping[str, Any]) -> Path:
             log.error("retroarch: could not remove %s: %s", CORE_OPTIONS_RESET_MARKER, exc)
 
 
-def _write_broker_cfg() -> Path:
+def _write_broker_cfg(login: Optional[RetroAchievementsLogin] = None) -> Path:
     """Write the minimal per-launch config, applied *on top of* the user's config.
 
     The stdin interface, the system dir, the broker save dirs and how saves
-    are sorted inside them, the joypad driver the streamed pads need, and the
-    stream pacing keys unless `RETROARCH_STREAM_PACING=0`; nothing else.
+    are sorted inside them, the joypad driver the streamed pads need, the
+    stream pacing keys unless `RETROARCH_STREAM_PACING=0`, and the player's
+    RetroAchievements login; nothing else.
     Save thumbnails are off: the frame RomM files beside a state comes from
     the broker's own capture, and the framebuffer grab RetroArch would do
     instead deadlocks GPU-rendered cores.
     The Qt desktop menu is off, since its settings dialog segfaults RetroArch
     1.22.2 at launch and the streamed session never shows it.
     The broker data directories are created first, and the file is written
-    through a temp file.
+    owner-only through a temp file, since it can hold a login token.
+
+    Args:
+        login: The controlling player's RetroAchievements login, or None to
+            pin the credentials empty.
 
     Returns:
         The path of the written config, `BROKER_CFG`.
@@ -1340,10 +1345,61 @@ def _write_broker_cfg() -> Path:
     # Only into a gap: an appended key outranks the user's own combo.
     if MENU_COMBO and _user_setting("input_menu_toggle_gamepad_combo") in (None, "", "0"):
         cfg += f'input_menu_toggle_gamepad_combo = "{MENU_COMBO}"\n'
-    tmp = BROKER_CFG.with_suffix(".tmp")
-    tmp.write_text(cfg)
-    os.replace(tmp, BROKER_CFG)
+    cfg += _ra_credential_lines(login)
+    write_private_file(BROKER_CFG, cfg.encode(), 0o600)
     return BROKER_CFG
+
+
+RA_CREDENTIAL_LINE = re.compile(rb"^\s*(?:cheevos_username|cheevos_password|cheevos_token)\s*=")
+"""A config line holding a RetroAchievements credential, whatever its spacing or value."""
+
+
+def _ra_credential_lines(login: Optional[RetroAchievementsLogin]) -> str:
+    """The three RetroAchievements credential lines `broker.cfg` always carries.
+
+    Empty when RomM sent no login, so one left in the user's `retroarch.cfg`
+    is outranked. Both values passed `RA_CREDENTIAL_RE` at the API boundary.
+
+    Args:
+        login: The login to pin, or None for none.
+
+    Returns:
+        The three lines, each ending in a newline.
+    """
+    username, token = (login.username, login.token) if login is not None else ("", "")
+    return f'cheevos_username = "{username}"\ncheevos_token = "{token}"\ncheevos_password = ""\n'
+
+
+def _blank_ra_login() -> None:
+    """Rewrite `BROKER_CFG` with empty RetroAchievements credentials, if it pins any.
+
+    Every other line is kept as it is, so a RetroArch still reading the file
+    sees the same session config. A missing file, or one whose credentials are
+    already empty, is left alone. A temp file a killed write left behind is
+    removed too, since it can hold a token. Never raises: a failure is logged
+    with the path only, never a value.
+    """
+    remove_stale_temp(BROKER_CFG)
+    try:
+        data = BROKER_CFG.read_bytes()
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        log.warning("ra login: could not read %s to clear it: %s", BROKER_CFG, exc)
+        return
+    lines = data.splitlines(keepends=True)
+    kept = [line for line in lines if not RA_CREDENTIAL_LINE.match(line)]
+    if kept and not kept[-1].endswith(b"\n"):
+        kept[-1] += b"\n"
+    blanked = b"".join(kept) + _ra_credential_lines(None).encode()
+    if blanked == data:
+        return
+    try:
+        write_private_file(BROKER_CFG, blanked, 0o600)
+    except OSError as exc:
+        log.warning("ra login: could not clear %s: %s", BROKER_CFG, exc)
+        return
+    log.info("ra login: cleared the pinned login from %s", BROKER_CFG)
 
 
 def _state_suffix(slot: int) -> str:
@@ -2016,8 +2072,8 @@ def _holds_msu1(archive: Path) -> bool:
         archive: A `.zip` or `.7z`.
 
     Returns:
-        True when exactly one ROM, at the top or one folder down as
-        `_ROM_SEARCH_GLOBS` searches, has MSU-1 data beside it; False
+        True when exactly one visible ROM, at the top or one folder down as
+        `base.ROM_SEARCH_GLOBS` searches, has MSU-1 data beside it; False
         otherwise, or when the archive cannot be listed.
     """
     members = [PurePosixPath(m.replace("\\", "/")) for m in _archive_member_names(archive) or []]
@@ -2026,6 +2082,7 @@ def _holds_msu1(archive: Path) -> bool:
         for p in members
         if p.suffix.lower() in _MSU1_ROM_EXTS
         and len(p.parts) <= 2
+        and not has_hidden_part(p)
         and any(q.parent == p.parent and _is_msu1_companion(p.stem, q.name) for q in members)
     ]
     if len(roms) != 1 and any(p.suffix.lower() in (".msu", ".pcm") for p in members):
@@ -2096,8 +2153,7 @@ def _stage_msu1(archive: Path, staged: Path, scratch: Path, emulator: Emulator, 
     extraction_cache.extract_archive(archive, staged, MSU1_EXTRACT_TIMEOUT, owner="retroarch")
     roms = [
         f
-        for pattern in _ROM_SEARCH_GLOBS
-        for f in staged.glob(pattern)
+        for f in search_rom_folder(staged, logger=log)
         if f.suffix.lower() in _MSU1_ROM_EXTS and f.is_file() and _msu1_companions(f)
     ]
     if len(roms) != 1:
@@ -2170,22 +2226,20 @@ def _ranked_rom_files(candidates: Iterable[Path], base: Path, extensions: tuple[
     """
     ranked = []
     for p in candidates:
-        if p.name.startswith("."):
-            continue
         ext = p.suffix.lower()
         if ext not in extensions:
             continue
         try:
-            if not p.is_file():
+            rel = p.relative_to(base)
+            if has_hidden_part(rel) or not p.is_file():
                 continue
             real = p.resolve()
-            rel = p.relative_to(base)
         except (OSError, ValueError) as exc:
             log.debug("retroarch: skipping candidate %s, could not resolve it: %s", p, exc)
             continue
         if not real.is_relative_to(ROM_ROOT):
             continue
-        is_addon = 1 if _ADDON_RE.search(str(rel)) else 0
+        is_addon = 1 if ADDON_RE.search(str(rel)) else 0
         ranked.append(
             (
                 is_addon,
@@ -2748,7 +2802,7 @@ class Retroarch(Emulator):
         supports_states: Whether the loaded platform's core can save states.
         state_subtrees: `states`, where savestates land.
         supports_disc_swap: On; discs are swapped through the virtual tray.
-        supports_game_swap: On; only counts on a core that saves states.
+        supports_game_swap: On; the state swap only applies on a core that saves states.
         supports_menu: On; the Quick Menu is toggled over stdin.
         supports_settings_reset: On; a reset is applied to `CORE_OPTIONS_CFG`
             at the next launch.
@@ -2830,6 +2884,8 @@ class Retroarch(Emulator):
         RetroArch has no way to read the mounted disc back, so the broker
         remembers what it did and steps relative to that.
         """
+        self._ra_login: Optional[RetroAchievementsLogin] = None
+        """The login `apply_ra_login` handed over, held only until `launch` writes it to `broker.cfg`."""
         self._disc_lock = threading.Lock()
         """Serializes `swap_disc`, `save_state` and one resume load attempt.
 
@@ -3304,13 +3360,7 @@ class Retroarch(Emulator):
             return path
         if not path.is_dir():
             return None
-        candidates: list[Path] = []
-        for pattern in _ROM_SEARCH_GLOBS:
-            try:
-                candidates.extend(path.glob(pattern))
-            except OSError as exc:
-                log.debug("retroarch: could not scan rom folder %s for %r: %s", path, pattern, exc)
-                return None
+        candidates = search_rom_folder(path, logger=log)
         picked = _pick_rom_file(candidates, path, info["extensions"])
         if picked is None:
             picked = _pick_folder_archive(candidates, path, info)
@@ -3468,6 +3518,23 @@ class Retroarch(Emulator):
                 return None
             return self._wait_for_reply(prefixes, timeout)
 
+    def apply_ra_login(self, login: Optional[RetroAchievementsLogin]) -> None:
+        """Hold the player's RetroAchievements login for `launch` to pin in `broker.cfg`.
+
+        Args:
+            login: The controlling player's login, or None to pin it empty.
+        """
+        self._ra_login = login
+
+    @classmethod
+    def clear_ra_login(cls) -> None:
+        """Blank the RetroAchievements credentials in `broker.cfg`; see `_blank_ra_login`.
+
+        With `config_save_on_exit` pinned off, RetroArch never copies the pin
+        into `retroarch.cfg`, its keychain or an override.
+        """
+        _blank_ra_login()
+
     def launch(self, rom_path: Path, resume_slot: Optional[int]) -> None:
         """Start RetroArch on `rom_path` with the platform's core.
 
@@ -3507,7 +3574,10 @@ class Retroarch(Emulator):
         _pin_core_options(info)
         self._resume_settle = info.get("resume_settle", RESUME_LOAD_SETTLE)
         self._state_confirm_wait = info.get("state_confirm_wait", STATE_CONFIRM_WAIT)
-        cfg_path = _write_broker_cfg()
+        # The login is on disk from here until a teardown path clears it; the
+        # object lets go of it at once, since it outlives the session.
+        login, self._ra_login = self._ra_login, None
+        cfg_path = _write_broker_cfg(login)
 
         env = base_launch_env()
         binary = os.environ.get("RETROARCH_BIN", "retroarch")
