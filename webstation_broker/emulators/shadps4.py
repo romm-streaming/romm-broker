@@ -46,7 +46,14 @@ from typing import Any, Optional, Union
 
 from .. import imports, settings
 from . import extraction_cache
-from .base import Emulator, EmulatorNotInstalledError, base_launch_env, scrubbed_env, xdg_data_dir
+from .base import (
+    ADDON_RE,
+    Emulator,
+    EmulatorNotInstalledError,
+    base_launch_env,
+    scrubbed_env,
+    xdg_data_dir,
+)
 from .extraction_cache import ExtractionCache
 
 log = logging.getLogger(__name__)
@@ -331,10 +338,6 @@ def _archive_pkg_member(root: Path) -> Optional[Path]:
     return None
 
 
-_ADDON_RE = re.compile(r"(?:^|[^a-z0-9])(?:update|upd|dlc|patch)(?:[^a-z0-9]|$)", re.IGNORECASE)
-"""Matches update and DLC names: they sit beside base games in library folders, and the base game boots."""
-
-
 class _PkgKind(IntEnum):
     """What a PS4 `.pkg` header says the package is, in boot preference order."""
 
@@ -434,7 +437,7 @@ def _folder_packages(folder: Path, rom_root: Path) -> list[Path]:
         kind = _PkgKind.UNKNOWN
         if ext == ".pkg" and _is_inside(p, rom_root):
             kind = _pkg_kind(p)
-        is_addon = _ADDON_RE.search(p.relative_to(folder).as_posix()) is not None
+        is_addon = ADDON_RE.search(p.relative_to(folder).as_posix()) is not None
         ranked.append((kind, is_addon, ext != ".pkg", -st.st_size, p.name.lower(), p))
     return [entry[-1] for entry in sorted(ranked)]
 

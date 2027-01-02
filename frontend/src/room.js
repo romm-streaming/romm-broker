@@ -8,8 +8,8 @@ import {
     parseTouchOpacity,
 } from './touchOpacity.js';
 import { showsMenuButton, toggleEmulatorMenu } from './emulatorMenu.js';
-import { showsResetButton, requestCoreOptionsReset } from './coreOptionsReset.js';
-import { slotsOf } from './gamepadSlots.js';
+import { showsResetButton, requestCoreOptionsReset, resetPopoverPosition } from './coreOptionsReset.js';
+import { slotBadgesHTML, slotsOf } from './gamepadSlots.js';
 import { seatTokenRejected } from './seatToken.js';
 import { createSwapGeneration, renderSwapView, swapViewForMessage, swapViewForPhase } from './gameSwap.js';
 import {
@@ -3162,10 +3162,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (user.has_mk) {
             status.push(`<i class="fas fa-keyboard held" title="${t('people.hasInput')}"></i>`);
         }
-        if (user.slot) {
-            const slot = Number(user.slot);
-            status.push(`<span class="people-slot" title="${t('people.gamepad', { number: slot })}"><i class="fas fa-gamepad"></i>${slot}</span>`);
-        }
+        status.push(slotBadgesHTML(user.slot, number => t('people.gamepad', { number })));
         let action = '';
         if (COLLAB_DATA.userRole === 'controller' && role === 'participant' && user.online) {
             const target = user.has_mk ? COLLAB_DATA.userPublicId : user.publicId;
@@ -3805,12 +3802,15 @@ document.addEventListener('DOMContentLoaded', async () => {
     const resetCancelBtn = document.getElementById('core-options-reset-cancel');
     const isResetPopoverOpen = () => !resetPopover.classList.contains('hidden');
     const placeResetPopover = () => {
-        const btn = resetBtn.getBoundingClientRect();
-        const width = resetPopover.offsetWidth;
-        const fitsRight = btn.right + POPOVER_GAP + width + POPOVER_GAP <= window.innerWidth;
-        const left = fitsRight ? btn.right + POPOVER_GAP : btn.left - POPOVER_GAP - width;
-        resetPopover.style.left = `${Math.max(POPOVER_GAP, left)}px`;
-        resetPopover.style.bottom = `${Math.max(POPOVER_GAP, window.innerHeight - btn.bottom)}px`;
+        const pos = resetPopoverPosition(
+            resetBtn.getBoundingClientRect(),
+            document.getElementById('stream-buttons').getBoundingClientRect(),
+            {width: resetPopover.offsetWidth, height: resetPopover.offsetHeight},
+            {width: window.innerWidth, height: window.innerHeight},
+            POPOVER_GAP,
+        );
+        resetPopover.style.left = `${pos.left}px`;
+        resetPopover.style.bottom = `${pos.bottom}px`;
     };
     const setResetPopover = (open) => {
         resetPopover.classList.toggle('hidden', !open);

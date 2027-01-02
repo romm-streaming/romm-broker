@@ -22,10 +22,11 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, Optional
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from webstation_broker import imports, saves, screenshot, selkies, session, settings
+from webstation_broker import compat, imports, saves, screenshot, selkies, session, settings
 from webstation_broker.app import create_app
 from webstation_broker.emulators import (
     base,
@@ -331,6 +332,37 @@ def no_frame_capture(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch: Pytest's attribute patcher, undone when the test ends.
     """
     monkeypatch.setattr(screenshot, "capture_frame", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def no_romm(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Refuse the RomM version probe, and forget its answers around every test.
+
+    Every launch asks the callback origin for its version. Without this each
+    one would try to resolve the test client's host on the real network.
+
+    Args:
+        monkeypatch: Pytest's attribute patcher, undone when the test ends.
+
+    Yields:
+        Nothing; the probe cache is cleared on both sides.
+    """
+
+    def _refuse(request: httpx.Request) -> httpx.Response:
+        """Fail like a RomM that is not listening.
+
+        Args:
+            request: The probe.
+
+        Raises:
+            httpx.ConnectError: Always.
+        """
+        raise httpx.ConnectError("no RomM in tests", request=request)
+
+    monkeypatch.setattr(compat, "_transport", httpx.MockTransport(_refuse))
+    compat.forget()
+    yield
+    compat.forget()
 
 
 @pytest.fixture(autouse=True)

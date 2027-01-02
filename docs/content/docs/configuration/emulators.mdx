@@ -26,6 +26,8 @@ so `xdotool` hotkeys, `WM_DELETE_WINDOW` shutdowns, or toolkit rendering behave
 consistently with the image's desktop entries: `QT_QPA_PLATFORM=xcb` for
 Azahar, Dolphin, Eden, PPSSPP and RPCS3; `GDK_BACKEND=x11` for Cemu; and
 `SDL_VIDEODRIVER=x11` for Flycast and ScummVM.
+Supermodel prefers native Wayland (`SDL_VIDEODRIVER=wayland,x11`) and uses
+`x11` alone in X11-only sessions.
 
 ## PCSX2
 
@@ -51,14 +53,17 @@ downloads it from the `latest` release of `PCSX2/pcsx2_patches` when it is
 missing, invalid, or older than a week, checks the download is a valid zip of
 `.pnach` patches, and moves it into place with `sudo`. A missing or invalid
 bundle is fetched before the game starts, which can hold a launch for up to
-about a minute; a week-old one is refreshed in the background. A failed
-fetch is logged and the game boots with whatever bundle is there, or none.
+about a minute; a week-old one is refreshed in the background. When `sudo` is
+disabled or unavailable (such as `DISABLE_SUDO=true` or `HARDEN_DESKTOP=true`),
+the broker logs one warning and skips fetching for the rest of the process
+instead of re-downloading on every launch. A failed fetch is logged and the
+game boots with whatever bundle is there, or none.
 
 ## DuckStation
 
 | Env var | Default | Purpose |
 | --- | --- | --- |
-| `DUCKSTATION_BIN` | `/usr/bin/duckstation-qt` | DuckStation binary (image wrapper around `/opt/duckstation/AppRun`). |
+| `DUCKSTATION_BIN` | `/usr/bin/duckstation-qt` | DuckStation binary (a link to `/home/duckstation/AppRun`, the build the image compiles from source). |
 | `DUCKSTATION_LOG_PATH` | `/config/duckstation.log` | Where DuckStation's stdout/stderr is captured. |
 | `DUCKSTATION_STOP_WAIT` | `30` | SIGTERM grace before SIGKILL; the graceful shutdown serialises the resume state. |
 
@@ -328,3 +333,11 @@ and the save state together at the top level.
 | `SCUMMVM_FILL_SCREEN_WAIT` | `10` | Seconds to wait for the game window to appear before giving up on growing it. |
 | `SCUMMVM_FILL_SCREEN_POLL` | `2` | Seconds between checks that the game window still matches the display, which changes size with whichever client is connected. |
 | `SCUMMVM_STOP_WAIT` | `10` | Seconds SIGTERM gets, which ScummVM spends flushing its config, before escalating to SIGKILL. |
+
+## Supermodel
+
+| Env var | Default | Purpose |
+| --- | --- | --- |
+| `SUPERMODEL_BIN` | `/opt/supermodel/supermodel` | Supermodel binary. |
+| `SUPERMODEL_LOG_PATH` | `/config/supermodel.log` | Where Supermodel's stdout/stderr is captured. |
+| `SUPERMODEL_STOP_WAIT` | `15` | Seconds SIGTERM gets, which Supermodel spends writing NVRAM, before escalating to SIGKILL. |

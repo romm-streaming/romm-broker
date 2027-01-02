@@ -22,14 +22,16 @@ from pathlib import Path, PurePosixPath
 from threading import Lock, Thread
 from typing import Any, Optional, Union
 
-from .. import firmware, imports, memcard
+from .. import firmware, imports, memcard, settings
 from . import pine
 from .base import (
     XDG_RUNTIME_DIR,
     Emulator,
     base_launch_env,
     disc_number,
+    has_hidden_part,
     scrubbed_env,
+    search_rom_folder,
     xdg_config_dir,
 )
 
@@ -103,8 +105,19 @@ _INSTALL = "/usr/bin/install"
 """Copies the validated download to a root-owned staging name beside `PATCHES_ZIP`."""
 _MV = "/usr/bin/mv"
 """Renames the staged copy over `PATCHES_ZIP`, atomic because both sit in one directory."""
+_TRUE = "/usr/bin/true"
+"""Target of the `sudo -n` availability probe, absolute like `_INSTALL` and `_MV`."""
 _PATCHES_LOCK = Lock()
 """Held for a whole fetch, so overlapping launches never run two at once."""
+_PATCHES_SUDO_LOCK = Lock()
+"""Serializes the one-time sudo availability probe across launch and background threads."""
+_patches_sudo_usable: Optional[bool] = None
+"""Cached sudo availability for patches refresh (`None` until first checked).
+
+Once sudo is found disabled or unusable, the process remembers that so later
+launches skip quietly without re-probing, re-downloading, or repeating the
+warning.
+"""
 
 
 def _fetch_enabled(value: str) -> bool:
@@ -239,7 +252,6 @@ ROM_EXTENSIONS = (".chd", ".iso", ".cso", ".zso", ".gz", ".mdf", ".dump", ".bin"
 A folder holding several candidates picks by this order so a `.chd` beats the
 raw `.bin` beside it.
 """
-_ROM_SEARCH_GLOBS = ("*", "*/*")
 
 
 def _pick_rom_file(candidates: Iterable[Path], base: Path) -> Optional[Path]:
@@ -259,16 +271,14 @@ def _pick_rom_file(candidates: Iterable[Path], base: Path) -> Optional[Path]:
     """
     ranked = []
     for p in candidates:
-        if p.name.startswith("."):
-            continue
         ext = p.suffix.lower()
         if ext not in ROM_EXTENSIONS:
             continue
         try:
-            if not p.is_file():
+            rel = p.relative_to(base)
+            if has_hidden_part(rel) or not p.is_file():
                 continue
             real = p.resolve()
-            rel = p.relative_to(base)
         except (OSError, ValueError) as exc:
             log.debug("pcsx2: skipping the unusable rom candidate %s under %s: %s", p, base, exc)
             continue
@@ -740,6 +750,70 @@ def _run_step(verb: str, cmd: list[str], timeout: float) -> bool:
     return True
 
 
+def _sudo_unavailable_reason() -> Optional[str]:
+    """Report why passwordless sudo cannot install `patches.zip`, or None if it can.
+
+    Checks `DISABLE_SUDO` and the sudo binary's own existence and execute bit
+    before spawning a subprocess, then probes with `sudo -n /usr/bin/true` so
+    missing sudoers rules are caught before curl downloads anything.
+
+    Returns:
+        None when passwordless sudo is usable, otherwise a short reason it is not.
+    """
+    if settings.truthy(os.environ.get("DISABLE_SUDO")):
+        return "DISABLE_SUDO is set"
+    try:
+        if not Path(_SUDO).is_file() or not os.access(_SUDO, os.X_OK):
+            return f"{_SUDO} is missing or not executable"
+    except OSError as exc:
+        return f"cannot check {_SUDO}: {exc}"
+    try:
+        result = subprocess.run(
+            [_SUDO, "-n", _TRUE],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=5,
+            env=scrubbed_env(),
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"sudo probe failed: {exc}"
+    if result.returncode != 0:
+        detail = result.stderr.strip()
+        if detail:
+            return f"sudo -n exited {result.returncode}: {detail}"
+        return f"sudo -n exited {result.returncode}"
+    return None
+
+
+def _patches_sudo_available() -> bool:
+    """Check whether passwordless sudo is usable, warning once when it is not.
+
+    Caches the result for the rest of the process so a hardened container
+    (such as `DISABLE_SUDO=true` or `HARDEN_DESKTOP=true`) logs a single clear
+    warning and skips later launches without re-downloading `patches.zip`.
+
+    Returns:
+        True when passwordless sudo is available, False otherwise.
+    """
+    global _patches_sudo_usable
+    with _PATCHES_SUDO_LOCK:
+        if _patches_sudo_usable is not None:
+            return _patches_sudo_usable
+        reason = _sudo_unavailable_reason()
+        if reason is None:
+            _patches_sudo_usable = True
+            return True
+        _patches_sudo_usable = False
+        log.warning(
+            "patches fetch: sudo is unavailable (%s), skipping patches.zip refresh "
+            "(install %s at container init or set PCSX2_PATCHES_FETCH=false)",
+            reason,
+            PATCHES_ZIP,
+        )
+        return False
+
+
 def _refresh_patches_zip() -> bool:
     """Download the patch bundle and move it into the path PCSX2 reads.
 
@@ -771,6 +845,8 @@ def _refresh_patches_zip() -> bool:
                 "patches fetch: %s does not exist, is PCSX2 installed? skipping",
                 PATCHES_ZIP.parent,
             )
+            return False
+        if not _patches_sudo_available():
             return False
         with tempfile.TemporaryDirectory(prefix="pcsx2-patches-") as tmp:
             download = Path(tmp) / "patches.zip"
@@ -850,12 +926,16 @@ def _ensure_patches_zip() -> None:
     A missing or unusable bundle is fetched inline, since PCSX2 opens it at
     boot and a later fetch would come too late for this session. A usable but
     stale one is refreshed on a background thread and this launch boots with
-    what is there. A fresh one costs nothing.
+    what is there. A fresh one costs nothing. When passwordless sudo is
+    disabled or unavailable, one warning is logged and refreshes are skipped
+    for the rest of the process.
     """
-    if not PATCHES_FETCH:
+    if not PATCHES_FETCH or _patches_sudo_usable is False:
         return
     problem = _patches_zip_problem(PATCHES_ZIP)
     if problem is not None:
+        if not _patches_sudo_available():
+            return
         log.info("patches fetch: %s is %s, fetching it before launch", PATCHES_ZIP, problem)
         _refresh_patches_zip()
         return
@@ -865,6 +945,8 @@ def _ensure_patches_zip() -> None:
         log.warning("patches fetch: could not stat %s: %s", PATCHES_ZIP, exc)
         return
     if age >= PATCHES_MAX_AGE:
+        if not _patches_sudo_available():
+            return
         log.info(
             "patches fetch: %s is %.0f days old, refreshing in the background",
             PATCHES_ZIP,
@@ -1224,7 +1306,7 @@ def _pine_game_serial() -> Optional[str]:
 class Pcsx2(Emulator):
     """PlayStation 2 sessions on pcsx2-qt.
 
-    The broker launches `pcsx2-qt -batch -fullscreen -- <disc>` after forcing
+    The broker launches `pcsx2-qt -nogui -batch -fullscreen -- <disc>` after forcing
     its settings into PCSX2.ini (PINE on, fullscreen, no shutdown confirm, no
     setup wizard, no state on shutdown, the broker's folder card in Slot 1)
     and binding Pad1 to the Selkies SDL gamepad. Save states are driven over
@@ -1257,7 +1339,7 @@ class Pcsx2(Emulator):
         memory_card_marker: File whose presence makes PCSX2 treat a directory as a folder card.
         rom_extensions: Bootable disc formats, best first.
         supports_states: True, states are saved and loaded over PINE.
-        supports_game_swap: True, a game can be swapped out in the room.
+        supports_game_swap: True, a swap-out saves a live state first.
         state_slot: The slot this instance works in, echoed back as the effective slot.
             Defaults to `STATE_SLOT` and is the only slot any state operation reads.
         state_dir: Where PCSX2 writes `.p2s` files.
@@ -1316,14 +1398,7 @@ class Pcsx2(Emulator):
             return path
         if not path.is_dir():
             return None
-        candidates: list[Path] = []
-        for pattern in _ROM_SEARCH_GLOBS:
-            try:
-                candidates.extend(path.glob(pattern))
-            except OSError as exc:
-                # One unreadable subdirectory must not discard what the other
-                # patterns already found and report the disc as unbootable.
-                log.warning("pcsx2: search of %s for %s failed: %s", path, pattern, exc)
+        candidates = search_rom_folder(path, logger=log)
         return _pick_rom_file(candidates, path)
 
     def memory_card_path(self, platform: Optional[str] = None) -> Optional[Path]:
@@ -1381,10 +1456,26 @@ class Pcsx2(Emulator):
         # run writes all belong to the tree the broker reads back.
         env = base_launch_env()
         env["XDG_CONFIG_HOME"] = str(DATA_DIR.parent)
+        env["QT_QPA_PLATFORM"] = "xcb"
         log.info(
             "launching pcsx2 (rom=%s, resume_slot=%s, data=%s)", rom_path, resume_slot, DATA_DIR
         )
-        self._spawn([binary, "-batch", "-fullscreen", "--", str(rom_path)], env)
+        # -nogui: otherwise pcsx2-qt shows and focuses its game list window, which
+        # selkies-wm then keeps above the unfocused fullscreen game.
+        # -name lets only broker-launched windows match the no-decoration rule.
+        self._spawn(
+            [
+                binary,
+                "-name",
+                "romm-pcsx2",
+                "-nogui",
+                "-batch",
+                "-fullscreen",
+                "--",
+                str(rom_path),
+            ],
+            env,
+        )
 
         # Always: the watchdog verifies boot, and delivers a state only if one
         # was asked for.

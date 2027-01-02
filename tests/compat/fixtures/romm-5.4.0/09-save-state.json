@@ -1,0 +1,25 @@
+{
+  "name": "Save state into a slot",
+  "source": "backend/handler/streaming/commands.py:139 (save_state); caller endpoints/streaming.py:1457",
+  "method": "POST",
+  "path": "/streaming/api/session/save-state",
+  "headers": {
+    "X-Broker-Secret": "{secret}",
+    "Content-Type": "application/json",
+    "Content-Length": "{content_length}"
+  },
+  "json": {
+    "slot": 10
+  },
+  "reads": {
+    "saved": "bool"
+  },
+  "expect_values": {
+    "saved": true
+  },
+  "accepts_status": [
+    200
+  ],
+  "needs_session": true,
+  "notes": "Slot 10 is RetroArch's autosave_slot in RomM's capability table (max_slots 0), the only slot RomM sends for SNES/RetroArch; other emulators send 1..max_slots or their autosave slot (pcsx2 1-10, dolphin 1-8). Success is bool(body.get('saved', False)) on the webstation protocol; a falsy/absent key or any error becomes a 502 to the player. Depends on emulator state (a running game). Timeout is STREAMING_SAVE_TIMEOUT. Path carries RomM's default webstation subfolder '/streaming' (config `subfolder`, protocol.py:149-168); it matches the broker's default SUBFOLDER/PREFIX. X-Broker-Secret is only sent when a broker_secret is configured. Sent with stdlib urllib, which also adds Host, User-Agent, Accept-Encoding: identity and Connection: close."
+}

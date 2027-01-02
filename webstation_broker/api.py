@@ -27,7 +27,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field, SecretStr, ValidationError, field_validator
 
-from . import callback, firmware, imports, memcard, saves, screenshot, selkies, session, settings
+from . import callback, compat, firmware, imports, memcard, saves, screenshot, selkies, session, settings
 from .emulators import (
     REGISTRY,
     arcade_cores,
@@ -132,17 +132,16 @@ def _refuse_while_swapping(op: str) -> None:
         raise HTTPException(status_code=409, detail="a game swap is in progress")
 
 
-def _can_swap_game(emulator: Emulator) -> bool:
-    """Whether a game on `emulator` can be swapped out for another in the same room.
+def _swap_keeps_state(emulator: Union[Emulator, type[Emulator]]) -> bool:
+    """Whether swapping a game out of `emulator` saves a live state first.
 
-    The swap-out saves a state before it stops the game, so an emulator (or a
-    RetroArch core) with no save states cannot take part whatever its flag says.
+    Shared by swap-out and the capabilities route so the two cannot drift.
 
     Args:
-        emulator: The running game's emulator.
+        emulator: The emulator, running or not, or its class.
 
     Returns:
-        True when the emulator opts in and can save states.
+        True when the emulator opts in to the state swap and can save states.
     """
     return bool(emulator.supports_game_swap and emulator.supports_states)
 
@@ -1167,6 +1166,41 @@ def _launch_error(emulator: str, exc: Exception) -> HTTPException:
     return HTTPException(status_code=500, detail=detail)
 
 
+async def _detect_romm(base_url: str, request: Request) -> str:
+    """Learn which RomM asked for this launch, without ever failing it.
+
+    Args:
+        base_url: The RomM origin the callback resolved to; its heartbeat is
+            asked when the request names no version.
+        request: The launch request, whose `X-RomM-Version` header wins.
+
+    Returns:
+        The version as RomM wrote it, or `unknown` when it could not be
+        learned, in which case nothing is gated.
+    """
+    try:
+        return str(await compat.romm_version(base_url, request.headers.get("x-romm-version")))
+    except Exception:
+        # Detection only ever switches a workaround on; a bug in it must not
+        # cost the player their launch.
+        log.exception("version probe: detection failed, reporting RomM as unknown and gating nothing")
+        return str(compat.NEWEST)
+
+
+def _romm_report(game: Optional[dict[str, Any]]) -> tuple[Optional[str], dict[str, bool]]:
+    """Report the RomM version a game was launched by, and what it handles.
+
+    Args:
+        game: The session's game, or None or empty between the games of a swap.
+
+    Returns:
+        The version string recorded at launch (None when there is no game) and
+        every `compat.FEATURES` name mapped to whether that RomM handles it.
+    """
+    version = (game or {}).get("romm_version")
+    return version, compat.flags(compat.parse(version))
+
+
 async def _start_session(body: ActivateIn, request: Request) -> dict[str, Any]:
     """Open a room and launch its first game, with the session lock already held.
 
@@ -1582,6 +1616,7 @@ async def _launch_game(body: GameIn, request: Request, route: str) -> dict[str, 
     # The login is the emulator's alone; nothing the session keeps carries it.
     payload = body.model_dump(exclude={"retroachievements"})
     payload["callback"] = _resolve_callback(body.callback, request)
+    romm = await _detect_romm(payload["callback"]["base_url"], request)
     new_room = route == "activate"
     if new_room:
         sess = session.new_session(payload, emulator, str(rom_file) if rom_file else None)
@@ -1597,14 +1632,17 @@ async def _launch_game(body: GameIn, request: Request, route: str) -> dict[str, 
     )
     identity = emulator.import_identity or imports.SessionIdentity(None, "none")
     game["import_identity"] = {"value": identity.value, "source": identity.source}
+    game["romm_version"] = romm
+    emulator.romm_version = romm
 
     log.info(
-        "session %s %s: game %s, emulator=%s multiplayer=%s",
+        "session %s %s: game %s, emulator=%s multiplayer=%s romm=%s",
         sess["id"],
         "started" if new_room else "swapped in a game",
         game["game_id"],
         body.emulator,
         sess["multiplayer"],
+        romm,
     )
 
     resume_slot = save.resume_slot if save else None
@@ -2023,7 +2061,8 @@ async def _end_game(
     """Save state, stop the room's game, dump its save delta, upload it, and report.
 
     A `save_slot` of None ends the game without writing a state (a swap-out
-    passes None, having saved its state with the game still running). Otherwise the
+    passes None after its own live state, or on an emulator that keeps no
+    state and writes none on exit). Otherwise the
     streamed desktop is captured first and, once the state is confirmed,
     kept on the emulator as the frame RomM fetches beside it. The save dump
     still runs: the game's own save data belongs to the player either way, so an
@@ -2404,12 +2443,15 @@ async def reset_core_options(
     return {"status": "pending"}
 
 
-def _capable_emulator(op: str, capable: Callable[[Emulator], bool], lacks: str) -> Emulator:
+def _capable_emulator(
+    op: str, capable: Optional[Callable[[Emulator], bool]] = None, lacks: str = ""
+) -> Emulator:
     """Return the running emulator, if it is in a position to take `op`.
 
     Args:
         op: The operation's name for the refusal logs.
-        capable: Whether the emulator supports the operation at all.
+        capable: Whether the emulator supports the operation at all, or None
+            for an operation every emulator supports.
         lacks: What the emulator is missing, for the 400 refusal.
 
     Returns:
@@ -2418,7 +2460,7 @@ def _capable_emulator(op: str, capable: Callable[[Emulator], bool], lacks: str) 
     Raises:
         HTTPException: 409 when no session is active, a game swap is between
             its two games, or the emulator is not running; 400 when `capable`
-            is false for the emulator.
+            is given and false for the emulator.
     """
     sess = session.SESSION
     if sess is None or not sess.get("active"):
@@ -2426,7 +2468,7 @@ def _capable_emulator(op: str, capable: Callable[[Emulator], bool], lacks: str) 
         raise HTTPException(status_code=409, detail="no active session")
     _refuse_while_swapping(op)
     emulator = sess["game"]["emulator_obj"]
-    if not capable(emulator):
+    if capable is not None and not capable(emulator):
         log.debug("%s refused: %s %s", op, emulator.display_name, lacks)
         raise HTTPException(status_code=400, detail=f"{emulator.display_name} {lacks}")
     if not emulator.alive():
@@ -2474,7 +2516,9 @@ def _readable_emulator() -> Emulator:
         The live session's emulator, or the retired one from the last exit.
 
     Raises:
-        HTTPException: 409 when there is neither a live session nor a retired one.
+        HTTPException: 404 when there is neither a live session nor a retired one,
+            the same "nothing here" answer as an empty slot: nothing is in
+            conflict, there is just no state to hand out.
     """
     game = session.current_game()
     if game is not None:
@@ -2484,7 +2528,7 @@ def _readable_emulator() -> Emulator:
     retired = session.LAST_EXIT
     if retired is None:
         log.debug("state read refused: no session to read a state from")
-        raise HTTPException(status_code=409, detail="no session to read a state from")
+        raise HTTPException(status_code=404, detail="no session to read a state from")
     return retired["emulator_obj"]
 
 
@@ -2601,75 +2645,108 @@ async def swap_disc(body: DiscIn) -> dict[str, str]:
 
 @secret_router.post("/api/session/swap-out")
 async def swap_out(slot: int = Query(default=0, ge=-1, le=10)) -> dict[str, Any]:
-    """Save and stop the room's game, keeping the room open for the next one.
+    """Stop the room's game, keeping the room open for the next one.
 
-    The first half of an in-session game swap. A state is saved first, with
-    the emulator still running, and a state that does not save aborts the
-    swap with the game left running and the room as it was: nothing is
-    stopped before the save is confirmed. Then the game ends exactly as on an
-    exit (`_end_game`): the emulator is stopped, the save delta dumped and
+    The first half of an in-session game swap. On an emulator that keeps a
+    state (`_swap_keeps_state`) a state is saved first, with the emulator
+    still running, and a state that does not save aborts the swap with the
+    game left running and the room as it was: nothing is stopped before the
+    save is confirmed. Any other emulator is swapped out without a live
+    state. One that writes a resume state on its own graceful stop
+    (`saves_state_on_exit`: DuckStation, RPCS3, Flycast) is stopped as on an
+    exit with `slot`, so that exit state is confirmed and reported; the rest
+    are stopped as on an exit with no slot. Then the game ends exactly as on an exit
+    (`_end_game`): the emulator is stopped, the save delta dumped and
     uploaded under the game's own id, and the game kept in
     `session.LAST_EXIT` so RomM can pull its state. The room, its seats,
     invites and stream tokens stay, the session enters the `swapping` phase,
     and the room is ended if no game is swapped in within `GAME_SWAP_TIMEOUT`.
 
     Args:
-        slot: The state slot to save into, resolved to the emulator's working slot.
+        slot: The state slot to save into, resolved to the emulator's working
+            slot. Passed to the exit of an emulator that saves on exit, and
+            ignored by any other emulator that keeps no state.
 
     Returns:
-        The exit report from `_end_game`, with `status` `swapped_out` and `phase`.
+        The exit report from `_end_game`, with `status` `swapped_out`,
+        `phase`, and `state_kept`, whether a state of the game was kept.
 
     Raises:
         HTTPException: 403 on a bad secret; 409 when no session is active, a
             swap is already in progress, the emulator is not running, or
-            another session operation is in flight; 400 when the emulator
-            cannot take part in a game swap; 502 when the state did not save
-            (the game keeps running).
+            another session operation is in flight; 502 when the state did
+            not save on an emulator that keeps one (the game keeps running).
     """
     with _session_operation("swap-out"):
-        emulator = _capable_emulator("swap-out", _can_swap_game, "cannot swap games")
+        emulator = _capable_emulator("swap-out")
         sess = session.SESSION
         outgoing = _game_name(sess["game"])
         await _tell_room_swap("saving", outgoing, False)
-        frame = await anyio.to_thread.run_sync(screenshot.capture_frame)
-        try:
-            saved = await anyio.to_thread.run_sync(emulator.save_state, slot)
-        except Exception:
-            log.error("swap-out: session %s: the state save raised", sess["id"], exc_info=True)
-            saved = False
-        state_file = None
-        if saved:
-            path = await anyio.to_thread.run_sync(emulator.state_path)
-            try:
-                st = path.stat() if path is not None else None
-            except OSError as exc:
-                log.warning("swap-out: could not stat saved state %s: %s", path, exc)
-                st = None
-            if st is None:
-                saved = False
-            else:
-                state_file = {"path": str(path), "size": st.st_size, "mtime": st.st_mtime}
-        if not saved:
-            log.error(
-                "swap-out: session %s: the state did not save, %s keeps running",
-                sess["id"],
-                emulator.name,
-            )
-            await _tell_room_swap("failed", outgoing, True)
-            raise HTTPException(
-                status_code=502, detail="the state did not save; the current game keeps running"
-            )
-        emulator.state_screenshot = frame
+        if _swap_keeps_state(emulator):
+            exit_slot = None
+            state_report = await _swap_out_live_state(emulator, slot, outgoing)
+        else:
+            # No live state. An emulator that saves on exit gets the slot so
+            # its exit state is confirmed and reported; the save dump runs
+            # inside `_end_game` either way.
+            exit_slot = slot if emulator.saves_state_on_exit else None
+            state_report = None
         report = await _end_game(
-            None,
-            ending="Game swapped out",
-            state_report={"state_saved": True, "state_slot": emulator.state_slot, "state_file": state_file},
-            swapping=True,
+            exit_slot, ending="Game swapped out", state_report=state_report, swapping=True
         )
         _arm_swap_timeout()
-    report["status"] = "swapped_out"
-    report["phase"] = session.PHASE_SWAPPING
-    return report
+        report["status"] = "swapped_out"
+        report["phase"] = session.PHASE_SWAPPING
+        report["state_kept"] = bool(report.get("state_saved"))
+        return report
+
+
+async def _swap_out_live_state(emulator: Emulator, slot: int, outgoing: Optional[str]) -> dict[str, Any]:
+    """Save a live state for swap-out, with the game still running.
+
+    Args:
+        emulator: The running emulator, one that keeps a state on swap.
+        slot: The state slot to save into.
+        outgoing: The outgoing game's name for the room's failure notice.
+
+    Returns:
+        The state half of the exit report: `state_saved`, `state_slot` and
+        `state_file`, for `_end_game` to merge.
+
+    Raises:
+        HTTPException: 502 when the state did not save (the game keeps running).
+    """
+    sess = session.SESSION
+    frame = await anyio.to_thread.run_sync(screenshot.capture_frame)
+    try:
+        saved = await anyio.to_thread.run_sync(emulator.save_state, slot)
+    except Exception:
+        log.error("swap-out: session %s: the state save raised", sess["id"], exc_info=True)
+        saved = False
+    state_file = None
+    if saved:
+        path = await anyio.to_thread.run_sync(emulator.state_path)
+        try:
+            st = path.stat() if path is not None else None
+        except OSError as exc:
+            log.warning("swap-out: could not stat saved state %s: %s", path, exc)
+            st = None
+        if st is None:
+            saved = False
+        else:
+            state_file = {"path": str(path), "size": st.st_size, "mtime": st.st_mtime}
+    if not saved:
+        log.error(
+            "swap-out: session %s: the state did not save, %s keeps running",
+            sess["id"],
+            emulator.name,
+        )
+        await _tell_room_swap("failed", outgoing, True)
+        raise HTTPException(
+            status_code=502, detail="the state did not save; the current game keeps running"
+        )
+    emulator.state_screenshot = frame
+    return {"state_saved": True, "state_slot": emulator.state_slot, "state_file": state_file}
 
 
 @secret_router.post("/api/session/swap-in")
@@ -2795,10 +2872,10 @@ async def get_state_file() -> Response:
         and for a launcher that fronts many cores `X-State-Core` and `X-State-Library`.
 
     Raises:
-        HTTPException: 403 on a bad secret; 409 when there is no session to
-            read from or another session operation is in flight; 404 when the
-            slot has no state file; 500 when the file cannot be read; 413 when
-            it exceeds STATE_FILE_MAX_BYTES.
+        HTTPException: 403 on a bad secret; 409 when another session operation
+            is in flight; 404 when there is neither a live nor a retired session
+            to read from, or the slot has no state file; 500 when the file cannot
+            be read; 413 when it exceeds STATE_FILE_MAX_BYTES.
     """
     # Under the session lock so the read never starts on a slot an exit or a
     # push is part way through writing: half a state serves as a whole one, and
@@ -2860,9 +2937,9 @@ async def get_state_screenshot() -> Response:
         The frame as a PNG.
 
     Raises:
-        HTTPException: 403 on a bad secret; 409 when there is no session to
-            read from or another session operation is in flight; 404 when the
-            slot's state has no frame.
+        HTTPException: 403 on a bad secret; 409 when another session operation
+            is in flight; 404 when there is neither a live nor a retired session
+            to read from, or the slot's state has no frame.
     """
     with _session_operation("state-screenshot read"):
         emulator = _readable_emulator()
@@ -3446,11 +3523,15 @@ async def status() -> dict[str, Any]:
         the two games of a swap), `game_id`, `emulator`, `rom`, `rom_file` and
         `multiplayer` flag, whether the process is `emulator_alive`, the
         emulator's `boot_failed`, `extraction_phase`, `supports_states`,
-        `supports_game_swap` and `state_slot` signals, `started_at`, the
+        `supports_game_swap`, `swap_keeps_state` and `state_slot` signals, `started_at`, the
         controlling `user` and the seated `viewers`. While swapping there is no
         game, so the game fields are None and the flags False. Both shapes
         carry `last_exit`, how the most recent game end of this broker process
-        went (an exit or a swap-out), or None before the first one.
+        went (an exit or a swap-out), or None before the first one. An active
+        session also carries `romm_version` (what the RomM that launched the
+        game reported, `unknown` when it could not be learned, None while
+        swapping) and `features` (each `compat.FEATURES` name, True when that
+        RomM handles it; all True while `romm_version` is None or `unknown`).
 
     Raises:
         HTTPException: 403 on a bad secret.
@@ -3460,7 +3541,10 @@ async def status() -> dict[str, Any]:
         return {"active": False, "last_exit": session.LAST_OUTCOME}
     game = sess.get("game") or {}
     emulator = game.get("emulator_obj")
+    romm_version, features = _romm_report(game)
     return {
+        "romm_version": romm_version,
+        "features": features,
         "last_exit": session.LAST_OUTCOME,
         "active": sess.get("active", False),
         "session_id": sess["id"],
@@ -3483,9 +3567,11 @@ async def status() -> dict[str, Any]:
         # The emulator class is the authority on what it can do, so RomM reads
         # this rather than keeping its own per-emulator table.
         "supports_states": emulator.supports_states if emulator else False,
-        # Whether the host may swap this game out for another in the same
-        # room; RomM disables its picker with a reason when it is off.
-        "supports_game_swap": _can_swap_game(emulator) if emulator else False,
+        # Every running game can be swapped out for another in the same
+        # room; False only while there is no game (the swapping phase).
+        "supports_game_swap": emulator is not None,
+        # Whether that swap saves a state first; False means the game starts fresh next time.
+        "swap_keeps_state": _swap_keeps_state(emulator) if emulator else False,
         # The slot every state route resolves to. There is only one because
         # RomM holds the library of states.
         "state_slot": emulator.state_slot if emulator else None,
@@ -3497,6 +3583,66 @@ async def status() -> dict[str, Any]:
             for v in sess.get("viewers", [])
         ],
     }
+
+
+def _capability_flags(emulator: Union[Emulator, type[Emulator]]) -> dict[str, bool]:
+    """Return the state flags RomM needs to label a game before it runs.
+
+    Args:
+        emulator: A launcher instance (no process is started), or a launcher
+            class whose flags are plain class attributes.
+
+    Returns:
+        `supports_states` and `swap_keeps_state`.
+    """
+    return {
+        "supports_states": bool(emulator.supports_states),
+        "swap_keeps_state": _swap_keeps_state(emulator),
+    }
+
+
+@functools.lru_cache(maxsize=1)
+def _capabilities() -> dict[str, Any]:
+    """Build the capabilities table once; it is static per broker build.
+
+    Returns:
+        The `/api/capabilities` response body.
+    """
+    platforms = {}
+    for slug in sorted(retroarch.PLATFORMS):
+        inst = retroarch.Retroarch()
+        inst.platform = slug
+        platforms[slug] = _capability_flags(inst)
+    # Every other launcher's flags are class attributes, so read them off the
+    # class: constructing one can touch disk (Xemu reads its TOML config).
+    # RetroArch's `supports_states` is a property, so it needs an instance.
+    emulators = {
+        name: _capability_flags(cls() if issubclass(cls, retroarch.Retroarch) else cls)
+        for name, cls in REGISTRY.items()
+    }
+    return {
+        "emulators": emulators,
+        # RetroArch's state support follows the platform's core (jaguar opts out).
+        "retroarch_platforms": platforms,
+    }
+
+
+@secret_router.get("/api/capabilities")
+async def capabilities() -> dict[str, Any]:
+    """Report what each emulator can do with states, whether or not it is running.
+
+    RomM uses it to mark swap targets that start fresh. RetroArch is listed
+    once under `emulators` and again per platform slug, since its state
+    support depends on the platform's core.
+
+    Returns:
+        `{"emulators": {name: flags}, "retroarch_platforms": {slug: flags}}`,
+        each `flags` holding `supports_states` and `swap_keeps_state`.
+
+    Raises:
+        HTTPException: 403 on a bad secret.
+    """
+    return _capabilities()
 
 
 def _archive_name(name: str) -> str:
@@ -3699,7 +3845,8 @@ async def context(
         only), `phase` (`playing` or `swapping`), `supportsSettingsReset`
         (whether the emulator has core options the room can reset; False
         between games), `settingsResetPending` (whether a reset is waiting for
-        the next launch) and the stream `iframeSrc`.
+        the next launch), `rommVersion` and `features` (as `romm_version` and
+        `features` on status) and the stream `iframeSrc`.
 
     Raises:
         HTTPException: 409 when no session is active, or when an invite arrival
@@ -3746,6 +3893,7 @@ async def context(
     log.debug("context: resolved %s as %s (session %s)", role, username, sess["id"])
     game = sess.get("game")
     emulator: Optional[Emulator] = game["emulator_obj"] if game else None
+    romm_version, features = _romm_report(sess.get("game"))
     supports_reset = bool(emulator is not None and emulator.supports_settings_reset)
     reset_pending = supports_reset and await anyio.to_thread.run_sync(
         emulator.settings_reset_pending
@@ -3763,6 +3911,8 @@ async def context(
         "emulator": emulator.name if emulator is not None else None,
         "phase": sess.get("phase", session.PHASE_PLAYING),
         "supportsSettingsReset": supports_reset,
+        "rommVersion": romm_version,
+        "features": features,
         "settingsResetPending": bool(reset_pending),
         # Relative to the page base; the token rides the fragment, which the
         # selkies client reads and no request line carries.
