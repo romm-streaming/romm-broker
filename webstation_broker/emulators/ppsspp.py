@@ -38,9 +38,13 @@ from . import extraction_cache
 from .base import (
     ROM_SEARCH_GLOBS,
     Emulator,
+    RetroAchievementsLogin,
     base_launch_env,
     has_hidden_part,
+    remove_stale_temp,
     search_rom_folder,
+    set_ini_keys,
+    write_private_file,
     xdg_config_dir,
     xdg_data_dir,
 )
@@ -263,6 +267,30 @@ See the `SAVE_KEY` note for where 71/72 come from. These are merged into
 whatever the action already carries rather than replacing it, so a pad button
 or a second key the player mapped to Save State keeps working.
 """
+
+RA_TOKEN_PATH = SYSTEM_DIR / "ppsspp_retroachievements.dat"
+"""File holding PPSSPP's raw RetroAchievements Connect token (`NativeSaveSecret("retroachievements")`)."""
+
+RA_INI_SECTION = "Achievements"
+"""`ppsspp.ini` section registered for `achievementSettings` in PPSSPP `Core/Config.cpp`."""
+
+RA_USERNAME_KEY = "AchievementsUserName"
+"""`ppsspp.ini` key for the RetroAchievements account name (`g_Config.sAchievementsUserName`)."""
+
+RA_ENABLE_KEY = "AchievementsEnable"
+"""`ppsspp.ini` key enabling RetroAchievements (`g_Config.bAchievementsEnable`)."""
+
+RA_HARDCORE_KEY = "AchievementsChallengeMode"
+"""`ppsspp.ini` key for RetroAchievements hardcore mode (`g_Config.bAchievementsHardcoreMode`)."""
+
+RA_FORCE_ENABLE = True
+"""Force `AchievementsEnable = True` while pinning a login; leave untouched when no login is sent."""
+
+RA_FORCE_HARDCORE_OFF = True
+"""Pin `AchievementsChallengeMode = False` while pinning a login so save-state resume keeps working."""
+
+_RA_FORBIDDEN_CHARS = ("\r", "\n", "\x00")
+"""Control characters refused in RetroAchievements credentials before touching disk."""
 
 
 def _qualifying(
@@ -935,6 +963,129 @@ def _place_state(
     return imports.Placement(member, dest)
 
 
+def _ini_has_ra_username(data: bytes) -> bool:
+    """Whether `data` sets a non-empty `AchievementsUserName` under `[Achievements]`.
+
+    Matches sections and keys case-insensitively and tolerates a leading
+    UTF-8 BOM on the first line, matching `set_ini_keys`.
+
+    Args:
+        data: Raw bytes of `ppsspp.ini`.
+
+    Returns:
+        True when any `[Achievements]` section carries a non-empty
+        `AchievementsUserName` value.
+    """
+    section_lower = RA_INI_SECTION.encode("utf-8").lower()
+    key_lower = RA_USERNAME_KEY.encode("utf-8").lower()
+    in_target = False
+    for idx, raw_line in enumerate(data.split(b"\n")):
+        line = raw_line[3:] if idx == 0 and raw_line.startswith(b"\xef\xbb\xbf") else raw_line
+        if line.endswith(b"\r"):
+            line = line[:-1]
+        stripped = line.strip(b" \t")
+        if stripped.startswith(b"[") and stripped.endswith(b"]") and b"]" not in stripped[1:-1]:
+            in_target = stripped[1:-1].lower() == section_lower
+            continue
+        if not in_target or not stripped or stripped.startswith((b"#", b";")) or b"=" not in line:
+            continue
+        raw_key, _, raw_val = line.partition(b"=")
+        if raw_key.strip(b" \t").lower() == key_lower and raw_val.strip(b" \t"):
+            return True
+    return False
+
+
+def _write_ra_login(login: Optional[RetroAchievementsLogin]) -> None:
+    """Pin `login` into `ppsspp.ini` and `ppsspp_retroachievements.dat`, or scrub both when None.
+
+    When `login` is present, writes `AchievementsUserName` (plus
+    `AchievementsEnable` and `AchievementsChallengeMode` per `RA_FORCE_ENABLE`
+    and `RA_FORCE_HARDCORE_OFF`) into `INI_PATH` and writes the raw token bytes
+    with no trailing newline into `RA_TOKEN_PATH` at mode `0o600`. When `login`
+    is None, unlinks `RA_TOKEN_PATH` and blanks any non-empty
+    `AchievementsUserName` in `INI_PATH` without touching the enabled or
+    hardcore settings.
+
+    Args:
+        login: The controlling player's login, or None to ensure the store is blank.
+
+    Raises:
+        ValueError: When `login` carries an empty credential or a control character.
+        OSError: When writing or clearing either file fails, so launch aborts
+            instead of running with a stale or partial login.
+    """
+    if login is not None:
+        if not login.username or any(ch in login.username for ch in _RA_FORBIDDEN_CHARS):
+            raise ValueError("retroachievements username is empty or contains a forbidden character")
+        if not login.token or any(ch in login.token for ch in _RA_FORBIDDEN_CHARS):
+            raise ValueError("retroachievements token is empty or contains a forbidden character")
+
+    remove_stale_temp(RA_TOKEN_PATH)
+    remove_stale_temp(INI_PATH)
+
+    if login is None:
+        RA_TOKEN_PATH.unlink(missing_ok=True)
+        try:
+            data = INI_PATH.read_bytes()
+        except FileNotFoundError:
+            return
+        if _ini_has_ra_username(data):
+            set_ini_keys(INI_PATH, RA_INI_SECTION, {RA_USERNAME_KEY: ""}, mode=0o600)
+        return
+
+    updates: dict[str, Optional[str]] = {RA_USERNAME_KEY: login.username}
+    if RA_FORCE_ENABLE:
+        updates[RA_ENABLE_KEY] = "True"
+    if RA_FORCE_HARDCORE_OFF:
+        updates[RA_HARDCORE_KEY] = "False"
+    set_ini_keys(INI_PATH, RA_INI_SECTION, updates, mode=0o600)
+    try:
+        RA_TOKEN_PATH.parent.mkdir(parents=True, exist_ok=True)
+        write_private_file(RA_TOKEN_PATH, login.token.encode("utf-8"), 0o600)
+    except OSError:
+        _clear_ra_login()
+        raise
+    log.info("ra login: pinned credentials in %s and %s", INI_PATH, RA_TOKEN_PATH)
+
+
+def _clear_ra_login() -> None:
+    """Unlink `ppsspp_retroachievements.dat`, blank `AchievementsUserName`, and drop stale temps.
+
+    Idempotent and never raises: each step is guarded independently so a
+    failure on one file still scrubs the other, and warnings log paths only.
+    """
+    remove_stale_temp(RA_TOKEN_PATH)
+    remove_stale_temp(INI_PATH)
+
+    removed_token = False
+    try:
+        RA_TOKEN_PATH.unlink()
+        removed_token = True
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        log.warning("ra login: could not remove %s: %s", RA_TOKEN_PATH, exc)
+
+    blanked_ini = False
+    data: Optional[bytes] = None
+    try:
+        data = INI_PATH.read_bytes()
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        log.warning("ra login: could not read %s to clear it: %s", INI_PATH, exc)
+
+    if data is not None and _ini_has_ra_username(data):
+        try:
+            set_ini_keys(INI_PATH, RA_INI_SECTION, {RA_USERNAME_KEY: ""}, mode=0o600)
+            blanked_ini = True
+        except (OSError, ValueError) as exc:
+            log.warning("ra login: could not clear %s: %s", INI_PATH, exc)
+
+    if removed_token or blanked_ini:
+        log.info("ra login: cleared the pinned login from %s and %s", INI_PATH, RA_TOKEN_PATH)
+
+
 class Ppsspp(Emulator):
     """Sony PSP sessions on PPSSPPQt.
 
@@ -989,6 +1140,8 @@ class Ppsspp(Emulator):
         """Set up the process state and the launch sequence counter that fences deferred loads."""
         super().__init__()
         self._launch_seq = 0
+        self._ra_login: Optional[RetroAchievementsLogin] = None
+        """The login `apply_ra_login` handed over, held only until `launch` writes it."""
 
     @property
     def rom_extensions(self) -> tuple[str, ...]:
@@ -1188,6 +1341,19 @@ class Ppsspp(Emulator):
             return False
         return self._xdotool("key", "--clearmodifiers", key) is not None
 
+    def apply_ra_login(self, login: Optional[RetroAchievementsLogin]) -> None:
+        """Hold the player's RetroAchievements login for `launch` to pin before spawning.
+
+        Args:
+            login: The controlling player's login, or None to ensure the store is blank.
+        """
+        self._ra_login = login
+
+    @classmethod
+    def clear_ra_login(cls) -> None:
+        """Blank `AchievementsUserName` in `ppsspp.ini` and unlink `ppsspp_retroachievements.dat`."""
+        _clear_ra_login()
+
     def launch(self, rom_path: Path, resume_slot: Optional[int]) -> None:
         """Stop any running instance, patch the inis, and start PPSSPPQt.
 
@@ -1207,10 +1373,13 @@ class Ppsspp(Emulator):
                 could not be extracted, so nothing is spawned; see
                 `_patch_ini_file`.
         """
+        # Drop the held login at once so the instance never retains it past launch.
+        login, self._ra_login = self._ra_login, None
         self.stop()
         _patch_config()
         if rom_path.suffix.lower() in _ARCHIVE_EXTS:
             rom_path = _CACHE.extract(rom_path, self)
+        _write_ra_login(login)
         self._launch_seq += 1
         seq = self._launch_seq
 

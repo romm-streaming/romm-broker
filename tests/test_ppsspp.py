@@ -4,6 +4,8 @@ Covers picking a bootable image out of a folder, the working-slot state
 naming contract, and finding the game window among PPSSPP's windows.
 """
 
+import io
+import logging
 import os
 import stat
 import subprocess
@@ -15,11 +17,12 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Optional
 
 import pytest
+from fastapi.testclient import TestClient
 
-from webstation_broker import imports
-from webstation_broker.emulators import ppsspp
+from webstation_broker import imports, saves
+from webstation_broker.emulators import base, ppsspp
 
-from .conftest import import_zip, preflight_import, restore_import
+from .conftest import PREFIX, import_zip, preflight_import, restore_import
 
 
 @pytest.fixture
@@ -92,6 +95,7 @@ def config_inis(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[Path, 
     controls = system / "controls.ini"
     monkeypatch.setattr(ppsspp, "INI_PATH", ini)
     monkeypatch.setattr(ppsspp, "CONTROLS_INI_PATH", controls)
+    monkeypatch.setattr(ppsspp, "RA_TOKEN_PATH", system / "ppsspp_retroachievements.dat")
     return ini, controls
 
 
@@ -1733,3 +1737,582 @@ def test_the_cache_is_disabled_by_default() -> None:
         env=env, capture_output=True, text=True, check=True,
     )
     assert probe.stdout.strip() == "False"
+
+
+class TestRetroAchievementsLogin:
+    """romm-broker#118: PPSSPP pins the RA login in ppsspp.ini + .dat for the session, then scrubs both."""
+
+    TOKEN = "fake_ppsspp_ra_token_000000000000"
+    """Obvious synthetic token value used across assertions that secrets never leak."""
+
+    @pytest.fixture
+    def ra_files(self, config_inis: tuple[Path, Path]) -> tuple[Path, Path]:
+        """Return the redirected `(ppsspp.ini, ppsspp_retroachievements.dat)` paths.
+
+        Args:
+            config_inis: Redirects `INI_PATH`, `CONTROLS_INI_PATH`, and `RA_TOKEN_PATH`.
+
+        Returns:
+            The `(ini_path, token_path)` pair under `tmp_path/SYSTEM`.
+        """
+        ini, _controls = config_inis
+        return ini, ppsspp.RA_TOKEN_PATH
+
+    def _login(self, username: str = "ana_ra", token: Optional[str] = None) -> base.RetroAchievementsLogin:
+        """Build a synthetic RetroAchievements login for tests.
+
+        Args:
+            username: The fake RetroAchievements username.
+            token: The fake Connect token, defaulting to `TOKEN`.
+
+        Returns:
+            A `RetroAchievementsLogin` carrying the fake credentials.
+        """
+        return base.RetroAchievementsLogin(
+            username=username,
+            token=self.TOKEN if token is None else token,
+        )
+
+    @staticmethod
+    def _achievements_section(ini_text: str) -> dict[str, str]:
+        """Extract key/value pairs under `[Achievements]` from `ppsspp.ini` text.
+
+        Args:
+            ini_text: Decoded `ppsspp.ini` content (with or without leading BOM).
+
+        Returns:
+            Mapping of key names to stripped values inside `[Achievements]`.
+        """
+        section = ""
+        found: dict[str, str] = {}
+        for line in ini_text.lstrip("\ufeff").splitlines():
+            stripped = line.strip()
+            if stripped.startswith("[") and stripped.endswith("]"):
+                section = stripped[1:-1]
+                continue
+            if section.lower() != "achievements" or "=" not in stripped or stripped.startswith(("#", ";")):
+                continue
+            key, _, val = stripped.partition("=")
+            found[key.strip()] = val.strip()
+        return found
+
+    def test_pin_writes_username_flags_and_raw_token_owner_only(
+        self, ra_files: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """AC1: username and enabled/hardcore flags land in ppsspp.ini; raw token lands 0600 in .dat."""
+        ini, token_file = ra_files
+        ini.write_bytes(
+            b"\xef\xbb\xbf[General]\nFirstRun = False\n\n"
+            b"[Achievements]\nAchievementsSoundEffects = True\nAchievementsEncoreMode = False\n"
+        )
+        observed_modes: list[int] = []
+        real_replace = os.replace
+
+        def spy_replace(src: Any, dst: Any) -> None:
+            """Record the temp file mode for `.dat` right before atomic replace.
+
+            Args:
+                src: Temp file path.
+                dst: Target path.
+            """
+            if Path(dst) == token_file:
+                observed_modes.append(os.stat(src).st_mode & 0o777)
+            real_replace(src, dst)
+
+        monkeypatch.setattr(base.os, "replace", spy_replace)
+        old_umask = os.umask(0o022)
+        try:
+            ppsspp._write_ra_login(self._login())
+        finally:
+            os.umask(old_umask)
+
+        raw_ini = ini.read_bytes()
+        assert raw_ini.startswith(b"\xef\xbb\xbf[General]\nFirstRun = False\n")
+        assert self._achievements_section(raw_ini.decode("utf-8")) == {
+            "AchievementsSoundEffects": "True",
+            "AchievementsEncoreMode": "False",
+            "AchievementsUserName": "ana_ra",
+            "AchievementsEnable": "True",
+            "AchievementsChallengeMode": "False",
+        }
+        assert token_file.read_bytes() == self.TOKEN.encode("utf-8")
+        assert not token_file.read_bytes().endswith(b"\n")
+        assert observed_modes == [0o600]
+        assert token_file.stat().st_mode & 0o777 == 0o600
+        assert self.TOKEN not in raw_ini.decode("utf-8")
+        assert sorted(p.name for p in ini.parent.iterdir()) == [
+            "ppsspp.ini",
+            "ppsspp_retroachievements.dat",
+        ]
+
+    def test_enabled_and_hardcore_keys_follow_module_constants(
+        self, ra_files: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Flipping `RA_FORCE_ENABLE` or `RA_FORCE_HARDCORE_OFF` leaves those keys untouched."""
+        ini, _token_file = ra_files
+        ini.write_bytes(
+            b"\xef\xbb\xbf[Achievements]\n"
+            b"AchievementsEnable = False\n"
+            b"AchievementsChallengeMode = True\n"
+        )
+        monkeypatch.setattr(ppsspp, "RA_FORCE_ENABLE", False)
+        monkeypatch.setattr(ppsspp, "RA_FORCE_HARDCORE_OFF", False)
+
+        ppsspp._write_ra_login(self._login())
+
+        assert self._achievements_section(ini.read_text(encoding="utf-8")) == {
+            "AchievementsEnable": "False",
+            "AchievementsChallengeMode": "True",
+            "AchievementsUserName": "ana_ra",
+        }
+
+    def test_pin_preserves_other_sections_comments_and_utf8_bom_when_achievements_is_first(
+        self, ra_files: tuple[Path, Path]
+    ) -> None:
+        """AC6: a `[Achievements]` header on the BOM-prefixed first line is matched and preserved."""
+        ini, _token_file = ra_files
+        ini.write_bytes(
+            b"\xef\xbb\xbf[Achievements]\n"
+            b"# player note\n"
+            b"AchievementsSoundEffects = True\n\n"
+            b"[Graphics]\nFullScreen = True\n"
+        )
+
+        ppsspp._write_ra_login(self._login())
+
+        raw = ini.read_bytes()
+        assert raw.startswith(b"\xef\xbb\xbf[Achievements]\n")
+        assert b"# player note\n" in raw
+        assert b"AchievementsSoundEffects = True\n" in raw
+        assert b"[Graphics]\nFullScreen = True\n" in raw
+        assert raw.count(b"[Achievements]") == 1
+
+    def test_no_login_blanks_existing_credentials_and_keeps_enabled_and_hardcore(
+        self, ra_files: tuple[Path, Path]
+    ) -> None:
+        """AC2: pinning None unlinks `.dat` and blanks username without changing enabled or hardcore."""
+        ini, token_file = ra_files
+        ini.write_bytes(
+            b"\xef\xbb\xbf[General]\nFirstRun = False\n\n"
+            b"[achievements]\n"
+            b"achievementsusername=stale_user\n"
+            b"AchievementsEnable = False\n"
+            b"AchievementsChallengeMode = True\n"
+        )
+        token_file.write_bytes(self.TOKEN.encode("utf-8"))
+
+        ppsspp._write_ra_login(None)
+
+        assert not token_file.exists()
+        assert self._achievements_section(ini.read_text(encoding="utf-8")) == {
+            "AchievementsUserName": "",
+            "AchievementsEnable": "False",
+            "AchievementsChallengeMode": "True",
+        }
+        assert "stale_user" not in ini.read_text(encoding="utf-8")
+
+    def test_no_login_on_clean_ini_leaves_it_untouched(self, ra_files: tuple[Path, Path]) -> None:
+        """AC6: pinning None without an existing login does not rewrite `ppsspp.ini`."""
+        ini, token_file = ra_files
+        original = b"\xef\xbb\xbf[General]\nFirstRun = False\n"
+        ini.write_bytes(original)
+        before_mtime = ini.stat().st_mtime_ns
+
+        ppsspp._write_ra_login(None)
+
+        assert not token_file.exists()
+        assert ini.read_bytes() == original
+        assert ini.stat().st_mtime_ns == before_mtime
+
+    def test_clear_scrubs_pinned_login_including_after_emulator_exit_rewrite(
+        self, ra_files: tuple[Path, Path]
+    ) -> None:
+        """AC3: `clear_ra_login` blanks username and unlinks `.dat` even if PPSSPP rewrote both."""
+        ini, token_file = ra_files
+        ini.write_bytes(
+            b"\xef\xbb\xbf[General]\nFirstRun = False\n\n"
+            b"[Achievements]\n"
+            b"AchievementsUserName = rewritten_by_ppsspp\n"
+            b"AchievementsSoundEffects = True\n"
+        )
+        token_file.write_bytes(self.TOKEN.encode("utf-8"))
+
+        ppsspp.Ppsspp.clear_ra_login()
+
+        assert not token_file.exists()
+        text = ini.read_text(encoding="utf-8")
+        assert "rewritten_by_ppsspp" not in text
+        assert self.TOKEN not in text
+        assert self._achievements_section(text) == {
+            "AchievementsUserName": "",
+            "AchievementsSoundEffects": "True",
+        }
+        assert ini.read_bytes().startswith(b"\xef\xbb\xbf[General]\nFirstRun = False\n")
+
+    def test_clear_is_idempotent_and_quiet_with_missing_or_already_blank_files(
+        self, ra_files: tuple[Path, Path], caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """AC6: clearing missing files creates nothing; clearing twice is a quiet no-op."""
+        ini, token_file = ra_files
+
+        with caplog.at_level(logging.INFO):
+            ppsspp.Ppsspp.clear_ra_login()
+        assert not ini.exists()
+        assert not token_file.exists()
+        assert "cleared the pinned login" not in caplog.text
+
+        ini.write_bytes(b"\xef\xbb\xbf[Achievements]\nAchievementsUserName = \n")
+        before = ini.stat().st_mtime_ns, ini.read_bytes()
+        with caplog.at_level(logging.INFO):
+            ppsspp.Ppsspp.clear_ra_login()
+            ppsspp.Ppsspp.clear_ra_login()
+
+        assert (ini.stat().st_mtime_ns, ini.read_bytes()) == before
+        assert "cleared the pinned login" not in caplog.text
+
+    def test_clear_removes_stale_temp_files_for_both_dat_and_ini(
+        self, ra_files: tuple[Path, Path]
+    ) -> None:
+        """AC3: leftover `.ppsspp_retroachievements.dat.*` and `.ppsspp.ini.*` temps are deleted."""
+        ini, token_file = ra_files
+        ini.write_bytes(b"\xef\xbb\xbf[General]\nFirstRun = False\n")
+        dat_temp = token_file.parent / f".{token_file.name}.k1ll3d"
+        ini_temp = ini.parent / f".{ini.name}.k1ll3d"
+        dat_temp.write_bytes(self.TOKEN.encode("utf-8"))
+        ini_temp.write_text("[Achievements]\nAchievementsUserName = ana_ra\n")
+
+        ppsspp.Ppsspp.clear_ra_login()
+
+        assert not dat_temp.exists()
+        assert not ini_temp.exists()
+        assert sorted(p.name for p in ini.parent.iterdir()) == ["ppsspp.ini"]
+
+    def test_clear_never_raises_when_dat_unlink_fails_and_still_blanks_ini(
+        self,
+        ra_files: tuple[Path, Path],
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """AC4/AC6: an unwritable `.dat` logs path only, never raises, and still blanks `ppsspp.ini`."""
+        ini, token_file = ra_files
+        ppsspp._write_ra_login(self._login())
+
+        real_unlink = Path.unlink
+
+        def refuse_dat_unlink(self_path: Path, missing_ok: bool = False) -> None:
+            """Fail unlinking the `.dat` file while allowing other unlinks.
+
+            Args:
+                self_path: Path being unlinked.
+                missing_ok: Whether missing files are ignored.
+
+            Raises:
+                OSError: When `self_path` is `token_file`.
+            """
+            if self_path == token_file:
+                raise OSError(30, "Read-only file system")
+            real_unlink(self_path, missing_ok=missing_ok)
+
+        monkeypatch.setattr(Path, "unlink", refuse_dat_unlink)
+        with caplog.at_level(logging.DEBUG):
+            ppsspp.Ppsspp.clear_ra_login()
+
+        assert "could not remove" in caplog.text
+        assert str(token_file) in caplog.text
+        assert self.TOKEN not in caplog.text
+        assert self._achievements_section(ini.read_text(encoding="utf-8"))["AchievementsUserName"] == ""
+
+    def test_clear_never_raises_when_ini_write_fails_and_still_unlinks_dat(
+        self,
+        ra_files: tuple[Path, Path],
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """AC4/AC6: an unwritable `ppsspp.ini` logs path only, never raises, and still unlinks `.dat`."""
+        ini, token_file = ra_files
+        ppsspp._write_ra_login(self._login())
+
+        def refuse_ini_write(*args: Any, **kwargs: Any) -> bool:
+            """Simulate a read-only filesystem when blanking `ppsspp.ini`.
+
+            Args:
+                *args: Ignored.
+                **kwargs: Ignored.
+
+            Raises:
+                OSError: Always.
+            """
+            raise OSError(30, "Read-only file system")
+
+        monkeypatch.setattr(ppsspp, "set_ini_keys", refuse_ini_write)
+        with caplog.at_level(logging.DEBUG):
+            ppsspp.Ppsspp.clear_ra_login()
+
+        assert not token_file.exists()
+        assert "could not clear" in caplog.text
+        assert str(ini) in caplog.text
+        assert self.TOKEN not in caplog.text
+
+    def test_failed_token_replace_leaves_no_temp_and_clears_username(
+        self, ra_files: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A failed `.dat` replace drops its temp file, clears the username, and propagates `OSError`."""
+        ini, token_file = ra_files
+        ini.write_bytes(b"\xef\xbb\xbf[General]\nFirstRun = False\n")
+        real_replace = os.replace
+
+        def fail_dat_replace(src: Any, dst: Any) -> None:
+            """Fail only when replacing `token_file`.
+
+            Args:
+                src: Temp file path.
+                dst: Target path.
+
+            Raises:
+                OSError: When `dst` is `token_file`.
+            """
+            if Path(dst) == token_file:
+                raise OSError(28, "No space left on device")
+            real_replace(src, dst)
+
+        monkeypatch.setattr(base.os, "replace", fail_dat_replace)
+
+        with pytest.raises(OSError):
+            ppsspp._write_ra_login(self._login())
+
+        assert not token_file.exists()
+        assert sorted(p.name for p in ini.parent.iterdir()) == ["ppsspp.ini"]
+        assert self._achievements_section(ini.read_text(encoding="utf-8"))["AchievementsUserName"] == ""
+
+    @pytest.mark.parametrize(
+        ("username", "token"),
+        [
+            ("", "fake_token_12345"),
+            ("ana\nAchievementsEnable = True", "fake_token_12345"),
+            ("ana\rbad", "fake_token_12345"),
+            ("ana\x00bad", "fake_token_12345"),
+            ("ana_ra", ""),
+            ("ana_ra", "fake_token_secret\n"),
+            ("ana_ra", "fake_token_secret\r"),
+            ("ana_ra", "fake_token_secret\x00"),
+        ],
+    )
+    def test_validation_refuses_empty_or_control_chars_without_echoing_token(
+        self, ra_files: tuple[Path, Path], username: str, token: str
+    ) -> None:
+        """AC5: invalid credentials raise `ValueError` without touching disk or echoing the token."""
+        ini, token_file = ra_files
+
+        with pytest.raises(ValueError) as exc_info:
+            ppsspp._write_ra_login(base.RetroAchievementsLogin(username=username, token=token))
+
+        if token:
+            assert token not in str(exc_info.value)
+        assert not ini.exists()
+        assert not token_file.exists()
+
+    def test_launch_pins_applied_login_and_drops_reference(
+        self, ra_files: tuple[Path, Path], tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """AC1/AC4 through `Ppsspp.launch`: pinned before spawn, dropped from instance, silent in logs."""
+        ini, token_file = ra_files
+        emu = ppsspp.Ppsspp()
+        emu.stop = lambda: None
+        seen_at_spawn: dict[str, Any] = {}
+
+        def fake_spawn(cmd: list[str], env: dict[str, str]) -> None:
+            """Capture on-disk RA state at the moment PPSSPP would spawn.
+
+            Args:
+                cmd: Spawn argv.
+                env: Spawn environment.
+            """
+            seen_at_spawn["cmd"] = cmd
+            seen_at_spawn["token"] = token_file.read_bytes()
+            seen_at_spawn["ini"] = ini.read_text(encoding="utf-8")
+
+        emu._spawn = fake_spawn
+        emu.apply_ra_login(self._login())
+
+        with caplog.at_level(logging.DEBUG):
+            emu.launch(tmp_path / "Game.iso", None)
+
+        assert seen_at_spawn["token"] == self.TOKEN.encode("utf-8")
+        assert self._achievements_section(seen_at_spawn["ini"]) == {
+            "AchievementsUserName": "ana_ra",
+            "AchievementsEnable": "True",
+            "AchievementsChallengeMode": "False",
+        }
+        assert self.TOKEN not in " ".join(seen_at_spawn["cmd"])
+        assert self.TOKEN not in repr(vars(emu))
+        assert self.TOKEN not in caplog.text
+
+    def test_subsequent_launch_without_login_scrubs_previous_session_credentials(
+        self, ra_files: tuple[Path, Path], tmp_path: Path
+    ) -> None:
+        """AC2: a later launch with `apply_ra_login(None)` never inherits the previous player's login."""
+        ini, token_file = ra_files
+        first = ppsspp.Ppsspp()
+        first.stop = lambda: None
+        first._spawn = lambda cmd, env: None
+        first.apply_ra_login(self._login())
+        first.launch(tmp_path / "Game.iso", None)
+        assert token_file.exists()
+
+        second = ppsspp.Ppsspp()
+        second.stop = lambda: None
+        second._spawn = lambda cmd, env: None
+        second.apply_ra_login(None)
+        second.launch(tmp_path / "Game.iso", None)
+
+        assert not token_file.exists()
+        assert self._achievements_section(ini.read_text(encoding="utf-8"))["AchievementsUserName"] == ""
+
+    def test_activate_exit_and_failed_launch_end_to_end_and_save_archive_excludes_secrets(
+        self,
+        client: TestClient,
+        broker_dirs: dict[str, Path],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """AC1, AC3, AC4, AC7 through the API routes and save dump."""
+        psp_dir = tmp_path / "PSP"
+        system_dir = psp_dir / "SYSTEM"
+        savedata_dir = psp_dir / "SAVEDATA" / "ULUS10041DATA00"
+        state_dir = psp_dir / "PPSSPP_STATE"
+        system_dir.mkdir(parents=True)
+        savedata_dir.mkdir(parents=True)
+        state_dir.mkdir(parents=True)
+
+        ini = system_dir / "ppsspp.ini"
+        controls = system_dir / "controls.ini"
+        token_file = system_dir / "ppsspp_retroachievements.dat"
+        monkeypatch.setattr(ppsspp, "CONFIG_DIR", tmp_path)
+        monkeypatch.setattr(ppsspp, "ROM_ROOT", broker_dirs["roms"])
+        monkeypatch.setattr(ppsspp, "INI_PATH", ini)
+        monkeypatch.setattr(ppsspp, "CONTROLS_INI_PATH", controls)
+        monkeypatch.setattr(ppsspp, "RA_TOKEN_PATH", token_file)
+        monkeypatch.setattr(ppsspp, "STATE_DIR", state_dir)
+        monkeypatch.setattr(ppsspp.Ppsspp, "save_root", psp_dir)
+        monkeypatch.setattr(ppsspp.Ppsspp, "stop", lambda self: None)
+        monkeypatch.setattr(ppsspp.Ppsspp, "_spawn", lambda self, cmd, env: None)
+        monkeypatch.setattr(ppsspp.Ppsspp, "alive", lambda self: False)
+
+        game = broker_dirs["roms"] / "Game.iso"
+        game.write_bytes(b"iso")
+        body = {
+            "session_id": "sess-ppsspp-ra",
+            "emulator": "ppsspp",
+            "user": {"id": 1, "username": "ana", "display_name": "Ana"},
+            "rom": {"id": 9, "name": "Game", "platform": "psp", "path": str(game)},
+            "retroachievements": {"username": "ana_ra", "token": self.TOKEN},
+        }
+
+        with caplog.at_level(logging.DEBUG):
+            act = client.post(f"{PREFIX}/api/session/activate", json=body)
+            assert act.status_code == 200
+            assert token_file.read_bytes() == self.TOKEN.encode("utf-8")
+            assert token_file.stat().st_mode & 0o777 == 0o600
+            assert self._achievements_section(ini.read_text(encoding="utf-8"))[
+                "AchievementsUserName"
+            ] == "ana_ra"
+
+            # Simulate a save file written during the session and dump directly to test AC7
+            # even while the token is still on disk.
+            savedata_dir.mkdir(parents=True, exist_ok=True)
+            (savedata_dir / "PARAM.SFO").write_bytes(b"sfo")
+            dump_result = saves.build_save_archive(
+                ppsspp.Ppsspp.save_root,
+                ppsspp.Ppsspp.save_subtrees,
+                baseline=0.0,
+            )
+            assert dump_result["error"] is None
+            assert len(dump_result["files"]) == 1
+            assert dump_result["zip_bytes"] is not None
+            with zipfile.ZipFile(io.BytesIO(dump_result["zip_bytes"])) as zf:
+                names = zf.namelist()
+                assert names == ["SAVEDATA/ULUS10041DATA00/PARAM.SFO"]
+                for member in names:
+                    assert self.TOKEN.encode("utf-8") not in zf.read(member)
+
+            status_text = client.get(f"{PREFIX}/api/session/status").text
+            exited = client.post(f"{PREFIX}/api/session/exit")
+
+        assert exited.status_code == 200
+        assert not token_file.exists()
+        assert self._achievements_section(ini.read_text(encoding="utf-8"))["AchievementsUserName"] == ""
+        for text in (status_text, exited.text, caplog.text):
+            assert self.TOKEN not in text
+
+        # Failed launch branch: spawn raises after pin -> credentials are scrubbed immediately.
+        def boom(self: ppsspp.Ppsspp, cmd: list[str], env: dict[str, str]) -> None:
+            """Simulate a spawn failure after RA pin ran.
+
+            Args:
+                self: The emulator instance.
+                cmd: Ignored.
+                env: Ignored.
+
+            Raises:
+                RuntimeError: Always.
+            """
+            raise RuntimeError("spawn failed")
+
+        monkeypatch.setattr(ppsspp.Ppsspp, "_spawn", boom)
+        caplog.clear()
+        with caplog.at_level(logging.DEBUG):
+            failed = client.post(f"{PREFIX}/api/session/activate", json=body)
+
+        assert failed.status_code == 500
+        assert not token_file.exists()
+        assert self._achievements_section(ini.read_text(encoding="utf-8"))["AchievementsUserName"] == ""
+        assert self.TOKEN not in failed.text
+        assert self.TOKEN not in caplog.text
+
+    def test_no_login_launch_refuses_to_spawn_if_stale_token_cannot_be_removed(
+        self, ra_files: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """AC2: a launch with no login aborts rather than booting with an unremovable `.dat`."""
+        _ini, token_file = ra_files
+        token_file.write_bytes(self.TOKEN.encode("utf-8"))
+        real_unlink = Path.unlink
+
+        def fail_dat_unlink(self_path: Path, missing_ok: bool = False) -> None:
+            """Fail unlinking `token_file`.
+
+            Args:
+                self_path: Path being unlinked.
+                missing_ok: Whether missing files are ignored.
+
+            Raises:
+                OSError: When `self_path` is `token_file`.
+            """
+            if self_path == token_file:
+                raise OSError(30, "Read-only file system")
+            real_unlink(self_path, missing_ok=missing_ok)
+
+        monkeypatch.setattr(Path, "unlink", fail_dat_unlink)
+        emu = ppsspp.Ppsspp()
+        emu.stop = lambda: None
+        emu._spawn = lambda cmd, env: pytest.fail("ppsspp spawned with a stale RA token on disk")
+        emu.apply_ra_login(None)
+
+        with pytest.raises(OSError):
+            emu.launch(tmp_path / "Game.iso", None)
+
+    def test_ini_username_probe_ignores_other_sections_comments_and_blank_values(self) -> None:
+        """`_ini_has_ra_username` matches only active non-empty values inside `[Achievements]`."""
+        assert not ppsspp._ini_has_ra_username(
+            b"\xef\xbb\xbf[General]\r\n"
+            b"AchievementsUserName = wrong_section\r\n"
+            b"[Achievements]\r\n"
+            b"# AchievementsUserName = commented_out\r\n"
+            b"; AchievementsUserName = also_commented\r\n"
+            b"AchievementsUserName =   \r\n"
+        )
+        assert ppsspp._ini_has_ra_username(
+            b"\xef\xbb\xbf[achievements]\r\n"
+            b"AchievementsUserName = \r\n"
+            b"achievementsusername = ana_ra\r\n"
+        )

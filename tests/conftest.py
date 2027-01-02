@@ -421,6 +421,30 @@ def broker_cfg_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.
 
 
 @pytest.fixture(autouse=True)
+def ppsspp_ra_in_tmp(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> tuple[Path, Path]:
+    """Point PPSSPP's RA credential files into a temp dir, so no test touches a real `/config`.
+
+    Broker startup and every activate call `clear_ra_logins()`, which scrubs
+    PPSSPP's `ppsspp.ini` and `ppsspp_retroachievements.dat`.
+
+    Args:
+        monkeypatch: Pytest's attribute patcher, undone when the test ends.
+        tmp_path_factory: Makes the per-test directory.
+
+    Returns:
+        The redirected `(ppsspp.ini, ppsspp_retroachievements.dat)` paths.
+    """
+    system = tmp_path_factory.mktemp("ppsspp-ra")
+    ini = system / "ppsspp.ini"
+    token = system / "ppsspp_retroachievements.dat"
+    monkeypatch.setattr(ppsspp, "INI_PATH", ini)
+    monkeypatch.setattr(ppsspp, "RA_TOKEN_PATH", token)
+    return ini, token
+
+
+@pytest.fixture(autouse=True)
 def clean_retroarch_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     """Pin the RetroArch core catalog settings, so a developer's shell never changes a test.
 
