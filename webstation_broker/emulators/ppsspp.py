@@ -24,7 +24,9 @@ the window exists to fail into.
 import logging
 import os
 import re
+import stat
 import subprocess
+import tempfile
 import time
 from collections.abc import Iterable, Iterator
 from pathlib import Path, PurePosixPath
@@ -33,7 +35,15 @@ from typing import Any, Optional, Union
 
 from .. import imports, settings
 from . import extraction_cache
-from .base import Emulator, base_launch_env, xdg_config_dir, xdg_data_dir
+from .base import (
+    ROM_SEARCH_GLOBS,
+    Emulator,
+    base_launch_env,
+    has_hidden_part,
+    search_rom_folder,
+    xdg_config_dir,
+    xdg_data_dir,
+)
 from .extraction_cache import ExtractionCache
 
 log = logging.getLogger(__name__)
@@ -61,6 +71,15 @@ INI_PATH = SYSTEM_DIR / "ppsspp.ini"
 """The main ini the broker patches before every launch."""
 CONTROLS_INI_PATH = SYSTEM_DIR / "controls.ini"
 """The control mapping ini the broker patches before every launch."""
+INSTANCE_SHM_PATH = Path("/dev/shm/PPSSPP_ID")
+"""POSIX shared-memory file PPSSPP uses to count running instances.
+
+PPSSPP creates `/PPSSPP_ID` via `shm_open` (which lands at
+`/dev/shm/PPSSPP_ID` on Linux) and increments its counter at startup, only
+unlinking the file on a clean exit. Because the broker ends PPSSPP with a
+signal, a leftover file makes every later launch treat itself as a secondary
+instance and mute game audio (`iGameVolume = 0`).
+"""
 STATE_DIR = PSP_DIR / "PPSSPP_STATE"
 """Directory PPSSPP writes its `.ppst` save states and their `.jpg` screenshots into."""
 PPSSPP_LOG_PATH = Path(os.environ.get("PPSSPP_LOG_PATH", "/config/ppsspp.log"))
@@ -135,7 +154,6 @@ Best means most likely to be the verified, compressed copy; a folder holding
 several candidates picks by this order. PSP has no multi-disc titles, so
 there is no disc number to rank on.
 """
-_ROM_SEARCH_GLOBS = ("*", "*/*")
 
 _ARCHIVE_EXTS = extraction_cache._ARCHIVE_EXTS
 """Archive formats a ROM can come in: `.7z`, `.zip` and `.rar`. PPSSPP boots none of them itself."""
@@ -155,8 +173,8 @@ The least recently booted ROMs are evicted to make room for a new one.
 ARCHIVE_LIST_TIMEOUT = 60.0
 """Seconds `7z` or `unrar` gets to list an archive's members before it is considered hung."""
 
-_MAX_MEMBER_DEPTH = max(len(PurePosixPath(g).parts) for g in _ROM_SEARCH_GLOBS)
-"""How deep in an archive a PSP image can sit and still be found once extracted, from `_ROM_SEARCH_GLOBS`."""
+_MAX_MEMBER_DEPTH = max(len(PurePosixPath(g).parts) for g in ROM_SEARCH_GLOBS)
+"""How deep in an archive a PSP image can sit and still be found once extracted, from `ROM_SEARCH_GLOBS`."""
 
 _STAGING_SUFFIX = ".tmp"
 """Suffix PPSSPP saves a state under before renaming it over the real name once the save succeeds."""
@@ -197,6 +215,44 @@ _INI_PATCHES: dict[tuple[str, str], str] = {
 """Settings forced into ppsspp.ini: no first-run wizard, no update toast, and the working slot pinned."""
 
 _CONTROLS_SECTION = "ControlMapping"
+_CONTROLS_DEFAULTS: dict[tuple[str, str], str] = {
+    (_CONTROLS_SECTION, "Up"): "1-19,10-19",
+    (_CONTROLS_SECTION, "Down"): "1-20,10-20",
+    (_CONTROLS_SECTION, "Left"): "1-21,10-21",
+    (_CONTROLS_SECTION, "Right"): "1-22,10-22",
+    (_CONTROLS_SECTION, "Circle"): "1-52,10-190",
+    (_CONTROLS_SECTION, "Cross"): "1-54,10-189",
+    (_CONTROLS_SECTION, "Square"): "1-29,10-191",
+    (_CONTROLS_SECTION, "Triangle"): "1-47,10-188",
+    (_CONTROLS_SECTION, "Start"): "1-62,10-197",
+    (_CONTROLS_SECTION, "Select"): "1-66,10-196",
+    (_CONTROLS_SECTION, "L"): "1-45,10-194",
+    (_CONTROLS_SECTION, "R"): "1-51,10-195",
+    (_CONTROLS_SECTION, "An.Up"): "1-37,10-4003",
+    (_CONTROLS_SECTION, "An.Down"): "1-39,10-4002",
+    (_CONTROLS_SECTION, "An.Left"): "1-38,10-4001",
+    (_CONTROLS_SECTION, "An.Right"): "1-40,10-4000",
+    (_CONTROLS_SECTION, "Analog limiter"): "1-60",
+    (_CONTROLS_SECTION, "RapidFire"): "1-59",
+    (_CONTROLS_SECTION, "Fast-forward"): "1-61",
+    (_CONTROLS_SECTION, "Pause"): "1-111,10-109,10-104,10-4034",
+    (_CONTROLS_SECTION, "Pause (no menu)"): "1-138",
+    (_CONTROLS_SECTION, "SpeedToggle"): "1-68",
+    (_CONTROLS_SECTION, "Analog speed"): "10-4036",
+    (_CONTROLS_SECTION, "Rewind"): "1-67",
+    (_CONTROLS_SECTION, "Toggle Debugger"): "1-142",
+}
+"""PPSSPP 1.20.4 Linux default `[ControlMapping]` bindings (keyboard device 1 + pad 0 device 10).
+
+Derived from `Core/KeyMapDefaults.cpp` (`defaultQwertyKeyboardKeyMap` and
+`defaultPadMap`), `Core/KeyMap.cpp` (`psp_button_names`), and
+`Common/Input/KeyCodes.h` + `Common/Input/InputState.h` (axis codes encoded
+as `4000 + axis * 2 + (1 if direction < 0 else 0)`).
+
+Once `controls.ini` has a `[ControlMapping]` section, `KeyMap::LoadFromIni`
+erases the default mapping of every action absent from that section, so
+seeding only `Save State` and `Load State` leaves gameplay controls unbound.
+"""
 _CONTROLS_PATCHES: dict[tuple[str, str], str] = {
     (_CONTROLS_SECTION, "Save State"): "1-71",
     (_CONTROLS_SECTION, "Load State"): "1-72",
@@ -226,13 +282,14 @@ def _qualifying(
     """
     for p in candidates:
         ext = p.suffix.lower()
-        if p.name.startswith(".") or ext not in exts:
+        if ext not in exts:
             continue
         try:
-            if not p.is_file():
+            rel = p.relative_to(base)
+            if has_hidden_part(rel) or not p.is_file():
                 continue
             real = p.resolve()
-            depth = len(p.relative_to(base).parts)
+            depth = len(rel.parts)
         except (OSError, ValueError) as exc:
             log.debug("ppsspp: skipping candidate %s: %s", p, exc)
             continue
@@ -264,27 +321,6 @@ def _pick_rom_file(candidates: Iterable[Path], base: Path, root: Optional[Path] 
     return min(ranked)[-1]
 
 
-def _search(folder: Path) -> list[Path]:
-    """The ROM candidates under `folder`, one level deep.
-
-    A pattern that cannot be walked (an unreadable subdirectory, a broken
-    mount) costs only what that pattern would have contributed.
-
-    Args:
-        folder: The folder to search.
-
-    Returns:
-        Every path the search patterns matched.
-    """
-    candidates: list[Path] = []
-    for pattern in _ROM_SEARCH_GLOBS:
-        try:
-            candidates.extend(folder.glob(pattern))
-        except OSError as exc:
-            log.warning("rom search %r under %s failed: %s", pattern, folder, exc)
-    return candidates
-
-
 def _extracted_rom(folder: Path) -> Optional[Path]:
     """The ROM to boot out of an extracted archive, ranked as a ROM folder is.
 
@@ -299,7 +335,7 @@ def _extracted_rom(folder: Path) -> Optional[Path]:
     except OSError as exc:
         log.warning("ppsspp: could not resolve the extraction %s: %s", folder, exc)
         return None
-    return _pick_rom_file(_search(folder), folder, root)
+    return _pick_rom_file(search_rom_folder(folder, logger=log), folder, root)
 
 
 def _archive_holds_rom(archive: Path) -> bool:
@@ -323,7 +359,7 @@ def _archive_holds_rom(archive: Path) -> bool:
         return False
     for member in members:
         path = PurePosixPath(member.replace("\\", "/"))
-        reachable = 1 <= len(path.parts) <= _MAX_MEMBER_DEPTH and not path.name.startswith(".")
+        reachable = 1 <= len(path.parts) <= _MAX_MEMBER_DEPTH and not has_hidden_part(path)
         if reachable and path.suffix.lower() in ROM_EXTENSIONS:
             return True
     log.warning(
@@ -377,29 +413,85 @@ def _merge_binding(existing: str, required: str) -> str:
     return ",".join(parts)
 
 
+def _section_has_other_keys(lines: list[str], target_section: str, ignored_keys: set[str]) -> bool:
+    """Return True if `target_section` defines any key outside `ignored_keys`.
+
+    Args:
+        lines: Lines read from the ini file (BOM already stripped).
+        target_section: Section name to inspect, without brackets.
+        ignored_keys: Key names that do not count as existing mappings.
+
+    Returns:
+        True when `target_section` holds at least one key not in `ignored_keys`.
+    """
+    section = ""
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("#", ";")):
+            continue
+        if stripped.startswith("[") and stripped.endswith("]"):
+            section = stripped[1:-1]
+            continue
+        if section == target_section and "=" in stripped:
+            key = stripped.split("=", 1)[0].strip()
+            if key and key not in ignored_keys:
+                return True
+    return False
+
+
+def _write_ini_atomic(path: Path, text: str) -> None:
+    """Write `text` to `path` via a same-directory temp file and atomic replace.
+
+    Args:
+        path: Destination ini file path.
+        text: Full UTF-8 contents to write.
+
+    Raises:
+        OSError: When creating, writing, or replacing the file fails.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        mode = stat.S_IMODE(path.stat().st_mode)
+    except FileNotFoundError:
+        mode = 0o644
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def _patch_ini_file(
     path: Path,
-    default_section: str,
     patches: dict[tuple[str, str], str],
     merge_existing: bool = False,
+    seed_defaults: Optional[dict[tuple[str, str], str]] = None,
 ) -> None:
     """Force a set of settings into one of PPSSPP's inis before every launch.
 
     Written and read with a leading UTF-8 BOM, matching PPSSPP's own files: a
     naive scan without `utf-8-sig` would loosen the BOM onto the first
-    `[section]` line and never match it. A missing file is seeded with just
-    the forced settings and PPSSPP fills in the rest. Existing keys are
-    rewritten in place, missing ones are added under their section (created
-    when absent), and the result is written through a temp file.
+    `[section]` line and never match it. Missing files and existing files whose
+    target section has no keys outside `patches` receive `seed_defaults` (when
+    provided) alongside `patches`. Existing keys are rewritten in place, missing
+    ones are added under their section (created when absent), and every write
+    goes atomically through a same-directory temp file.
 
     Args:
         path: The ini file to patch.
-        default_section: Section header to seed when the file does not exist yet.
         patches: `(section, key)` to the value the broker needs the key to carry.
         merge_existing: Treat an existing value as a comma-separated list and
             add the broker's value to it instead of replacing the line. Set
             for controls.ini, where the line is the player's whole mapping for
             that action, not a setting the broker owns.
+        seed_defaults: Optional `(section, key)` defaults written alongside
+            `patches` when the file is missing or its seeded section holds no
+            keys outside `patches`.
 
     Raises:
         RuntimeError: When the file could not be read or rewritten. Launching
@@ -410,13 +502,15 @@ def _patch_ini_file(
             nothing while the routes still report success.
     """
     try:
-        if not path.exists():
-            # First run: write just the forced settings, PPSSPP fills in the rest.
-            path.parent.mkdir(parents=True, exist_ok=True)
-            seeded = "\n".join(f"{key} = {val}" for (_sec, key), val in patches.items())
-            path.write_text("\ufeff" + f"[{default_section}]\n" + seeded + "\n", encoding="utf-8")
-            return
-        lines = path.read_text(encoding="utf-8-sig").splitlines()
+        lines = path.read_text(encoding="utf-8-sig").splitlines() if path.exists() else []
+        effective_patches = patches
+        if seed_defaults:
+            seed_sections = {sec for sec, _ in seed_defaults}
+            if not any(
+                _section_has_other_keys(lines, sec, {k for s, k in patches if s == sec})
+                for sec in seed_sections
+            ):
+                effective_patches = {**seed_defaults, **patches}
         section = ""
         applied: set[tuple[str, str]] = set()
         new_lines: list[str] = []
@@ -426,46 +520,58 @@ def _patch_ini_file(
                 section = stripped[1:-1]
                 new_lines.append(line)
                 continue
-            matched = False
-            for (sec, key), val in patches.items():
-                if section != sec:
+            key_raw, sep, val_raw = stripped.partition("=")
+            if sep:
+                line_key = key_raw.strip()
+                if (section, line_key) in effective_patches:
+                    val = effective_patches[(section, line_key)]
+                    value = _merge_binding(val_raw, val) if merge_existing else val
+                    new_lines.append(f"{line_key} = {value}")
+                    applied.add((section, line_key))
                     continue
-                if stripped.startswith(f"{key} =") or stripped.startswith(f"{key}="):
-                    value = val
-                    if merge_existing:
-                        value = _merge_binding(stripped.split("=", 1)[1], val)
-                    new_lines.append(f"{key} = {value}")
-                    applied.add((sec, key))
-                    matched = True
-                    break
-            if not matched:
-                new_lines.append(line)
-        missing = [(s, k, v) for (s, k), v in patches.items() if (s, k) not in applied]
-        if missing:
+            new_lines.append(line)
+        missing_by_section: dict[str, list[tuple[str, str]]] = {}
+        for (sec, key), val in effective_patches.items():
+            if (sec, key) not in applied:
+                missing_by_section.setdefault(sec, []).append((key, val))
+        if missing_by_section:
             present = {
                 ln.strip()[1:-1]
                 for ln in new_lines
                 if ln.strip().startswith("[") and ln.strip().endswith("]")
             }
-            for sec, key, val in missing:
+            for sec, entries in missing_by_section.items():
+                formatted = [f"{key} = {val}" for key, val in entries]
                 if sec in present:
                     out: list[str] = []
                     inserted = False
                     for ln in new_lines:
                         out.append(ln)
                         if not inserted and ln.strip() == f"[{sec}]":
-                            out.append(f"{key} = {val}")
+                            out.extend(formatted)
                             inserted = True
                     new_lines = out
                 else:
-                    new_lines.extend(["", f"[{sec}]", f"{key} = {val}"])
+                    if new_lines:
+                        new_lines.append("")
+                    new_lines.extend([f"[{sec}]", *formatted])
                     present.add(sec)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text("\ufeff" + "\n".join(new_lines) + "\n", encoding="utf-8")
-        tmp.replace(path)
+        _write_ini_atomic(path, "\ufeff" + "\n".join(new_lines) + "\n")
     except (OSError, UnicodeDecodeError) as exc:
         log.exception("ppsspp: %s patch failed at %s, refusing to launch", path.name, path)
         raise RuntimeError(f"could not apply broker settings to {path}: {exc}") from exc
+
+
+def _clear_instance_shm() -> None:
+    """Unlink `INSTANCE_SHM_PATH` if present so the next launch keeps audio.
+
+    Missing files are a no-op; `OSError` is logged as a warning so an
+    unwritable `/dev/shm` never blocks launch or teardown.
+    """
+    try:
+        INSTANCE_SHM_PATH.unlink(missing_ok=True)
+    except OSError as exc:
+        log.warning("clear instance shm: could not unlink %s: %s", INSTANCE_SHM_PATH, exc)
 
 
 def _patch_config() -> None:
@@ -474,8 +580,13 @@ def _patch_config() -> None:
     Raises:
         RuntimeError: When either ini could not be patched; see `_patch_ini_file`.
     """
-    _patch_ini_file(INI_PATH, _INI_SECTION, _INI_PATCHES)
-    _patch_ini_file(CONTROLS_INI_PATH, _CONTROLS_SECTION, _CONTROLS_PATCHES, merge_existing=True)
+    _patch_ini_file(INI_PATH, _INI_PATCHES)
+    _patch_ini_file(
+        CONTROLS_INI_PATH,
+        _CONTROLS_PATCHES,
+        merge_existing=True,
+        seed_defaults=_CONTROLS_DEFAULTS,
+    )
 
 
 def _state_for_slot(slot: int) -> Optional[Path]:
@@ -921,7 +1032,7 @@ class Ppsspp(Emulator):
             return path
         if not path.is_dir():
             return None
-        candidates = _search(path)
+        candidates = search_rom_folder(path, logger=log)
         resolved = _pick_rom_file(candidates, path)
         if resolved is None:
             resolved = self._folder_archive(candidates, path)
@@ -1414,6 +1525,8 @@ class Ppsspp(Emulator):
         }
 
     def stop(self) -> None:
-        """Invalidate any in-flight deferred state load before the kill."""
+        """Invalidate any in-flight deferred state load, stop PPSSPP, and clear its shm counter."""
         self._launch_seq += 1
         super().stop()
+        if not self.alive():
+            _clear_instance_shm()

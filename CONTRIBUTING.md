@@ -10,6 +10,11 @@ Thanks for looking at romm-broker. A few ground rules before you open a PR.
   with no existing issue doesn't need one opened first.
 - Keep commit messages short, concise, and accurate: what changed and why, no
   filler.
+- Commit subjects and PR titles are conventional: `type: summary` or
+  `type(scope): summary`. The `commit-subjects` check fails a pull request
+  with any other subject and lists the types it accepts. The type also decides
+  what the next release does; see
+  [Releases](https://romm-streaming.github.io/romm-broker/docs/releases).
 - Every commit must be signed, so GitHub marks it Verified. `commit.gpgsign` is
   the default for `git commit` and `git merge`, but plumbing such as
   `git commit-tree` ignores it: pass `-S`. Check with `git log --format='%h %G?'`
@@ -33,6 +38,48 @@ covers the helpers split out of `room.js` with a `*.test.js` beside them.
 There is no frontend lint or build step in CI, so if you touch `frontend/`,
 read your diff carefully and build it before opening the PR.
 
+A PR also runs `image-lint` (shellcheck, actionlint and ruff over the image's
+scripts, the workflows and the smoke suite). When it touches `docker/`,
+`webstation_broker/`, `frontend/`, `pyproject.toml`, `.dockerignore`,
+`image.yml` or `ci.yml`, it also
+builds the container image and runs the smoke suite against it, publishing
+nothing. A PR from a fork gets the lint only; a maintainer runs the image
+tests for it as described in
+[Image pipeline](https://romm-streaming.github.io/romm-broker/docs/developer/image-pipeline#fork-pull-requests).
+
+## AI assistance
+
+Using AI tools to contribute is fine. Saying so is required.
+
+- **Disclose it in the pull request.** If an AI tool helped with a PR, say
+  so in the PR description under "AI assistance": which tool, and how much
+  of the work it did (for example the investigation only, the tests, all of
+  the code, this description). If replies on the PR are written by an AI as
+  well, say that too. Trivial tab-completion is the one exception. If no AI
+  was used, write "None".
+- **Write it as a plain sentence.** For example: "AI assistance: Claude Code
+  wrote the code and the tests. I reviewed the diff and ran the gates." Or:
+  "AI assistance: I asked ChatGPT how the save flow works and wrote the
+  change myself."
+- **Leave out tool-generated attribution.** A "Generated with ..." footer, a
+  badge, a byline or a `Co-Authored-By` trailer naming a tool is not a
+  disclosure and is not wanted, in the PR description or in a commit
+  message. Commits need no AI marker of any kind: the disclosure is made
+  once, in the PR.
+- **You answer for the change.** You must be able to explain what it does
+  and how it fits the rest of the broker without the tool's help.
+
+A check on every pull request (`pr description`) fails when the description
+has no "AI assistance" line or nothing under it.
+
+## Working with coding agents
+
+The guide a coding agent loads is `AGENTS.md` at the repository root, and its
+skills are under `.agents/skills/`. Both point at this file and at the docs
+site. They do not replace either: a rule belongs here, and a skill names the
+heading it is under. `.agents/README.md` says how each tool finds them and
+how to add a skill.
+
 ## Code conventions
 
 ### Docstrings and type hints
@@ -41,9 +88,9 @@ read your diff carefully and build it before opening the PR.
 review notes. The developer reference is generated from the docstrings, which
 makes a malformed one a docs regression too.
 
-- **Google-style docstrings** on every module, class, and any function that
-  isn't trivially self-describing: one summary line, then `Args:` / `Returns:` /
-  `Yields:` / `Raises:` when the signature needs them.
+- **Google-style docstrings** on every module, class, function and test: one
+  summary line, then `Args:` / `Returns:` / `Yields:` / `Raises:` when the
+  signature needs them.
 - **Full type hints**, staying `Optional`/`Union` from `typing` rather than
   `X | Y`. The whole codebase reads this way; don't start a second dialect in
   one file.
@@ -90,6 +137,8 @@ makes a malformed one a docs regression too.
 - **Log every error path**, with enough context to act on it (platform, rom,
   session id, URL, status code). Successful operations log at `info` or `debug`
   and say what changed.
+- **An `except` that logs nothing is a review finding.** Log it, or say in a
+  comment why silence is right.
 
 ### Configuration and secrets
 
@@ -101,6 +150,8 @@ makes a malformed one a docs regression too.
 - **Compare secrets with `hmac.compare_digest`**, never `==`, which is a timing
   oracle. Encode both sides first (`.encode("utf-8", "replace")`) so a non-ASCII
   header rejects instead of raising.
+- **A new setting is documented where operators look for it**, in the same PR:
+  the page under `docs/content/docs/configuration/` that holds its neighbours.
 
 ### Tests
 
@@ -118,6 +169,34 @@ makes a malformed one a docs regression too.
   config tree.
 - **Factor repeated fixture construction into typed helpers** once it appears
   three or more times in a file.
+- **A new test follows the naming and docstring style** of the tests beside it.
+
+## RomM compatibility
+
+The broker ships in an image that RomM installs pin and upgrade on their own
+schedule, so one broker has to work with every RomM release still in the field.
+
+- **The HTTP API is additive.** Add a field or a route; never remove one,
+  rename one, or change what an existing one means. A RomM that has not heard
+  of a new field ignores it, and one that still reads an old field keeps
+  finding it.
+- **Gate a behaviour an older RomM can't handle on a feature, not a version.**
+  Name it in `compat.FEATURES` with the first RomM release that handles it, and
+  ask `compat.supports("<feature>", version)` at the one place the behaviour
+  diverges. Never compare version numbers inline: the table is the single list
+  of what differs between releases.
+- **An unknown version is the newest.** When detection fails nothing is gated,
+  so a gate may only ever switch a workaround on for a RomM positively known to
+  be old. It must never be what makes a launch fail.
+- **Don't edit a recording to make it pass.** `tests/compat/fixtures/romm-<version>/`
+  holds the calls that release makes, recorded from its source, and
+  `tests/compat/test_replay.py` replays them. A failure there is a RomM in the
+  field breaking: fix the broker or add a `FEATURES` entry. A new RomM release
+  gets a new directory; an old one is only removed when its support is dropped.
+
+How detection works, a worked example of a gate, and the list of supported
+releases are in
+[RomM compatibility](https://romm-streaming.github.io/romm-broker/docs/developer/compatibility).
 
 ## Security invariants
 
@@ -146,6 +225,25 @@ blocks a PR.
 
 There's a dedicated walkthrough for this:
 [Adding an emulator](https://romm-streaming.github.io/romm-broker/docs/developer/adding-an-emulator).
+
+## Changing the image
+
+The container image is built from `docker/` in this repository: the
+Dockerfile, the overlay under `docker/root/`, and a smoke suite under
+`docker/tests/` that boots the built image. A change there gets a smoke test
+when it adds something a boot can check. Build and test locally with:
+
+```bash
+docker build -f docker/Dockerfile --build-arg VERSION=local -t romm-webstation:local .
+docker/scripts/run-local.sh romm-webstation:local
+```
+
+The build context is the repository root. Without the `*_IMAGE` build
+arguments it compiles Dolphin, Eden, Cemu and DuckStation, which takes hours; see
+[Image pipeline](https://romm-streaming.github.io/romm-broker/docs/developer/image-pipeline#building-locally)
+for how to reuse the cached builds, and for the workflows and tags. Files
+under `docker/` are GPL-3.0 (`docker/LICENSE`); the rest of the repository is
+AGPL-3.0.
 
 ## Documentation
 
