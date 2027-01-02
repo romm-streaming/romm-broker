@@ -2000,6 +2000,7 @@ async def _dump_saves(emulator: Emulator, game: dict[str, Any]) -> dict[str, Any
                 _archive_identity(game, emulator),
                 emulator.save_file_kind,
                 always_include=frozenset(game.get("import_paths") or ()),
+                exclude=emulator.dump_excluded_paths,
             )
         )
     except Exception as exc:

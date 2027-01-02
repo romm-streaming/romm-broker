@@ -7816,7 +7816,7 @@ class TestRetroAchievementsLogin:
             """
             raise OSError(30, "Read-only file system")
 
-        monkeypatch.setattr(retroarch, "_write_with_mode", refuse)
+        monkeypatch.setattr(retroarch, "write_private_file", refuse)
         with caplog.at_level(logging.DEBUG):
             retroarch.Retroarch.clear_ra_login()
 
@@ -7948,10 +7948,10 @@ class TestRetroAchievementsLogin:
 
 
 @pytest.mark.parametrize("name", sorted(REGISTRY))
-def test_only_retroarch_has_retroachievements_hooks(name: str) -> None:
+def test_only_ra_emulators_have_retroachievements_hooks(name: str) -> None:
     """AC6: every other emulator keeps the no-op default, so it launches unchanged with or without a login."""
     cls = REGISTRY[name]
     overridden = cls.apply_ra_login is not base.Emulator.apply_ra_login or (
         cls.clear_ra_login.__func__ is not base.Emulator.clear_ra_login.__func__
     )
-    assert overridden == (name == "retroarch")
+    assert overridden == (name in {"flycast", "retroarch"})
