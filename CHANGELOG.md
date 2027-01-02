@@ -1,5 +1,45 @@
 # Changelog
 
+## [0.19.0](https://github.com/romm-streaming/romm-broker/compare/v0.18.0...v0.19.0) (2027-01-02)
+
+
+### New
+
+* **cemu:** boot NUS dumps from their title.tmd ([d86c064](https://github.com/romm-streaming/romm-broker/commit/d86c064277e8ac8a2445b7085d02195fa09bf643))
+* **cemu:** boot NUS dumps from their title.tmd ([7f06db6](https://github.com/romm-streaming/romm-broker/commit/7f06db6a146e4677a93e3bfd110689074fe1dfc6))
+* **retroarch:** pin the RomM user's RetroAchievements login for the session ([933b2b5](https://github.com/romm-streaming/romm-broker/commit/933b2b5bb2757202a779f74f2232e09cb01503ab))
+* **supermodel:** add Supermodel launcher for Sega Model 3 ([e8d1501](https://github.com/romm-streaming/romm-broker/commit/e8d150148cc9e8dae9b50d21b74fe23df697f752))
+* **supermodel:** add Supermodel launcher for Sega Model 3 ([d3f6533](https://github.com/romm-streaming/romm-broker/commit/d3f65330d885b2d9d52ae94262e2c69fb0bfceb2))
+* **swap:** swap out of every emulator, add swap_keeps_state and GET /api/capabilities ([f1bef01](https://github.com/romm-streaming/romm-broker/commit/f1bef01e74da6d579fcf1d87e09bc546d91c9379))
+
+
+### Fixed
+
+* Adding code to remove window decorations from PCSX2 window ([#218](https://github.com/romm-streaming/romm-broker/issues/218)) ([27c220e](https://github.com/romm-streaming/romm-broker/commit/27c220ec32a67f3f075b118db9165c453bfc90c2))
+* Adding code to remove window decorations from PCSX2 window ([#218](https://github.com/romm-streaming/romm-broker/issues/218)) ([27c220e](https://github.com/romm-streaming/romm-broker/commit/27c220ec32a67f3f075b118db9165c453bfc90c2))
+* **api:** report unconfirmed load-state status without failing RomM ([ccdade0](https://github.com/romm-streaming/romm-broker/commit/ccdade06ac674c0ffd8dfc12465c262ef40accd3))
+* **docker:** upgrade PCSX2 to PPA pcsx2-stable 2.8.2 ([0f1fb81](https://github.com/romm-streaming/romm-broker/commit/0f1fb81c040892f1e591372ab717175666c793c5))
+* **docker:** upgrade PCSX2 to PPA pcsx2-stable 2.8.2 ([8f0f28e](https://github.com/romm-streaming/romm-broker/commit/8f0f28eab54f6bffb6810ae5508735e5c43d4df0))
+* **docker:** wrap /usr/bin/azahar and /usr/bin/rpcs3 and remove duplicate PR template ([3e05337](https://github.com/romm-streaming/romm-broker/commit/3e05337feefa2bf2905d8db3db97af893d9f931d))
+* **docker:** wrap /usr/bin/azahar and /usr/bin/rpcs3 instead of symlinking AppRun ([1ff304d](https://github.com/romm-streaming/romm-broker/commit/1ff304da875af469f6bb3813ac624009f905735c))
+* **dolphin:** confirm noatime state loads via inotify with bounded fallback ([4714f92](https://github.com/romm-streaming/romm-broker/commit/4714f925c41f3d3823a892b1a04dbff8b7d27f9e))
+* **dolphin:** confirm noatime state loads via inotify with bounded fallback ([146e546](https://github.com/romm-streaming/romm-broker/commit/146e546eea93a117b4fb012b131b77a6dcefd54f))
+* **duckstation:** pin v0.1-12870 and reject PolyForm-Strict builds ([cd609e0](https://github.com/romm-streaming/romm-broker/commit/cd609e0ee5c7568604aaf3ec76427930a76d889f))
+* **duckstation:** pin v0.1-12870 and reject PolyForm-Strict builds ([f56451e](https://github.com/romm-streaming/romm-broker/commit/f56451eabd74cb3b5ee6823e25d1572cc906c6de))
+* **emulators:** skip hidden subfolders in ROM pickers and harden folder search ([5784499](https://github.com/romm-streaming/romm-broker/commit/578449948578a5282bd9a9a8b3b49159c70f55ca))
+* **emulators:** skip hidden subfolders in ROM pickers and share search helpers ([c5eec65](https://github.com/romm-streaming/romm-broker/commit/c5eec657f3a279e8bdd6d183521f21317a2b756b))
+* **frontend:** show one People-list gamepad badge per slot ([4d7c9e3](https://github.com/romm-streaming/romm-broker/commit/4d7c9e320123058abc31e87b886ec72a3b126dae))
+* **pcsx2:** skip patches.zip download when sudo is unavailable ([6b1fdb2](https://github.com/romm-streaming/romm-broker/commit/6b1fdb27f0bd80c0bcfabc03311b5dccf8592c29))
+* **pcsx2:** skip patches.zip download when sudo is unavailable ([aa0f843](https://github.com/romm-streaming/romm-broker/commit/aa0f843292a8a484222b5a6649590887a2085523))
+* **ppsspp:** clean stale instance shm and seed default controls.ini ([3cdfc7c](https://github.com/romm-streaming/romm-broker/commit/3cdfc7c01636ebfb1879ea6a56f98703c5925e6a))
+* **ppsspp:** seed default controls.ini bindings on fresh config ([4dcb5c9](https://github.com/romm-streaming/romm-broker/commit/4dcb5c911f26555b06e5f3448013bbd3a26e20ca))
+* **ppsspp:** unlink stale /dev/shm/PPSSPP_ID instance counter ([b585398](https://github.com/romm-streaming/romm-broker/commit/b585398f639963993f76f3004e0a82de7f3aa67b))
+* **supermodel:** fall back to X11 when the session has no Wayland ([83a6689](https://github.com/romm-streaming/romm-broker/commit/83a66899e88b5db9f67ff7911e3073edc07638c0))
+* **supermodel:** read the display size with xdotool ([78eb598](https://github.com/romm-streaming/romm-broker/commit/78eb59895fa9c3a6659528e141cedc4ee0478a21))
+* **supermodel:** run windowed so the game follows the display ([730c775](https://github.com/romm-streaming/romm-broker/commit/730c77577b956a4cb661c1abe54589c854b89e73))
+* **supermodel:** ship only what the session wrote when RomM merges the exit ([6151b9c](https://github.com/romm-streaming/romm-broker/commit/6151b9c3fea0a7209aaa90f2acbfc26ded77d942))
+* **swap:** pass slot on exit-only swap-out and clean up capabilities ([dcdacf8](https://github.com/romm-streaming/romm-broker/commit/dcdacf8133726f4a9e0258faa2870f8c8e5cb81e))
+
 ## [0.18.0](https://github.com/romm-streaming/romm-broker/compare/v0.17.0...v0.18.0) (2026-12-12)
 
 
