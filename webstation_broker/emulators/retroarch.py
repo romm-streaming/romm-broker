@@ -531,6 +531,23 @@ def _read_stream_pacing() -> bool:
 STREAM_PACING = _read_stream_pacing()
 """Whether broker.cfg carries `STREAM_PACING_KEYS`, from `RETROARCH_STREAM_PACING` (default `1`)."""
 
+RA_FORCE_ENABLED: bool = True
+"""Switch `cheevos_enable = "true"` in `broker.cfg` when pinning a login.
+
+RetroArch defaults `cheevos_enable` off, so without it the pinned login would
+never be used until the player toggled achievements on manually. Only written
+when a login is sent; a no-login launch leaves `cheevos_enable` alone so the
+user's own `retroarch.cfg` setting stays untouched.
+"""
+RA_PIN_HARDCORE: Optional[bool] = False
+"""Hardcore setting pinned in `broker.cfg` when pinning a login, or None to leave it alone.
+
+RetroArch disables save states when `cheevos_hardcore_mode_enable` is on, which
+would break broker save-state resume. Pinning it off keeps save states usable
+until per-user hardcore selection lands. Only written when a login is sent; a
+no-login launch leaves the user's own `retroarch.cfg` setting untouched.
+"""
+
 _PLATFORMS_FILE = Path(__file__).with_name("retroarch_platforms.json")
 """The RomM platform slug to libretro core table, `retroarch_platforms.json` next to this module."""
 
@@ -1238,7 +1255,8 @@ def _write_broker_cfg(login: Optional[RetroAchievementsLogin] = None) -> Path:
     The stdin interface, the system dir, the broker save dirs and how saves
     are sorted inside them, the joypad driver the streamed pads need, the
     stream pacing keys unless `RETROARCH_STREAM_PACING=0`, and the player's
-    RetroAchievements login; nothing else.
+    RetroAchievements login (plus `cheevos_enable` and
+    `cheevos_hardcore_mode_enable` when a login is pinned); nothing else.
     Save thumbnails are off: the frame RomM files beside a state comes from
     the broker's own capture, and the framebuffer grab RetroArch would do
     instead deadlocks GPU-rendered cores.
@@ -1350,34 +1368,56 @@ def _write_broker_cfg(login: Optional[RetroAchievementsLogin] = None) -> Path:
     return BROKER_CFG
 
 
-RA_CREDENTIAL_LINE = re.compile(rb"^\s*(?:cheevos_username|cheevos_password|cheevos_token)\s*=")
-"""A config line holding a RetroAchievements credential, whatever its spacing or value."""
+RA_CREDENTIAL_LINE = re.compile(
+    rb"^\s*(?:cheevos_username|cheevos_password|cheevos_token"
+    rb"|cheevos_enable|cheevos_hardcore_mode_enable)\s*="
+)
+"""A config line managed for a RetroAchievements login, whatever its spacing or value."""
 
 
 def _ra_credential_lines(login: Optional[RetroAchievementsLogin]) -> str:
-    """The three RetroAchievements credential lines `broker.cfg` always carries.
+    """The RetroAchievements lines `broker.cfg` carries for this launch.
 
-    Empty when RomM sent no login, so one left in the user's `retroarch.cfg`
-    is outranked. Both values passed `RA_CREDENTIAL_RE` at the API boundary.
+    The three credential keys are always emitted, empty when RomM sent no
+    login so any credentials left in the user's `retroarch.cfg` are outranked.
+    When a login is present, `cheevos_enable` and
+    `cheevos_hardcore_mode_enable` are also emitted according to
+    `RA_FORCE_ENABLED` and `RA_PIN_HARDCORE`. When `login` is None, those
+    toggle keys are omitted so the user's own `retroarch.cfg` settings stay
+    untouched. Both credential values passed `RA_CREDENTIAL_RE` at the API
+    boundary.
 
     Args:
         login: The login to pin, or None for none.
 
     Returns:
-        The three lines, each ending in a newline.
+        The config lines, each ending in a newline.
     """
     username, token = (login.username, login.token) if login is not None else ("", "")
-    return f'cheevos_username = "{username}"\ncheevos_token = "{token}"\ncheevos_password = ""\n'
+    lines = [
+        f'cheevos_username = "{username}"\n',
+        f'cheevos_token = "{token}"\n',
+        'cheevos_password = ""\n',
+    ]
+    if login is not None:
+        if RA_FORCE_ENABLED:
+            lines.append('cheevos_enable = "true"\n')
+        if RA_PIN_HARDCORE is not None:
+            hardcore = "true" if RA_PIN_HARDCORE else "false"
+            lines.append(f'cheevos_hardcore_mode_enable = "{hardcore}"\n')
+    return "".join(lines)
 
 
 def _blank_ra_login() -> None:
     """Rewrite `BROKER_CFG` with empty RetroAchievements credentials, if it pins any.
 
-    Every other line is kept as it is, so a RetroArch still reading the file
-    sees the same session config. A missing file, or one whose credentials are
-    already empty, is left alone. A temp file a killed write left behind is
-    removed too, since it can hold a token. Never raises: a failure is logged
-    with the path only, never a value.
+    Any broker-pinned `cheevos_enable` and `cheevos_hardcore_mode_enable` lines
+    are removed along with the credentials so the user's own `retroarch.cfg`
+    toggles stay untouched. Every other line is kept as it is, so a RetroArch
+    still reading the file sees the same session config. A missing file, or one
+    whose RetroAchievements lines are already blank, is left alone. A temp file
+    a killed write left behind is removed too, since it can hold a token. Never
+    raises: a failure is logged with the path only, never a value.
     """
     remove_stale_temp(BROKER_CFG)
     try:

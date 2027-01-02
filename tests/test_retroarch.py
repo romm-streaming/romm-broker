@@ -7674,39 +7674,105 @@ class TestRetroAchievementsLogin:
         return base.RetroAchievementsLogin(username="ana_ra", token=self.TOKEN)
 
     @staticmethod
-    def _creds(cfg: str) -> dict[str, str]:
-        """The credential keys a config text sets, last one winning as RetroArch reads it.
+    def _cheevos(cfg: str) -> dict[str, str]:
+        """Every `cheevos_*` key a config text sets, last one winning as RetroArch reads it.
 
         Args:
             cfg: The config text.
 
         Returns:
-            Key to unquoted value, for the three credential keys found.
+            Key to unquoted value, for every `cheevos_*` key found.
         """
         found = {}
         for line in cfg.splitlines():
             key, _, value = line.partition("=")
-            if key.strip() in ("cheevos_username", "cheevos_token", "cheevos_password"):
-                found[key.strip()] = value.strip().strip('"')
+            name = key.strip()
+            if name.startswith("cheevos_"):
+                found[name] = value.strip().strip('"')
         return found
 
     def test_a_login_is_pinned_owner_only_with_an_empty_password(self, broker_cfg_in_tmp: Path) -> None:
-        """AC1: username and token in broker.cfg, password empty, mode 0600."""
+        """AC1: username, token, empty password, cheevos_enable on and hardcore off at mode 0600."""
         path = retroarch._write_broker_cfg(self._login())
 
         assert path == broker_cfg_in_tmp
-        assert self._creds(path.read_text()) == {
+        assert self._cheevos(path.read_text()) == {
             "cheevos_username": "ana_ra",
             "cheevos_token": self.TOKEN,
             "cheevos_password": "",
+            "cheevos_enable": "true",
+            "cheevos_hardcore_mode_enable": "false",
         }
         assert path.stat().st_mode & 0o777 == 0o600
 
     def test_no_login_pins_all_three_keys_empty(self) -> None:
-        """AC2: with no login all three keys are still stated, empty, so the user config's go unused."""
+        """AC2: with no login credentials are empty and cheevos toggles are omitted."""
         cfg = retroarch._write_broker_cfg(None).read_text()
 
-        assert self._creds(cfg) == {"cheevos_username": "", "cheevos_token": "", "cheevos_password": ""}
+        assert self._cheevos(cfg) == {
+            "cheevos_username": "",
+            "cheevos_token": "",
+            "cheevos_password": "",
+        }
+        assert "cheevos_enable" not in cfg
+        assert "cheevos_hardcore_mode_enable" not in cfg
+
+    def test_force_enabled_false_omits_cheevos_enable(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Disabling RA_FORCE_ENABLED leaves cheevos_enable out while still pinning login and hardcore."""
+        monkeypatch.setattr(retroarch, "RA_FORCE_ENABLED", False)
+
+        cfg = retroarch._write_broker_cfg(self._login()).read_text()
+
+        assert self._cheevos(cfg) == {
+            "cheevos_username": "ana_ra",
+            "cheevos_token": self.TOKEN,
+            "cheevos_password": "",
+            "cheevos_hardcore_mode_enable": "false",
+        }
+        assert "cheevos_enable" not in cfg
+
+    def test_pin_hardcore_none_omits_hardcore_key(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Setting RA_PIN_HARDCORE to None leaves cheevos_hardcore_mode_enable out of broker.cfg."""
+        monkeypatch.setattr(retroarch, "RA_PIN_HARDCORE", None)
+
+        cfg = retroarch._write_broker_cfg(self._login()).read_text()
+
+        assert self._cheevos(cfg) == {
+            "cheevos_username": "ana_ra",
+            "cheevos_token": self.TOKEN,
+            "cheevos_password": "",
+            "cheevos_enable": "true",
+        }
+        assert "cheevos_hardcore_mode_enable" not in cfg
+
+    def test_pin_hardcore_true_pins_hardcore_enabled(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Setting RA_PIN_HARDCORE to True pins cheevos_hardcore_mode_enable on."""
+        monkeypatch.setattr(retroarch, "RA_PIN_HARDCORE", True)
+
+        cfg = retroarch._write_broker_cfg(self._login()).read_text()
+
+        assert self._cheevos(cfg) == {
+            "cheevos_username": "ana_ra",
+            "cheevos_token": self.TOKEN,
+            "cheevos_password": "",
+            "cheevos_enable": "true",
+            "cheevos_hardcore_mode_enable": "true",
+        }
+
+    def test_no_login_ignores_force_enabled_and_pin_hardcore(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A no-login launch never emits cheevos toggles even when both constants are True."""
+        monkeypatch.setattr(retroarch, "RA_FORCE_ENABLED", True)
+        monkeypatch.setattr(retroarch, "RA_PIN_HARDCORE", True)
+
+        cfg = retroarch._write_broker_cfg(None).read_text()
+
+        assert self._cheevos(cfg) == {
+            "cheevos_username": "",
+            "cheevos_token": "",
+            "cheevos_password": "",
+        }
 
     def test_the_file_is_never_readable_by_others_mid_write(
         self, broker_cfg_in_tmp: Path, monkeypatch: pytest.MonkeyPatch
@@ -7760,17 +7826,38 @@ class TestRetroAchievementsLogin:
         assert list(broker_cfg_in_tmp.parent.iterdir()) == []
 
     def test_clear_blanks_the_login_and_keeps_every_other_line(self, broker_cfg_in_tmp: Path) -> None:
-        """AC3: clear leaves no token in broker.cfg and the rest of the session config as it was."""
+        """AC3: clear removes pinned credentials and toggles and keeps every other line as it was."""
         with_login = retroarch._write_broker_cfg(self._login()).read_text()
 
         retroarch.Retroarch.clear_ra_login()
 
         cleared = broker_cfg_in_tmp.read_text()
         assert self.TOKEN not in cleared and "ana_ra" not in cleared
-        assert self._creds(cleared) == {"cheevos_username": "", "cheevos_token": "", "cheevos_password": ""}
+        assert self._cheevos(cleared) == {
+            "cheevos_username": "",
+            "cheevos_token": "",
+            "cheevos_password": "",
+        }
+        assert "cheevos_enable" not in cleared
+        assert "cheevos_hardcore_mode_enable" not in cleared
         rest = [line for line in with_login.splitlines() if not line.startswith("cheevos_")]
         assert [line for line in cleared.splitlines() if not line.startswith("cheevos_")] == rest
         assert broker_cfg_in_tmp.stat().st_mode & 0o777 == 0o600
+
+    def test_clear_after_pinned_login_is_idempotent(
+        self, broker_cfg_in_tmp: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Clearing a pinned login removes the toggles and a second clear is a quiet no-op."""
+        retroarch._write_broker_cfg(self._login())
+        retroarch.Retroarch.clear_ra_login()
+
+        before = broker_cfg_in_tmp.stat().st_mtime_ns, broker_cfg_in_tmp.read_bytes()
+        caplog.clear()
+        with caplog.at_level(logging.INFO):
+            retroarch.Retroarch.clear_ra_login()
+
+        assert (broker_cfg_in_tmp.stat().st_mtime_ns, broker_cfg_in_tmp.read_bytes()) == before
+        assert "cleared the pinned login" not in caplog.text
 
     def test_clear_is_idempotent_and_quiet_without_a_file(
         self, broker_cfg_in_tmp: Path, caplog: pytest.LogCaptureFixture
@@ -7871,13 +7958,19 @@ class TestRetroAchievementsLogin:
 
         cmd = spawned[0]
         assert cmd[cmd.index("--appendconfig") + 1] == str(broker_cfg_in_tmp)
-        assert self._creds(broker_cfg_in_tmp.read_text())["cheevos_token"] == self.TOKEN
+        assert self._cheevos(broker_cfg_in_tmp.read_text()) == {
+            "cheevos_username": "ana_ra",
+            "cheevos_token": self.TOKEN,
+            "cheevos_password": "",
+            "cheevos_enable": "true",
+            "cheevos_hardcore_mode_enable": "false",
+        }
         assert self.TOKEN not in repr(vars(emu))
 
     def test_a_later_launch_without_a_login_does_not_inherit_one(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broker_cfg_in_tmp: Path
     ) -> None:
-        """AC2: the next session, for another player or none, launches with the credentials empty."""
+        """AC2: the next session, for another player or none, launches with empty creds and no toggles."""
         self._stub_launch(monkeypatch, tmp_path)
         first = _on("snes")
         first.apply_ra_login(self._login())
@@ -7887,11 +7980,14 @@ class TestRetroAchievementsLogin:
         second.apply_ra_login(None)
         second.launch(tmp_path / "game.sfc", None)
 
-        assert self._creds(broker_cfg_in_tmp.read_text()) == {
+        cfg = broker_cfg_in_tmp.read_text()
+        assert self._cheevos(cfg) == {
             "cheevos_username": "",
             "cheevos_token": "",
             "cheevos_password": "",
         }
+        assert "cheevos_enable" not in cfg
+        assert "cheevos_hardcore_mode_enable" not in cfg
 
     def test_config_save_on_exit_stays_pinned_off(self) -> None:
         """AC3's premise: RetroArch never copies the appended login into retroarch.cfg or an override.
@@ -7932,16 +8028,26 @@ class TestRetroAchievementsLogin:
 
         with caplog.at_level(logging.DEBUG):
             assert client.post(f"{PREFIX}/api/session/activate", json=body).status_code == 200
-            assert self._creds(broker_cfg_in_tmp.read_text())["cheevos_token"] == self.TOKEN
+            assert self._cheevos(broker_cfg_in_tmp.read_text()) == {
+                "cheevos_username": "ana_ra",
+                "cheevos_token": self.TOKEN,
+                "cheevos_password": "",
+                "cheevos_enable": "true",
+                "cheevos_hardcore_mode_enable": "false",
+            }
+            assert broker_cfg_in_tmp.stat().st_mode & 0o777 == 0o600
             status = client.get(f"{PREFIX}/api/session/status").text
             exited = client.post(f"{PREFIX}/api/session/exit")
 
         assert exited.status_code == 200
-        assert self._creds(broker_cfg_in_tmp.read_text()) == {
+        cleared = broker_cfg_in_tmp.read_text()
+        assert self._cheevos(cleared) == {
             "cheevos_username": "",
             "cheevos_token": "",
             "cheevos_password": "",
         }
+        assert "cheevos_enable" not in cleared
+        assert "cheevos_hardcore_mode_enable" not in cleared
         for text in (status, exited.text, caplog.text):
             assert self.TOKEN not in text
         assert not (tmp_path / "retroarch.cfg").exists()
