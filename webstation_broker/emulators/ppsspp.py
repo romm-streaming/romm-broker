@@ -92,6 +92,13 @@ RomM holds the library of states, so a requested slot resolves to this one
 and the routes echo the effective slot.
 """
 
+DEFAULT_BIN = "PPSSPPSDL"
+"""Default PPSSPP binary when `PPSSPP_BIN` is unset.
+
+PPSSPP 2.0 dropped the Qt frontend upstream; `ppa:xuzhen666/ppsspp` now ships
+`/usr/games/PPSSPPSDL` (with `/usr/games/ppsspp` symlinked to it).
+"""
+
 SAVE_KEY = "bracketleft"
 """xdotool key for saving the working slot.
 
@@ -100,10 +107,11 @@ F1-F12 never reach PPSSPP through this container's streaming/input stack
 delivered), so the working hotkeys are the bracket keys instead. The
 device-1 code is NKCODE (device 1 is the keyboard; device 10 entries
 elsewhere in this file are the gamepad's own, unrelated numbering) per
-PPSSPP's `Qt/NKCodeFromQt.h`, which maps `Qt::Key_BracketLeft/Right` to
-`NKCODE_LEFT_BRACKET/RIGHT_BRACKET` (71/72, `Common/Input/KeyCodes.h`), not
-the 132/134 an earlier remap-UI capture recorded, which traced back to the
-same broken injection path this binding works around.
+PPSSPP's `SDL/NKCodeFromSDL.h` (and legacy `Qt/NKCodeFromQt.h`), which map
+bracket left/right to `NKCODE_LEFT_BRACKET/RIGHT_BRACKET` (71/72,
+`Common/Input/KeyCodes.h`), not the 132/134 an earlier remap-UI capture
+recorded, which traced back to the same broken injection path this binding
+works around.
 """
 LOAD_KEY = "bracketright"
 """xdotool key for loading the working slot; see `SAVE_KEY` for why it is a bracket key."""
@@ -198,12 +206,20 @@ _STATE_EXPECTED = "one PPSSPP state, <game id>_<version>_<n>.ppst, and optionall
 """What a `state` member must look like, for refusals."""
 
 _XDOTOOL = os.environ.get("XDOTOOL_BIN", "xdotool")
-_WINDOW_CLASS = "PPSSPPQt"
-_GAME_TITLE_MARK = " - "
-"""Substring a PPSSPP window title gains once a game is running.
+_WINDOW_CLASS = "PPSSPP"
+"""WM_CLASS pattern passed to `xdotool search --class`.
 
-Before a game is running the title is just `PPSSPP <ver>`; once one is
-loaded PPSSPP appends ` - <id> : <name>`, which is what a hotkey needs.
+Matches `PPSSPPSDL` (SDL3's default class from `/proc/self/exe`),
+`org.ppsspp.PPSSPP` (upstream desktop `StartupWMClass`), and legacy
+`PPSSPPQt`. Hits are always verified against this launch's pid.
+"""
+_GAME_TITLE_MARKS = (" - ", " : ")
+"""Substrings a PPSSPP window title carries only once a game is running.
+
+Before a game boots the title is `PPSSPP <ver>`, `PPSSPP`, or `Initializing
+graphics...`. Once loaded, PPSSPPSDL 2.0 sets `<disc id> : <title>` (even
+homebrew receives a synthetic disc id in `g_paramSFO`), while legacy PPSSPPQt
+prepends `PPSSPP <ver> - `.
 """
 
 _INI_SECTION = "General"
@@ -936,9 +952,9 @@ def _place_state(
 
 
 class Ppsspp(Emulator):
-    """Sony PSP sessions on PPSSPPQt.
+    """Sony PSP sessions on PPSSPP.
 
-    The broker launches `PPSSPPQt --fullscreen -- <rom>` after patching both
+    The broker launches `PPSSPPSDL --fullscreen <rom>` after patching both
     of PPSSPP's inis: ppsspp.ini so a fresh container never shows the setup
     wizard or an update toast and so the working state slot is pinned, and
     controls.ini so Save State and Load State are bound to the bracket keys,
@@ -1123,9 +1139,9 @@ class Ppsspp(Emulator):
         Two things have to hold. The window must belong to the process this
         broker spawned, since a window left behind by the previous emulator
         process carries the same class and title shape and would swallow the
-        save hotkey, and its title must carry `_GAME_TITLE_MARK`, which
-        PPSSPP only appends once a game is loaded: before that the window is
-        a menu a hotkey does nothing useful to.
+        save hotkey, and its title must carry one of `_GAME_TITLE_MARKS`,
+        which PPSSPP only sets once a game is loaded: before that the window
+        is a menu a hotkey does nothing useful to.
 
         Args:
             log_missing: Whether a miss is worth a warning. Off while polling
@@ -1146,7 +1162,7 @@ class Ppsspp(Emulator):
             if pid is None or pid.strip() != str(proc.pid):
                 continue
             name = self._xdotool("getwindowname", win_id)
-            if name and _GAME_TITLE_MARK in name:
+            if name and any(mark in name for mark in _GAME_TITLE_MARKS):
                 return win_id
         if log_missing:
             log.warning("no ppsspp game window found for pid %s", proc.pid)
@@ -1189,9 +1205,9 @@ class Ppsspp(Emulator):
         return self._xdotool("key", "--clearmodifiers", key) is not None
 
     def launch(self, rom_path: Path, resume_slot: Optional[int]) -> None:
-        """Stop any running instance, patch the inis, and start PPSSPPQt.
+        """Stop any running instance, patch the inis, and start PPSSPP.
 
-        The binary comes from env `PPSSPP_BIN` (default `PPSSPPQt`). With
+        The binary comes from env `PPSSPP_BIN` (default `PPSSPPSDL`). With
         `resume_slot` set, a deferred thread waits for the state file and
         loads it over the hotkey once the window is up.
 
@@ -1214,17 +1230,29 @@ class Ppsspp(Emulator):
         self._launch_seq += 1
         seq = self._launch_seq
 
-        binary = os.environ.get("PPSSPP_BIN", "PPSSPPQt")
+        binary = os.environ.get("PPSSPP_BIN", DEFAULT_BIN)
         env = base_launch_env()
-        # Force Xwayland so xdotool can locate PPSSPPQt and send save/load
-        # hotkeys even when qt6-wayland is installed.
+        # Force Xwayland so xdotool can locate PPSSPP and send save/load
+        # hotkeys. PPSSPP 2.0+ (SDL3) prefers Wayland whenever WAYLAND_DISPLAY
+        # is set unless SDL_VIDEO_DRIVER is set; SDL_VIDEODRIVER and
+        # QT_QPA_PLATFORM cover SDL2 and legacy PPSSPPQt overrides via
+        # PPSSPP_BIN.
+        env["SDL_VIDEO_DRIVER"] = "x11"
+        env["SDL_VIDEODRIVER"] = "x11"
         env["QT_QPA_PLATFORM"] = "xcb"
         # Nothing on the command line names the config root, so PPSSPP resolves
         # it itself. Export the root the broker resolved so the inis it just
         # patched, and the memory stick the saves are read back from, are the
         # ones this launch uses.
         env["XDG_CONFIG_HOME"] = str(CONFIG_DIR.parent)
-        cmd = [binary, "--fullscreen", "--", str(rom_path)]
+        # PPSSPP 2.0's CmdLine parser treats `--` as an unknown flag and stops
+        # before reading the ROM path. Resolved paths are always absolute, and
+        # any relative path starting with `-` gets a `./` prefix so it is never
+        # mistaken for an option.
+        rom_arg = str(rom_path)
+        if rom_arg.startswith("-"):
+            rom_arg = f"./{rom_arg}"
+        cmd = [binary, "--fullscreen", rom_arg]
         log.info(
             "launching ppsspp (rom=%s, resume_slot=%s, config=%s)",
             rom_path,

@@ -605,15 +605,35 @@ def test_a_launch_sends_ppsspp_to_the_config_root_the_broker_uses(
     PPSSPP does not write to.
     """
     monkeypatch.setattr(ppsspp, "CONFIG_DIR", tmp_path / "cfg" / "ppsspp")
-    spawned: dict[str, dict[str, str]] = {}
+    monkeypatch.delenv("PPSSPP_BIN", raising=False)
+    spawned: dict[str, Any] = {}
     emu = ppsspp.Ppsspp()
     emu.stop = lambda: None
-    emu._spawn = lambda cmd, env: spawned.update(env=env)
+    emu._spawn = lambda cmd, env: spawned.update(cmd=cmd, env=env)
+    rom = tmp_path / "Game.iso"
 
-    emu.launch(tmp_path / "Game.iso", None)
+    emu.launch(rom, None)
 
+    assert spawned["cmd"] == ["PPSSPPSDL", "--fullscreen", str(rom)]
+    assert spawned["env"]["SDL_VIDEO_DRIVER"] == "x11"
+    assert spawned["env"]["SDL_VIDEODRIVER"] == "x11"
     assert spawned["env"]["QT_QPA_PLATFORM"] == "xcb"
     assert Path(spawned["env"]["XDG_CONFIG_HOME"]) / "ppsspp" == ppsspp.CONFIG_DIR
+
+
+def test_launch_respects_ppsspp_bin_override_and_guards_leading_dash_rom(
+    config_inis: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`PPSSPP_BIN` overrides the default binary and a leading-dash relative path is shielded."""
+    monkeypatch.setenv("PPSSPP_BIN", "/custom/PPSSPPSDL")
+    spawned: dict[str, Any] = {}
+    emu = ppsspp.Ppsspp()
+    emu.stop = lambda: None
+    emu._spawn = lambda cmd, env: spawned.update(cmd=cmd, env=env)
+
+    emu.launch(Path("-dash.iso"), None)
+
+    assert spawned["cmd"] == ["/custom/PPSSPPSDL", "--fullscreen", "./-dash.iso"]
 
 
 def test_stop_removes_a_stale_instance_shm_file_after_terminating_a_live_process(
@@ -722,9 +742,11 @@ def test_the_game_window_is_this_launchs_window_titled_with_a_running_game() -> 
         "222": ("4242", "Controller Settings"),
         "333": ("4242", "PPSSPP 1.20.4 - ULUS10041 : Some Game"),
     }
+    search_calls: list[tuple[str, ...]] = []
 
     def fake_xdotool(*args: str) -> str:
         if args[0] == "search":
+            search_calls.append(args)
             return "111\n222\n333\n"
         if args[0] == "getwindowpid":
             return windows[args[1]][0]
@@ -735,6 +757,32 @@ def test_the_game_window_is_this_launchs_window_titled_with_a_running_game() -> 
     emu._xdotool = fake_xdotool
 
     assert emu._game_window() == "333"
+    assert search_calls == [("search", "--class", ppsspp._WINDOW_CLASS)]
+
+
+def test_the_game_window_matches_sdl3_disc_id_title_without_ppsspp_prefix() -> None:
+    """PPSSPPSDL 2.0 sets `<disc id> : <title>` without a `PPSSPP - ` prefix."""
+    emu = ppsspp.Ppsspp()
+    emu._proc = _FakeProc(pid=4242)
+    windows = {
+        "111": ("4242", "Initializing graphics..."),
+        "222": ("4242", "PPSSPP v2.0.2"),
+        "333": ("4242", "PPSSPP"),
+        "444": ("4242", "ULUS10041 : Crystal Defenders"),
+    }
+
+    def fake_xdotool(*args: str) -> str:
+        if args[0] == "search":
+            return "111\n222\n333\n444\n"
+        if args[0] == "getwindowpid":
+            return windows[args[1]][0]
+        if args[0] == "getwindowname":
+            return windows[args[1]][1]
+        return ""
+
+    emu._xdotool = fake_xdotool
+
+    assert emu._game_window() == "444"
 
 
 def test_a_leftover_window_from_the_previous_process_never_takes_the_hotkey(
@@ -1604,7 +1652,7 @@ def test_an_archived_rom_boots_its_extracted_image(rom_root: Path, cache: Path) 
     cmd = _launched(emu, emu.resolve_rom_file(archive))
 
     booted = Path(cmd[-1])
-    assert cmd[-2] == "--"
+    assert cmd[-2] == "--fullscreen"
     assert booted.name == "Game (USA).iso"
     assert booted.is_relative_to(cache.resolve())
     assert booted.read_bytes() == b"iso"
