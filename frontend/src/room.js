@@ -23,6 +23,10 @@ import {
     parseMapping,
     serializeMapping,
 } from './gamepadRemap.js';
+import { installGamepadHook, addProvider } from './gamepadHook.js';
+import {
+    createIndexTracker, createKeyboardPad, indexOfPad, isMapped, isTextTarget, reattachSelkiesInput, PAD_ID,
+} from './keyboardPad.js';
 
 // ---------------------------------------------------------------------------
 // WebCodecs track plumbing: capture (MediaStreamTrack -> VideoFrame/AudioData for
@@ -2624,6 +2628,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                             return;
                         }
                         currentUserState = data.viewers;
+                        showKeyboardPadState();
                         applyCommsVisibility(data.viewers);
                         const controllerUser = data.viewers.find(u => u.permission === 'controller');
                         const waitingOverlay = document.getElementById('waiting-overlay');
@@ -3760,6 +3765,134 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     });
     sessionFrame().addEventListener('load', applyTouchOpacityToFrame);
+
+    // Per viewer keyboard pad: the keys drive a virtual standard gamepad inside
+    // the stream frame, so the seat's gamepad slot routing applies unchanged.
+    // All getGamepads wrapping goes through gamepadHook.js, never anywhere else.
+    const KEYBOARD_PAD_KEY = 'webstation_keyboard_pad';
+    const keyboardPadBtn = document.getElementById('keyboard-pad-btn');
+    const keyboardPad = createKeyboardPad();
+    let keyboardPadOn = false;
+    try {
+        keyboardPadOn = localStorage.getItem(KEYBOARD_PAD_KEY) === '1';
+    } catch (err) {
+        console.warn('[Keyboard] Could not read keyboard pad setting:', err);
+    }
+    let keyboardPadFrameWin = null;
+    let removeKeyboardPadProvider = null;
+    const keyboardPadFrameWindow = () => {
+        try {
+            const el = sessionFrame();
+            return el && el.contentWindow && el.contentDocument ? el.contentWindow : null;
+        } catch (err) { return null; }
+    };
+    const keyboardPadHasSlot = () => {
+        const self = currentUserState.find(u => u.publicId === COLLAB_DATA.userPublicId);
+        return Boolean(self) && slotsOf(self.slot).length > 0;
+    };
+    const showKeyboardPadState = () => {
+        const noSlot = keyboardPadOn && !keyboardPadHasSlot();
+        keyboardPadBtn.classList.toggle('active', keyboardPadOn);
+        keyboardPadBtn.classList.toggle('no-slot', noSlot);
+        keyboardPadBtn.setAttribute('aria-pressed', String(keyboardPadOn));
+        keyboardPadBtn.title = noSlot ? t('tooltips.keyboardPadNoSlot') : t('tooltips.keyboardPad');
+    };
+    // The pad sits after any physical ones, so its index has to be looked up.
+    const keyboardPadIndex = (win) => {
+        try {
+            return indexOfPad(win.navigator.getGamepads(), PAD_ID);
+        } catch (err) { return -1; }
+    };
+    const fireGamepadEvent = (win, type, index) => {
+        if (index < 0) return;
+        try {
+            const ev = new win.Event(type);
+            ev.gamepad = keyboardPad.snapshot(index);
+            win.dispatchEvent(ev);
+        } catch (err) { /* frame went away */ }
+    };
+    const releaseKeyboardPad = () => { keyboardPad.releaseAll(); };
+    // A physical pad connecting can push the keyboard pad to another index, and
+    // Selkies tracks pads by index. Events wait until the poll has returned.
+    const keyboardPadPlace = createIndexTracker((from, to) => setTimeout(() => {
+        const win = keyboardPadFrameWin;
+        if (!win || !keyboardPadOn) return;
+        fireGamepadEvent(win, 'gamepaddisconnected', from);
+        fireGamepadEvent(win, 'gamepadconnected', to);
+    }, 0));
+    const provideKeyboardPad = (index) => {
+        if (!keyboardPadOn) return null;
+        keyboardPadPlace.seen(index);
+        return keyboardPad.snapshot(index);
+    };
+    const attachKeyboardPadToFrame = () => {
+        releaseKeyboardPad();
+        if (removeKeyboardPadProvider) removeKeyboardPadProvider();
+        removeKeyboardPadProvider = null;
+        keyboardPadFrameWin = null;
+        keyboardPadPlace.reset();
+        const win = keyboardPadFrameWindow();
+        if (!win) return;
+        try {
+            if (!installGamepadHook(win)) return;
+            keyboardPadFrameWin = win;
+            removeKeyboardPadProvider = addProvider(win, provideKeyboardPad);
+            win.addEventListener('keydown', onKeyboardPadKey, true);
+            win.addEventListener('keyup', onKeyboardPadKey, true);
+            win.addEventListener('blur', releaseKeyboardPad);
+            reattachSelkiesInput(win);
+            if (keyboardPadOn) fireGamepadEvent(win, 'gamepadconnected', keyboardPadIndex(win));
+        } catch (err) {
+            console.warn('[Keyboard] Could not attach the keyboard pad to the stream:', err);
+        }
+    };
+    function onKeyboardPadKey(e) {
+        const isDown = e.type === 'keydown';
+        if (isDown && e.ctrlKey && e.altKey && e.code === 'KeyK' && !isTextTarget(e.target)) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            if (!e.repeat) setKeyboardPad(!keyboardPadOn);
+            return;
+        }
+        if (!keyboardPadOn || !isMapped(e.code)) return;
+        // A key already held keeps releasing even if focus has since moved to chat.
+        if (isDown && (isTextTarget(e.target) || e.ctrlKey || e.altKey || e.metaKey)) return;
+        if (!isDown) {
+            // Only swallow the release of a key the pad actually holds.
+            if (keyboardPad.release(e.code)) {
+                e.preventDefault();
+                e.stopImmediatePropagation();
+            }
+            return;
+        }
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (!e.repeat) keyboardPad.press(e.code);
+    }
+    const setKeyboardPad = (on) => {
+        const win = keyboardPadFrameWin;
+        // Once the pad is off it is gone from the list, so look it up first.
+        const lastIndex = win && !on ? keyboardPadIndex(win) : -1;
+        keyboardPadOn = on;
+        keyboardPadPlace.reset();
+        try {
+            if (on) localStorage.setItem(KEYBOARD_PAD_KEY, '1'); else localStorage.removeItem(KEYBOARD_PAD_KEY);
+        } catch (err) {
+            console.warn('[Keyboard] Could not save keyboard pad setting:', err);
+        }
+        releaseKeyboardPad();
+        if (win) fireGamepadEvent(win, on ? 'gamepadconnected' : 'gamepaddisconnected', on ? keyboardPadIndex(win) : lastIndex);
+        showKeyboardPadState();
+    };
+    keyboardPadBtn.addEventListener('click', () => setKeyboardPad(!keyboardPadOn));
+    window.addEventListener('keydown', onKeyboardPadKey, true);
+    window.addEventListener('keyup', onKeyboardPadKey, true);
+    window.addEventListener('blur', releaseKeyboardPad);
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') releaseKeyboardPad();
+    });
+    sessionFrame().addEventListener('load', attachKeyboardPadToFrame);
+    showKeyboardPadState();
 
     // Opened from the stream controls because solo mode hides your own tile.
     const touchOpacityBtn = document.getElementById('touch-opacity-btn');

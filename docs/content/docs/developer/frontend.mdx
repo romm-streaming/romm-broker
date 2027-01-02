@@ -18,10 +18,18 @@ frontend/
     room.css          all styling
     touchOpacity.js   touch-gamepad opacity, split out of room.js so it can be tested
     gamepadSlots.js   the gamepads a member's `slot` names (one number or a list), likewise
-    gamepadRemap.js   per-player button remap and the `navigator.getGamepads` hook for the stream frame, likewise
+    gamepadRemap.js   per-player button remap, a transform on the gamepad hook, likewise
     gameSwap.js       the "Switching game" overlay view and the context-fetch counter, likewise
+    gamepadHook.js    the single `navigator.getGamepads` chain on the stream frame (providers and transforms)
+    keyboardPad.js    the keyboard as a virtual standard gamepad (key table and snapshot)
     *.test.js         tests for the split-out helpers (node --test)
 ```
+
+Never wrap `navigator.getGamepads` anywhere else. Selkies' touch gamepad, the
+keyboard pad and the button remap share one chain in `gamepadHook.js`; a second
+independent wrapper can recurse forever or bypass the first. Register a
+provider (adds a pad, always after the physical ones) or a transform (rewrites
+the pad list once per poll) on the hook instead.
 
 There is no component framework: the chrome is static markup in
 `index.html`, wired once at bootstrap (`initDock`), and `room.js` fills in the

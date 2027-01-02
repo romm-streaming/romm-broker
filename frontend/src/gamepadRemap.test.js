@@ -14,6 +14,8 @@ import {
     remapPad,
     serializeMapping,
 } from './gamepadRemap.js';
+import { addProvider } from './gamepadHook.js';
+import { createKeyboardPad } from './keyboardPad.js';
 
 const button = (n) => ({ pressed: n > 0, touched: n > 0, value: n });
 // Button i reports value (i + 1) / 100 so every index is distinguishable.
@@ -251,4 +253,21 @@ test('raw reads native pads without the remap', () => {
     const win = fakeWin([makePad()]);
     const handle = installRemap(win, settled('swapAB'));
     assert.equal(handle.raw()[0].buttons[0].value, 0.01);
+});
+
+test('with the keyboard pad: physical remapped, keyboard pad not, either install order', () => {
+    const keyboard = createKeyboardPad();
+    keyboard.press('KeyJ');
+    const steps = [
+        win => installRemap(win, settled('swapAB')),
+        win => addProvider(win, index => keyboard.snapshot(index)),
+    ];
+    [steps, steps.slice().reverse()].forEach((order) => {
+        const win = fakeWin([makePad()]);
+        order.forEach(step => step(win));
+        const [physical, virtual] = win.navigator.getGamepads();
+        assert.equal(physical.buttons[0].value, 0.02);
+        assert.equal(virtual.buttons[0].value, 1);
+        assert.equal(virtual.buttons[1].value, 0);
+    });
 });

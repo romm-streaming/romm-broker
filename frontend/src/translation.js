@@ -58,6 +58,8 @@ const en = {
         invite: 'Invite someone to this session',
         renameSelf: 'Change your name',
         emulatorMenu: 'Open or close the emulator menu',
+        keyboardPad: 'Keyboard as gamepad (Ctrl+Alt+K)',
+        keyboardPadNoSlot: 'Keyboard as gamepad: you hold no gamepad slot yet',
     },
     usernamePrompt: {
         title: 'Welcome!',
@@ -191,6 +193,8 @@ const es = {
         invite: 'Invitar a alguien a esta sesión',
         renameSelf: 'Cambiar tu nombre',
         emulatorMenu: 'Abrir o cerrar el menú del emulador',
+        keyboardPad: 'Teclado como mando (Ctrl+Alt+K)',
+        keyboardPadNoSlot: 'Teclado como mando: aún no tienes ranura de mando',
     },
     usernamePrompt: {
         title: '¡Bienvenido!',
@@ -323,6 +327,8 @@ const zh = {
         invite: '邀请他人加入此会话',
         renameSelf: '更改你的名字',
         emulatorMenu: '打开或关闭模拟器菜单',
+        keyboardPad: '键盘作为手柄 (Ctrl+Alt+K)',
+        keyboardPadNoSlot: '键盘作为手柄：你还没有手柄位',
     },
     usernamePrompt: {
         title: '欢迎！',
@@ -455,6 +461,8 @@ const hi = {
         invite: 'किसी को इस सत्र में आमंत्रित करें',
         renameSelf: 'अपना नाम बदलें',
         emulatorMenu: 'एम्युलेटर मेनू खोलें या बंद करें',
+        keyboardPad: 'कीबोर्ड को गेमपैड बनाएँ (Ctrl+Alt+K)',
+        keyboardPadNoSlot: 'कीबोर्ड गेमपैड: आपके पास अभी कोई गेमपैड स्लॉट नहीं है',
     },
     usernamePrompt: {
         title: 'स्वागत है!',
@@ -587,6 +595,8 @@ const pt = {
         invite: 'Convidar alguém para esta sessão',
         renameSelf: 'Alterar seu nome',
         emulatorMenu: 'Abrir ou fechar o menu do emulador',
+        keyboardPad: 'Teclado como controle (Ctrl+Alt+K)',
+        keyboardPadNoSlot: 'Teclado como controle: você ainda não tem um slot de controle',
     },
     usernamePrompt: {
         title: 'Bem-vindo(a)!',
@@ -719,6 +729,8 @@ const fr = {
         invite: 'Inviter quelqu\'un à cette session',
         renameSelf: 'Changer votre nom',
         emulatorMenu: 'Ouvrir ou fermer le menu de l\'émulateur',
+        keyboardPad: 'Clavier comme manette (Ctrl+Alt+K)',
+        keyboardPadNoSlot: 'Clavier comme manette : vous n\'avez pas encore d\'emplacement de manette',
     },
     usernamePrompt: {
         title: 'Bienvenue !',
@@ -851,6 +863,8 @@ const ru = {
         invite: 'Пригласить кого-то в этот сеанс',
         renameSelf: 'Изменить имя',
         emulatorMenu: 'Открыть или закрыть меню эмулятора',
+        keyboardPad: 'Клавиатура как геймпад (Ctrl+Alt+K)',
+        keyboardPadNoSlot: 'Клавиатура как геймпад: у вас пока нет слота геймпада',
     },
     usernamePrompt: {
         title: 'Добро пожаловать!',
@@ -983,6 +997,8 @@ const de = {
         invite: 'Jemanden zu dieser Sitzung einladen',
         renameSelf: 'Namen ändern',
         emulatorMenu: 'Emulator-Menü öffnen oder schließen',
+        keyboardPad: 'Tastatur als Gamepad (Strg+Alt+K)',
+        keyboardPadNoSlot: 'Tastatur als Gamepad: Du hast noch keinen Gamepad-Platz',
     },
     usernamePrompt: {
         title: 'Willkommen!',
@@ -1115,6 +1131,8 @@ const tr = {
         invite: 'Birini bu oturuma davet et',
         renameSelf: 'Adını değiştir',
         emulatorMenu: 'Emülatör menüsünü aç veya kapat',
+        keyboardPad: 'Klavye gamepad olarak (Ctrl+Alt+K)',
+        keyboardPadNoSlot: 'Klavye gamepad olarak: henüz bir gamepad yuvanız yok',
     },
     usernamePrompt: {
         title: 'Hoş geldiniz!',
@@ -1247,6 +1265,8 @@ const it = {
         invite: 'Invita qualcuno a questa sessione',
         renameSelf: 'Cambia il tuo nome',
         emulatorMenu: 'Apri o chiudi il menu dell\'emulatore',
+        keyboardPad: 'Tastiera come gamepad (Ctrl+Alt+K)',
+        keyboardPadNoSlot: 'Tastiera come gamepad: non hai ancora uno slot gamepad',
     },
     usernamePrompt: {
         title: 'Benvenuto!',
@@ -1379,6 +1399,8 @@ const nl = {
         invite: 'Nodig iemand uit voor deze sessie',
         renameSelf: 'Je naam wijzigen',
         emulatorMenu: 'Emulatormenu openen of sluiten',
+        keyboardPad: 'Toetsenbord als gamepad (Ctrl+Alt+K)',
+        keyboardPadNoSlot: 'Toetsenbord als gamepad: je hebt nog geen gamepadslot',
     },
     usernamePrompt: {
         title: 'Welkom!',
@@ -1511,6 +1533,8 @@ const ar = {
         invite: 'دعوة شخص ما إلى هذه الجلسة',
         renameSelf: 'تغيير اسمك',
         emulatorMenu: 'فتح قائمة المحاكي أو إغلاقها',
+        keyboardPad: 'لوحة المفاتيح كذراع تحكم (Ctrl+Alt+K)',
+        keyboardPadNoSlot: 'لوحة المفاتيح كذراع تحكم: ليس لديك خانة ذراع تحكم بعد',
     },
     usernamePrompt: {
         title: 'أهلاً بك!',
@@ -1643,6 +1667,8 @@ const ko = {
         invite: '이 세션에 누군가를 초대',
         renameSelf: '이름 변경',
         emulatorMenu: '에뮬레이터 메뉴 열기/닫기',
+        keyboardPad: '키보드를 게임패드로 (Ctrl+Alt+K)',
+        keyboardPadNoSlot: '키보드를 게임패드로: 아직 게임패드 슬롯이 없습니다',
     },
     usernamePrompt: {
         title: '환영합니다!',
@@ -1775,6 +1801,8 @@ const ja = {
         invite: 'このセッションに誰かを招待',
         renameSelf: '名前を変更',
         emulatorMenu: 'エミュレーターメニューを開く/閉じる',
+        keyboardPad: 'キーボードをゲームパッドとして使う (Ctrl+Alt+K)',
+        keyboardPadNoSlot: 'キーボードをゲームパッドとして使う: ゲームパッドのスロットがまだありません',
     },
     usernamePrompt: {
         title: 'ようこそ！',
@@ -1907,6 +1935,8 @@ const vi = {
         invite: 'Mời ai đó vào phiên này',
         renameSelf: 'Đổi tên của bạn',
         emulatorMenu: 'Mở hoặc đóng menu trình giả lập',
+        keyboardPad: 'Bàn phím làm tay cầm (Ctrl+Alt+K)',
+        keyboardPadNoSlot: 'Bàn phím làm tay cầm: bạn chưa có ô tay cầm',
     },
     usernamePrompt: {
         title: 'Chào mừng!',
@@ -2039,6 +2069,8 @@ const th = {
         invite: 'เชิญใครสักคนเข้าร่วมเซสชันนี้',
         renameSelf: 'เปลี่ยนชื่อของคุณ',
         emulatorMenu: 'เปิดหรือปิดเมนูอีมูเลเตอร์',
+        keyboardPad: 'ใช้คีย์บอร์ดเป็นเกมแพด (Ctrl+Alt+K)',
+        keyboardPadNoSlot: 'ใช้คีย์บอร์ดเป็นเกมแพด: คุณยังไม่มีช่องเกมแพด',
     },
     usernamePrompt: {
         title: 'ยินดีต้อนรับ!',
@@ -2171,6 +2203,8 @@ const fil = {
         invite: 'Mag-imbita ng isang tao sa session na ito',
         renameSelf: 'Palitan ang iyong pangalan',
         emulatorMenu: 'Buksan o isara ang menu ng emulator',
+        keyboardPad: 'Keyboard bilang gamepad (Ctrl+Alt+K)',
+        keyboardPadNoSlot: 'Keyboard bilang gamepad: wala ka pang gamepad slot',
     },
     usernamePrompt: {
         title: 'Maligayang pagdating!',
@@ -2303,6 +2337,8 @@ const da = {
         invite: 'Inviter nogen til denne session',
         renameSelf: 'Skift dit navn',
         emulatorMenu: 'Åbn eller luk emulatormenuen',
+        keyboardPad: 'Tastatur som gamepad (Ctrl+Alt+K)',
+        keyboardPadNoSlot: 'Tastatur som gamepad: du har endnu ingen gamepad-plads',
     },
     usernamePrompt: {
         title: 'Velkommen!',
