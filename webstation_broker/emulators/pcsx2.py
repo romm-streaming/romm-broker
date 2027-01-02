@@ -27,11 +27,14 @@ from . import pine
 from .base import (
     XDG_RUNTIME_DIR,
     Emulator,
+    RetroAchievementsLogin,
     base_launch_env,
     disc_number,
     has_hidden_part,
+    remove_stale_temp,
     scrubbed_env,
     search_rom_folder,
+    set_ini_keys,
     xdg_config_dir,
 )
 
@@ -74,6 +77,30 @@ this resolved to instead.
 
 INI_PATH = DATA_DIR / "inis" / "PCSX2.ini"
 """The PCSX2.ini the broker patches before every launch, `inis/PCSX2.ini` under `DATA_DIR`."""
+SECRETS_INI_PATH = DATA_DIR / "inis" / "secrets.ini"
+"""PCSX2's secrets layer, holding `[Achievements] Token` at mode 0600 (`inis/secrets.ini` under `DATA_DIR`).
+
+PCSX2 loads `secrets.ini` beside `PCSX2.ini` (`QtHost.cpp`) and reads
+`[Achievements] Token` from it while keeping `Username` and `LoginTimestamp`
+in `PCSX2.ini`.
+"""
+RA_SECTION = "Achievements"
+"""The INI section in `PCSX2.ini` and `secrets.ini` holding RetroAchievements settings."""
+RA_FORCE_ENABLED: bool = True
+"""Switch `[Achievements] Enabled = true` in `PCSX2.ini` when pinning a login.
+
+PCSX2 defaults `Enabled` off, so without it the pinned login would never be
+used. Only written when a login is sent; a no-login launch leaves `Enabled`
+alone.
+"""
+RA_PIN_HARDCORE: Optional[bool] = False
+"""Hardcore setting pinned in `PCSX2.ini` when pinning a login, or None to leave it alone.
+
+PCSX2 stores `Achievements.HardcoreMode` under the INI key `ChallengeMode`
+(`Pcsx2Config.cpp`). Hardcore disables save states and blocks broker resume,
+so this pins `ChallengeMode = false` while a login is pinned until the
+hardcore follow-up adds a per-user choice. Never written without a login.
+"""
 SSTATE_DIR = DATA_DIR / "sstates"
 """Directory PCSX2 writes its `.p2s` save states into, `sstates` under `DATA_DIR`."""
 _PATCHES_ZIP_SYSTEM_PATH = Path("/usr/share/PCSX2/resources/patches.zip")
@@ -1303,6 +1330,94 @@ def _pine_game_serial() -> Optional[str]:
     return serial or None
 
 
+def _blank_ra_login() -> bool:
+    """Remove the RetroAchievements credentials from `secrets.ini` and `PCSX2.ini`.
+
+    Removes `[Achievements] Token` from `SECRETS_INI_PATH` and removes
+    `Username`, `LoginTimestamp`, and any legacy `Token` from `INI_PATH`
+    (PCSX2 migrates a `Token` found in `PCSX2.ini` over `secrets.ini` on
+    startup). Every other line and key, including broker-managed PINE and
+    memory card keys, `Enabled`, and `ChallengeMode`, is preserved byte for
+    byte. Missing or already-clean files are left untouched, and stale
+    `.{name}.*` temp files from killed writes are removed next to both files.
+    Never raises: failures are logged with the path only, never a value.
+
+    Returns:
+        True when both files are clean (or absent), False if either file could
+        not be read or updated.
+    """
+    remove_stale_temp(SECRETS_INI_PATH)
+    remove_stale_temp(INI_PATH)
+    ok = True
+    try:
+        if set_ini_keys(SECRETS_INI_PATH, RA_SECTION, {"Token": None}, 0o600):
+            log.info("ra login: cleared the pinned token from %s", SECRETS_INI_PATH)
+    except OSError as exc:
+        log.warning("ra login: could not clear %s: %s", SECRETS_INI_PATH, exc)
+        ok = False
+    try:
+        if set_ini_keys(
+            INI_PATH,
+            RA_SECTION,
+            {"Username": None, "LoginTimestamp": None, "Token": None},
+            0o600,
+        ):
+            log.info("ra login: cleared the pinned login from %s", INI_PATH)
+    except OSError as exc:
+        log.warning("ra login: could not clear %s: %s", INI_PATH, exc)
+        ok = False
+    return ok
+
+
+def _pin_ra_login(login: Optional[RetroAchievementsLogin]) -> None:
+    """Write `login` into `PCSX2.ini` and `secrets.ini` before launch, or ensure both are blank.
+
+    With a login, writes `[Achievements] Username`, `LoginTimestamp` (current
+    epoch seconds), and removes any legacy `[Achievements] Token` in
+    `PCSX2.ini` (along with `Enabled` and `ChallengeMode` according to
+    `RA_FORCE_ENABLED` and `RA_PIN_HARDCORE`), then writes `[Achievements] Token`
+    to `SECRETS_INI_PATH` at mode `0o600`. Without a login, scrubs any leftover
+    credentials without touching `Enabled` or `ChallengeMode`.
+
+    Args:
+        login: The login to pin, or None to ensure no login is present on disk.
+
+    Raises:
+        ValueError: When `login.username` or `login.token` contains a forbidden
+            control character (CR, LF, or NUL); never echoes the rejected value.
+        OSError: When pinning fails, or when a leftover login cannot be cleared
+            before a no-login launch.
+    """
+    if login is None:
+        if not _blank_ra_login():
+            raise OSError(f"could not clear the RetroAchievements login in {INI_PATH.parent}")
+        return
+    if any(ch in login.username for ch in ("\r", "\n", "\x00")):
+        raise ValueError("RetroAchievements username contains a forbidden control character")
+    if any(ch in login.token for ch in ("\r", "\n", "\x00")):
+        raise ValueError("RetroAchievements token contains a forbidden control character")
+    remove_stale_temp(SECRETS_INI_PATH)
+    remove_stale_temp(INI_PATH)
+    ini_updates: dict[str, Optional[str]] = {
+        "Username": login.username,
+        "LoginTimestamp": str(int(time.time())),
+        # PCSX2 migrates a legacy Token in PCSX2.ini into secrets.ini on
+        # startup, which would overwrite the pinned token below.
+        "Token": None,
+    }
+    if RA_FORCE_ENABLED:
+        ini_updates["Enabled"] = "true"
+    if RA_PIN_HARDCORE is not None:
+        ini_updates["ChallengeMode"] = "true" if RA_PIN_HARDCORE else "false"
+    set_ini_keys(INI_PATH, RA_SECTION, ini_updates, 0o600)
+    try:
+        set_ini_keys(SECRETS_INI_PATH, RA_SECTION, {"Token": login.token}, 0o600)
+    except BaseException:
+        _blank_ra_login()
+        raise
+    log.info("ra login: pinned a login in %s and %s", INI_PATH, SECRETS_INI_PATH)
+
+
 class Pcsx2(Emulator):
     """PlayStation 2 sessions on pcsx2-qt.
 
@@ -1368,6 +1483,8 @@ class Pcsx2(Emulator):
         """Set up the process state, the working slot, and the sequence counter that fences the watchdog."""
         super().__init__()
         self._launch_seq = 0
+        self._ra_login: Optional[RetroAchievementsLogin] = None
+        """The login `apply_ra_login` handed over, held only until `launch` pins it on disk."""
         # Per instance: a slot changed on one session must not move the slot
         # every other session is saving into.
         self.state_slot = STATE_SLOT
@@ -1433,7 +1550,14 @@ class Pcsx2(Emulator):
         Raises:
             RuntimeError: When PCSX2.ini could not be patched, which leaves PINE off and
                 the session with no save states and no boot signal.
+            OSError: When the RetroAchievements login cannot be pinned or a leftover login
+                cannot be cleared before spawn.
+            ValueError: When a pinned RetroAchievements credential contains a forbidden
+                control character.
         """
+        # Drop the reference immediately so the instance never retains a token
+        # if an earlier launch step raises.
+        login, self._ra_login = self._ra_login, None
         # Before stop(): a slow fetch then keeps the old game on screen instead
         # of a dead stream while the player waits.
         _ensure_patches_zip()
@@ -1445,6 +1569,7 @@ class Pcsx2(Emulator):
         except Exception:  # noqa: BLE001 - a BIOS PCSX2 can still find on its own must not stop the launch
             log.exception("pcsx2: choosing the BIOS failed; PCSX2 picks one itself")
         self._ensure_folder_card()
+        _pin_ra_login(login)
         self.boot_failed = False  # every launch starts clean
         self._launch_seq += 1
         seq = self._launch_seq
@@ -1835,6 +1960,23 @@ class Pcsx2(Emulator):
             "state_slot": self.state_slot if slot is not None else None,
             "state_file": state_file,
         }
+
+    def apply_ra_login(self, login: Optional[RetroAchievementsLogin]) -> None:
+        """Hold the player's RetroAchievements login for `launch` to pin on disk.
+
+        Args:
+            login: The controlling player's login, or None to ensure none is pinned.
+        """
+        self._ra_login = login
+
+    @classmethod
+    def clear_ra_login(cls) -> None:
+        """Remove RetroAchievements credentials from `secrets.ini` and `PCSX2.ini`.
+
+        Called on every teardown path after PCSX2 is confirmed stopped, plus on
+        orphan reap and broker startup; see `_blank_ra_login`.
+        """
+        _blank_ra_login()
 
     def stop(self) -> None:
         """Invalidate any in-flight boot watchdog, and any state load it might still deliver, then kill."""
