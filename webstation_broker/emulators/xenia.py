@@ -72,7 +72,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Optional, Union
 
 from .. import imports
-from .base import Emulator, base_launch_env, disc_number
+from .base import Emulator, base_launch_env, disc_number, has_hidden_part, search_rom_folder
 
 log = logging.getLogger(__name__)
 
@@ -91,7 +91,6 @@ XENIA_LOG_PATH = Path(os.environ.get("XENIA_LOG_PATH", "/config/xenia.log"))
 # installs) have no extension and are found by layout instead, see
 # _find_container.
 ROM_EXTENSIONS = (".iso", ".xex")
-_ROM_SEARCH_GLOBS = ("*", "*/*")
 
 # An XBLA or GoD title as the console lays it down, and as most dumps keep it:
 #
@@ -166,16 +165,14 @@ def _pick_rom_file(candidates: list[Path], base: Path) -> Optional[Path]:
     """
     ranked = []
     for p in candidates:
-        if p.name.startswith("."):
-            continue
         ext = p.suffix.lower()
         if ext not in ROM_EXTENSIONS:
             continue
         try:
-            if not p.is_file():
+            rel = p.relative_to(base)
+            if has_hidden_part(rel) or not p.is_file():
                 continue
             real = p.resolve()
-            rel = p.relative_to(base)
         except (OSError, ValueError) as exc:
             log.debug("xenia: skipping rom candidate %s: %s", p, exc)
             continue
@@ -216,30 +213,20 @@ def _find_container(base: Path) -> Optional[Path]:
     so a folder holding both lands on one answer every time.
     """
     ranked = []
-    for pattern in _CONTAINER_GLOBS:
+    for p in search_rom_folder(base, _CONTAINER_GLOBS, logger=log):
         try:
-            matches = list(base.glob(pattern))
-        except OSError as exc:
-            # One unreadable subdirectory must not discard the candidates the
-            # other patterns already found.
-            log.warning("xenia: container search of %s for %s failed: %s", base, pattern, exc)
+            if not p.is_file():
+                continue
+            rel = p.relative_to(base)
+            real = p.resolve()
+        except (OSError, ValueError) as exc:
+            log.debug("xenia: skipping container candidate %s: %s", p, exc)
             continue
-        for p in matches:
-            if p.name.startswith("."):
-                continue
-            try:
-                if not p.is_file():
-                    continue
-                real = p.resolve()
-                rel = p.relative_to(base)
-            except (OSError, ValueError) as exc:
-                log.debug("xenia: skipping container candidate %s: %s", p, exc)
-                continue
-            if not real.is_relative_to(ROM_ROOT) or not _is_stfs_package(real):
-                continue
-            ranked.append(
-                (len(rel.parts), _CONTAINER_TYPE_DIRS.index(p.parent.name), p.name.lower(), real)
-            )
+        if not real.is_relative_to(ROM_ROOT) or not _is_stfs_package(real):
+            continue
+        ranked.append(
+            (len(rel.parts), _CONTAINER_TYPE_DIRS.index(p.parent.name), p.name.lower(), real)
+        )
     if not ranked:
         return None
     return min(ranked)[3]
@@ -724,14 +711,7 @@ class Xenia(Emulator):
         except OSError as exc:
             log.debug("xenia: could not check %s for a default.xex: %s", path, exc)
             return None
-        candidates: list[Path] = []
-        for pattern in _ROM_SEARCH_GLOBS:
-            try:
-                candidates.extend(path.glob(pattern))
-            except OSError as exc:
-                # One unreadable subdirectory must not discard the candidates
-                # the other patterns already found.
-                log.warning("xenia: search of %s for %s failed: %s", path, pattern, exc)
+        candidates = search_rom_folder(path, logger=log)
         rom = _pick_rom_file(candidates, path)
         if rom is not None:
             log.debug("resolved %s to %s", path, rom)

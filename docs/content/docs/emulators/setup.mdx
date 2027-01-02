@@ -242,6 +242,18 @@ created in that same folder to be the one games boot with.
 
 ## DuckStation
 
+The image builds DuckStation from its unmodified source, because the official
+builds only run as a mounted AppImage. DuckStation calls that an unofficial
+build and says so in a warning the first time it starts. The No button
+unlocks after ten seconds: tick "Do not show again" and choose No to carry on.
+Until that box is ticked, the warning comes back on every launch, RomM
+launches included.
+
+DuckStation is by Stenzek and contributors, under
+[CC-BY-NC-ND-4.0](https://creativecommons.org/licenses/by-nc-nd/4.0/). Its
+licence text and the commit it was built from are in
+`/home/duckstation/usr/share/doc/duckstation` inside the container.
+
 DuckStation runs a setup wizard the first time you launch it. Upload your
 BIOS, select it for the BIOS folder, and skip the game directory step. If your
 PlayStation BIOS is uploaded to the platform in RomM, you can skip the BIOS
@@ -505,3 +517,34 @@ progression system. Save state then reports a failure rather than pretending,
 while the game's own saves still travel in the archive and a boot-time resume
 still works.
 </Callout>
+
+## Supermodel
+
+Sega Model 3 games are MAME ZIPs such as `eca.zip` or `scud.zip`, with no
+BIOS. Keep a split clone's parent ZIP in the same folder.
+
+Controllers are pre-configured in
+`/config/.local/share/supermodel/Config/Supermodel.ini`:
+
+| Action | Control |
+| --- | --- |
+| Steering, joystick | Left stick (joysticks also take the D-pad) |
+| Accelerate / brake | Right / left trigger |
+| Shift up / down | Right / left shoulder |
+| Gears 1 to 4 | D-pad |
+| View change / handbrake | Back / B |
+| Start / coin / test | Start / left stick click / right stick click |
+| View, punch, kick and other buttons | A, B, X, Y |
+| Light gun aim / trigger | Mouse and left click, or left stick and A |
+
+RomM launches run Supermodel in a borderless window that a rule in the
+image's `/etc/xdg/labwc/rc.xml` opens maximized, so the game follows the
+browser as it resizes. An `rc.xml` of your own under `~/.config/labwc` or
+`~/.config/openbox` replaces that file: copy its Supermodel `<application>`
+rule into your `<applications>` block, or the whole block if you have none,
+outside any `<windowRules>`. Supermodel shows the mouse pointer while
+windowed.
+
+If steering or pedals need calibrating, do it in the game's test menu from a
+RomM launch: calibration lives in NVRAM. The next RomM Model 3 launch clears
+desktop NVRAM and F5 save states.

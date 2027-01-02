@@ -1,0 +1,52 @@
+{
+  "name": "Activate a game session",
+  "source": "backend/handler/streaming/webstation.py:401 (activate); body built in launch.py:90-110 (run_launch.activate)",
+  "method": "POST",
+  "path": "/streaming/api/session/activate",
+  "headers": {
+    "X-Broker-Secret": "{secret}",
+    "Content-Type": "application/json",
+    "Content-Length": "{content_length}"
+  },
+  "json": {
+    "session_id": "0123456789abcdef",
+    "user": {
+      "id": 1,
+      "username": "player1",
+      "display_name": "player1"
+    },
+    "emulator": "retroarch",
+    "multiplayer": false,
+    "rom": {
+      "id": 123,
+      "name": "Super Mario World",
+      "platform": "snes",
+      "language": "en",
+      "path": "{rom_path}",
+      "title_id": null,
+      "save_target": null,
+      "save_target_layout": null
+    },
+    "gui_language": "en-us"
+  },
+  "optional_json": {
+    "rom.core": "snes9x",
+    "rom.experimental_cores": true,
+    "save": {
+      "archive": "{import_path}",
+      "resume_slot": 10,
+      "memory_card_synced": true
+    }
+  },
+  "reads": {
+    "url": "str?",
+    "core": "str?",
+    "core_tier": "str?",
+    "library_name": "str?"
+  },
+  "accepts_status": [
+    200
+  ],
+  "needs_session": false,
+  "notes": "Plain SNES/RetroArch launch with no configured core and no save data. Key order as built. user.display_name is always the username. session_id is secrets.token_hex(8). rom.language is null when RomM cannot reduce the rom's languages; rom.title_id/save_target/save_target_layout are always sent, null when unset. rom.path is f'{library_path}/{rom.full_path}'. `gui_language` is sent only when the user's UI locale reduces to a code ('pt_BR' -> 'pt-br'). No callback/base URL and no firmware key is sent at this tag. Conditional keys (see optional_json): rom.core only when the platform config names a core, rom.experimental_cores=true only with it; `save` only when non-empty, with archive = the path import-upload returned, resume_slot = int, memory_card_synced = true only for card-sync containers. Reads: `url` (room URL, resolved against the configured host; empty/absent falls back to the host itself); `core` (when a core was configured it MUST equal the requested one, otherwise RomM sends exit?slot=0&save=0 and fails the launch with 502; when present it also drives state filtering together with `core_tier` == 'default' and `library_name`); a non-str `core_tier` is dropped. Any HTTP error raises: a body (or its `detail`) with error == 'import_refused' and a list `refusals` (reads reason, member, expected, detail, suggest_emulator, docs per entry, plus int `truncated`) becomes ImportRefusedError, everything else a 502; transport errors a 503. Timeout is STREAMING_LAUNCH_TIMEOUT. Path carries RomM's default webstation subfolder '/streaming' (config `subfolder`, protocol.py:149-168); it matches the broker's default SUBFOLDER/PREFIX. X-Broker-Secret is only sent when a broker_secret is configured. Sent with stdlib urllib, which also adds Host, User-Agent, Accept-Encoding: identity and Connection: close."
+}

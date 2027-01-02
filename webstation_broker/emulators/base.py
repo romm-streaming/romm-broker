@@ -15,9 +15,9 @@ import signal
 import subprocess
 import tempfile
 import time
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Any, Optional, Union
 
 from .. import imports, memcard, selkies
@@ -480,6 +480,76 @@ def disc_number(rel: Path) -> int:
     if match is None:
         return 1
     return max(1, int(match.group(1)))
+
+
+ADDON_RE = re.compile(r"(?:^|[^a-z0-9])(?:update|upd|dlc|patch)(?:[^a-z0-9]|$)", re.IGNORECASE)
+"""Matches update, patch and DLC markers in a ROM's relative path.
+
+Updates and DLC often sit beside the base game in library folders; ranking
+them behind the base game keeps the game itself booting.
+"""
+
+ROM_SEARCH_GLOBS: tuple[str, ...] = ("*", "*/*")
+"""Default glob patterns a ROM folder is searched with, top level and one wrapper folder deep."""
+
+
+def has_hidden_part(rel: PurePath) -> bool:
+    """Whether any component of `rel` starts with a dot.
+
+    Checking every part rather than only the file name keeps ROMs inside
+    hidden subfolders (such as `.snapshot/` or `.Trash-1000/`) from being
+    picked alongside dotfiles.
+
+    Args:
+        rel: A path relative to the ROM folder or archive root.
+
+    Returns:
+        True when any part of `rel` starts with `.`.
+    """
+    return any(part.startswith(".") for part in rel.parts)
+
+
+def search_rom_folder(
+    folder: Path,
+    patterns: Iterable[str] = ROM_SEARCH_GLOBS,
+    *,
+    logger: Optional[logging.Logger] = None,
+) -> list[Path]:
+    """Gather non-hidden candidate paths under `folder` across `patterns`.
+
+    Each pattern is globbed independently so an `OSError` on one unreadable
+    pattern or subdirectory is logged and costs only what that pattern failed
+    to yield, rather than discarding candidates found by the other patterns.
+    Any match with a dot-prefixed component relative to `folder` (a dotfile
+    or a path inside a hidden subfolder) is skipped.
+
+    Args:
+        folder: The ROM folder to search.
+        patterns: Relative glob patterns to evaluate under `folder`.
+        logger: Logger to warn on when a pattern fails; defaults to this
+            module's logger.
+
+    Returns:
+        Matching paths whose components relative to `folder` are all visible.
+    """
+    target_log = logger or log
+    candidates: list[Path] = []
+    for pattern in patterns:
+        try:
+            for candidate in folder.glob(pattern):
+                try:
+                    rel = candidate.relative_to(folder)
+                except ValueError as exc:
+                    target_log.debug("skipping rom candidate %s outside %s: %s", candidate, folder, exc)
+                    continue
+                if has_hidden_part(rel):
+                    continue
+                candidates.append(candidate)
+        except OSError as exc:
+            # One unreadable subdirectory must not discard what the other
+            # patterns already found and report the title as unbootable.
+            target_log.warning("rom search of %s for %r failed: %s", folder, pattern, exc)
+    return candidates
 
 
 def _xdg_dir(app: str, var: str, fallback: str) -> Path:
@@ -1399,6 +1469,7 @@ class Emulator:
         platform: The RomM platform slug the session was activated for, or None.
         language: The language the rom was activated for, or None.
         gui_language: The player's own interface language, or None.
+        romm_version: The version of the RomM that launched the game, or None.
         requires_rom: Whether a launch needs a ROM; the desktop session does not.
         rom_cacheable: Whether the ROM cache may boot this emulator from a
             local copy of its ROM.
@@ -1415,8 +1486,8 @@ class Emulator:
             mid-session.
         supports_disc_swap: Whether the emulator can change the mounted disc
             without restarting.
-        supports_game_swap: Whether a game on it can be swapped for another
-            inside the same room.
+        supports_game_swap: Whether a swap-out saves a live state first.
+        saves_state_on_exit: Whether a graceful stop writes a resume state on its own.
         supports_menu: Whether the room can open and close the emulator's
             own menu.
         supports_settings_reset: Whether the room can ask for the emulator's
@@ -1476,6 +1547,13 @@ class Emulator:
     any use for it (ScummVM pins it in scummvm.ini and falls back to it when
     the rom carries no language of its own).
     """
+    romm_version: Optional[str] = None
+    """The version the RomM that launched the game reported, as a string, or None.
+
+    Set by activate and swap-in once they have detected the version, so an exit can
+    pass it to `compat.supports` where what it ships depends on the RomM that
+    files it. None, like `unknown`, reads as the newest RomM.
+    """
     requires_rom: bool = True
     """Whether a launch needs a ROM; the desktop session is the one that does not."""
     rom_cacheable: bool = False
@@ -1527,13 +1605,20 @@ class Emulator:
     an emulator that has no tray.
     """
     supports_game_swap: bool = False
-    """Whether a game on this emulator can be swapped for another inside the same room.
+    """Whether a swap-out saves a live state before it stops the game.
 
-    The swap-out saves a state with the game running, then stops it the way
-    exit does, so this only counts together with `supports_states`. Off by
-    default: the swap-out route refuses it and RomM disables its picker with a
-    reason. On for RetroArch and PCSX2, whose live save-integrity check is
-    still pending.
+    Every game can be swapped; this picks the state path, and only counts
+    together with `supports_states`. Off by default, so the game is swapped
+    out without a state and starts fresh next time. On for RetroArch and
+    PCSX2, whose live save-integrity check is still pending.
+    """
+    saves_state_on_exit: bool = False
+    """Whether a graceful stop writes a resume state on its own, with no live save.
+
+    On for the exit-only emulators (DuckStation, RPCS3, Flycast). A stateless
+    swap-out passes its slot to `save_and_exit` for these, so the exit state is
+    confirmed and reported as on a saving exit; every other stateless emulator
+    is stopped with no slot.
     """
     supports_menu: bool = False
     """Whether the room can open and close the emulator's own menu.
@@ -1623,6 +1708,7 @@ class Emulator:
         env: dict[str, str],
         stdin_pipe: bool = False,
         stdin_tty: bool = False,
+        cwd: Optional[Path] = None,
     ) -> None:
         """Start the app in its own process group with output captured.
 
@@ -1638,6 +1724,8 @@ class Emulator:
             stdin_tty: Give the child a pseudo-terminal for stdin, for apps
                 that print an error to stdout and exit when stdin is a
                 terminal but raise a blocking dialog when it is not (Xenia).
+            cwd: Working directory for emulators with relative data paths.
+                None inherits the broker's directory.
 
         Raises:
             ValueError: When both `stdin_pipe` and `stdin_tty` are set.
@@ -1673,6 +1761,7 @@ class Emulator:
                 self._proc = subprocess.Popen(
                     cmd,
                     env=env,
+                    cwd=cwd,
                     stdin=stdin,
                     stdout=log_fh if log_fh else subprocess.DEVNULL,
                     stderr=subprocess.STDOUT if log_fh else subprocess.DEVNULL,

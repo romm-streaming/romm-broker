@@ -76,7 +76,9 @@ from .base import (
     RetroAchievementsLogin,
     base_launch_env,
     disc_number,
+    has_hidden_part,
     remove_stale_temp,
+    search_rom_folder,
     set_ini_keys,
     xdg_config_dir,
     xdg_data_dir,
@@ -131,7 +133,6 @@ _RA_CREDENTIAL_KEYS_LOWER = frozenset({b"username", b"token"})
 # picks the compressed image over the raw one beside it. .elf is homebrew;
 # flycast's own CLI parser flips bios.UseReios on for it automatically.
 ROM_EXTENSIONS = (".chd", ".gdi", ".cdi", ".cue", ".elf")
-_ROM_SEARCH_GLOBS = ("*", "*/*")
 
 _XDOTOOL = os.environ.get("XDOTOOL_BIN", "xdotool")
 _X11_CLOSE = Path(__file__).with_name("x11_close.py")
@@ -147,16 +148,14 @@ _WINDOW_SEARCHES = (("--class", "flycast"), ("--name", "^Flycast"))
 def _pick_rom_file(candidates: list[Path], base: Path) -> Optional[Path]:
     ranked = []
     for p in candidates:
-        if p.name.startswith("."):
-            continue
         ext = p.suffix.lower()
         if ext not in ROM_EXTENSIONS:
             continue
         try:
-            if not p.is_file():
+            rel = p.relative_to(base)
+            if has_hidden_part(rel) or not p.is_file():
                 continue
             real = p.resolve()
-            rel = p.relative_to(base)
         except (OSError, ValueError) as exc:
             log.debug("skipping rom candidate %s: %s", p, exc)
             continue
@@ -730,6 +729,8 @@ class Flycast(Emulator):
     # root, with nothing else here to split them into named subtrees.
     save_subtrees = (DATA_DIR.name,)
     clears_stale_saves = True
+    # AutoSaveState writes the resume state on the graceful window close.
+    saves_state_on_exit = True
     rom_extensions = ROM_EXTENSIONS
     log_path = FLYCAST_LOG_PATH
     # The window-close request goes through the SDL event loop into
@@ -871,12 +872,7 @@ class Flycast(Emulator):
             return path
         if not path.is_dir():
             return None
-        candidates: list[Path] = []
-        for pattern in _ROM_SEARCH_GLOBS:
-            try:
-                candidates.extend(path.glob(pattern))
-            except OSError as exc:
-                log.warning("rom search %r under %s failed: %s", pattern, path, exc)
+        candidates = search_rom_folder(path, logger=log)
         picked = _pick_rom_file(candidates, path)
         if picked is not None:
             log.debug("resolved rom directory %s to %s", path, picked)

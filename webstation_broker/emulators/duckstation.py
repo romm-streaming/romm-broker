@@ -38,7 +38,7 @@ from typing import Any, Optional, Union
 
 from .. import firmware, imports
 from . import rom_cache
-from .base import Emulator, base_launch_env, disc_number
+from .base import Emulator, base_launch_env, disc_number, has_hidden_part, search_rom_folder
 
 log = logging.getLogger(__name__)
 
@@ -110,7 +110,6 @@ ROM_EXTENSIONS = (
 A folder holding several candidates picks by this order so an `.m3u`
 playlist or `.chd` beats the raw `.bin` beside it.
 """
-_ROM_SEARCH_GLOBS = ("*", "*/*")
 
 
 def _pick_rom_file(candidates: Iterable[Path], base: Path) -> Optional[Path]:
@@ -130,16 +129,14 @@ def _pick_rom_file(candidates: Iterable[Path], base: Path) -> Optional[Path]:
     """
     ranked = []
     for p in candidates:
-        if p.name.startswith("."):
-            continue
         ext = p.suffix.lower()
         if ext not in ROM_EXTENSIONS:
             continue
         try:
-            if not p.is_file():
+            rel = p.relative_to(base)
+            if has_hidden_part(rel) or not p.is_file():
                 continue
             real = p.resolve()
-            rel = p.relative_to(base)
         except (OSError, ValueError) as exc:
             log.debug("duckstation: skipping rom candidate %s: %s", p, exc)
             continue
@@ -730,6 +727,7 @@ class Duckstation(Emulator):
         save_root: DuckStation's data root, which the save subtrees hang off.
         save_subtrees: `memcards` and `savestates`, the directories the save archive carries.
         clears_stale_saves: On; activate empties both save subtrees, keeping quarantined states.
+        saves_state_on_exit: On; the graceful shutdown writes the resume state.
         rom_extensions: Bootable disc formats, best first.
         log_path: The DuckStation log the broker exposes.
         term_timeout: Seconds SIGTERM gets before SIGKILL (env `DUCKSTATION_STOP_WAIT`, default 30).
@@ -742,6 +740,7 @@ class Duckstation(Emulator):
     save_subtrees = ("memcards", "savestates")
     state_subtrees = ("savestates",)
     clears_stale_saves = True
+    saves_state_on_exit = True
     rom_extensions = ROM_EXTENSIONS
     log_path = DUCKSTATION_LOG_PATH
     term_timeout = float(os.environ.get("DUCKSTATION_STOP_WAIT", "30"))
@@ -965,13 +964,7 @@ class Duckstation(Emulator):
             return path
         if not path.is_dir():
             return None
-        candidates: list[Path] = []
-        for pattern in _ROM_SEARCH_GLOBS:
-            try:
-                candidates.extend(path.glob(pattern))
-            except OSError as exc:
-                log.debug("duckstation: rom search %r under %s failed: %s", pattern, path, exc)
-                return None
+        candidates = search_rom_folder(path, logger=log)
         resolved = _pick_rom_file(candidates, path)
         if resolved is not None:
             log.debug("duckstation: resolve_rom_file resolved %s to %s", path, resolved)
@@ -983,7 +976,7 @@ class Duckstation(Emulator):
         Preparing the data dir means patching settings.ini, then carrying an
         older archive's per-game memory card over to the pinned card. The
         binary comes from env `DUCKSTATION_BIN` (default
-        `/opt/duckstation/AppRun`). With `resume_slot` set, the resume state
+        `/usr/bin/duckstation-qt`). With `resume_slot` set, the resume state
         `_resume_state_for` claims for this disc is passed with `-statefile`;
         a resume with no state on disk is logged and boots clean. The disc is
         recorded on the instance so the exit can mark the state it writes as

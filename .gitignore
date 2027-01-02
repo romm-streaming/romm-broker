@@ -20,5 +20,10 @@ frontend/dist/
 
 # Subagent-driven-development scratch workspaces
 .superpowers/
-.claude
+**/.claude/*
+!/.claude/skills/
 docs/superpowers/
+
+# Image smoke suite
+docker/tests/.venv/
+docker/tests/artifacts/
