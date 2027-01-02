@@ -557,6 +557,8 @@ RUN --mount=type=secret,id=github_token --mount=type=bind,source=docker/scripts/
   apt-get update && \
   apt-get install --no-install-recommends -y \
     ppsspp && \
+  test -x /usr/games/PPSSPPSDL && \
+  test -x /usr/games/ppsspp && \
   echo "**** install mame ****" && \
   add-apt-repository ppa:c.falco/mame && \
   apt-get update && \
