@@ -7454,6 +7454,35 @@ class TestMsu1Companions:
 
         assert _stub_launch[-1][-1] == str(rom)
 
+    def test_hidden_subfolder_msu1_is_ignored_before_and_after_extraction(
+        self, tmp_path: Path, _stub_launch: list[list[str]]
+    ) -> None:
+        """Hidden-subfolder MSU-1 copies neither trigger extraction nor make a real game ambiguous."""
+        hidden_only = self._zip(
+            tmp_path,
+            "HiddenOnly.zip",
+            {".snapshot/game.sfc": b"rom", ".snapshot/game.msu": b"msu", ".snapshot/game-1.pcm": b"pcm"},
+        )
+        _on("snes").launch(hidden_only, None)
+        assert _stub_launch[-1][-1] == str(hidden_only)
+        assert not (tmp_path / "msu1-cache").exists()
+
+        mixed = self._zip(
+            tmp_path,
+            "Mixed (MSU1).zip",
+            {
+                "game.sfc": b"rom",
+                "game.msu": b"msu",
+                "game-1.pcm": b"pcm",
+                ".snapshot/old.sfc": b"old",
+                ".snapshot/old.msu": b"old-msu",
+            },
+        )
+        _on("snes").launch(mixed, None)
+        booted = Path(_stub_launch[-1][-1])
+        assert booted.name == "Mixed (MSU1).sfc"
+        assert booted.read_bytes() == b"rom"
+
     def test_a_second_launch_reuses_the_extraction(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _stub_launch: list[list[str]]
     ) -> None:

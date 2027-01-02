@@ -2959,6 +2959,54 @@ def test_pick_rom_file_accepts_an_archive_candidate_when_the_cache_is_enabled(
     assert rpcs3._pick_rom_file([archive], folder) == archive
 
 
+def test_resolve_keeps_candidates_when_one_search_pattern_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An OSError on one glob pattern logs a warning and keeps what the other patterns found."""
+    monkeypatch.setattr(rpcs3, "ROM_ROOT", tmp_path)
+    folder = tmp_path / "MyGame"
+    folder.mkdir()
+    pkg = folder / "game.pkg"
+    pkg.write_bytes(b"")
+    real_glob = Path.glob
+
+    def flaky_glob(self: Path, pattern: str) -> object:
+        if pattern == "*/*":
+            raise OSError("permission denied")
+        return real_glob(self, pattern)
+
+    monkeypatch.setattr(Path, "glob", flaky_glob)
+
+    emu = rpcs3.Rpcs3()
+    with caplog.at_level("WARNING", logger=rpcs3.log.name):
+        resolved = emu.resolve_rom_file(folder)
+
+    assert resolved == pkg.resolve()
+    assert emu._pending_rom == pkg.resolve()
+    assert "rom search of" in caplog.text
+    assert "permission denied" in caplog.text
+
+
+def test_resolve_skips_roms_under_hidden_subfolders(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Higher-ranked targets under .snapshot or .Trash-1000 do not beat the real game."""
+    monkeypatch.setattr(rpcs3, "ROM_ROOT", tmp_path)
+    folder = tmp_path / "MyGame"
+    _touch(folder / ".snapshot" / "old.iso")
+    _touch(folder / ".snapshot" / "USRDIR" / "EBOOT.BIN")
+    _touch(folder / ".Trash-1000" / "old.pkg")
+    eboot = _touch(folder / "PS3_GAME" / "USRDIR" / "EBOOT.BIN")
+
+    assert rpcs3.Rpcs3().resolve_rom_file(folder) == eboot.resolve()
+
+    hidden_only = tmp_path / "HiddenOnly"
+    _touch(hidden_only / ".snapshot" / "old.iso")
+    _touch(hidden_only / ".snapshot" / "USRDIR" / "EBOOT.BIN")
+
+    assert rpcs3.Rpcs3().resolve_rom_file(hidden_only) is None
+
+
 def test_session_save_dirs_is_empty_without_a_launch(
     rpcs3_dirs: dict[str, Path], caplog: pytest.LogCaptureFixture
 ) -> None:

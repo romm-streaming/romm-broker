@@ -1,0 +1,4 @@
+#!/bin/sh
+# linuxdeploy's AppRun derives $this_dir from dirname "$0", so a symlink in
+# /usr/bin looks for /usr/bin/apprun-hooks/ instead of /opt/azahar/.
+exec /opt/azahar/AppRun "$@"

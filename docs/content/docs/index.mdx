@@ -80,7 +80,8 @@ The room shuts down and every streaming token stops working. See
   setting drives three things: the nginx templating that configures the
   container's web server, the FastAPI mount that places the broker's own app,
   and the vite base that sets the room UI's build path. So your whole app
-  only has to follow one reverse-proxy rule. See
+  only has to follow one reverse-proxy rule. A reverse proxy is required:
+  streaming does not work without one. See
   [Reverse proxy](/docs/deployment/reverse-proxy).
 - **RomM keeps the permanent copy of your save data.** Each emulator only
   uses one state slot at a time; no matter what slot number a request asks

@@ -52,7 +52,15 @@ from typing import Any, Optional, Union
 
 from .. import imports, settings
 from . import xbox_disc, xbox_resign, xemu
-from .base import Emulator, _cmdline, _proc_pids, base_launch_env, disc_number
+from .base import (
+    Emulator,
+    _cmdline,
+    _proc_pids,
+    base_launch_env,
+    disc_number,
+    has_hidden_part,
+    search_rom_folder,
+)
 
 log = logging.getLogger(__name__)
 
@@ -95,8 +103,6 @@ streamed session cannot answer); `fullscreen=1` matches the command line.
 
 ROM_EXTENSIONS = (".iso", ".xiso", ".chd")
 """Bootable disc image formats, best first. An extracted folder is bootable too."""
-_ROM_SEARCH_GLOBS = ("*", "*/*")
-"""Glob patterns a ROM folder is searched with, one level of wrapper folder deep."""
 
 FATX_NAME_LIMIT = 42
 """The longest file or folder name FATX stores, in bytes; the guest still sees FATX."""
@@ -721,10 +727,10 @@ def _pick_rom(candidates: Iterable[Path], base: Path) -> Optional[Path]:
     ranked = []
     rom_root = settings.rom_root()
     for p in candidates:
-        if p.name.startswith("."):
-            continue
         try:
             rel = p.relative_to(base)
+            if has_hidden_part(rel):
+                continue
             real = p.resolve()
             if p.is_dir():
                 if not xbox_disc.is_xbox_folder(p):
@@ -1008,12 +1014,7 @@ class Xbased(Emulator):
         except OSError as exc:
             log.warning("xbased: could not inspect %s (%s)", path, exc)
             return None
-        candidates: list[Path] = []
-        for pattern in _ROM_SEARCH_GLOBS:
-            try:
-                candidates.extend(path.glob(pattern))
-            except OSError as exc:
-                log.warning("xbased: search of %s for %s failed: %s", path, pattern, exc)
+        candidates = search_rom_folder(path, logger=log)
         picked = _pick_rom(candidates, path)
         if picked is None:
             log.warning("xbased: no Xbox disc under %s", path)

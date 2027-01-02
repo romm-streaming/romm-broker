@@ -1,0 +1,25 @@
+{
+  "name": "Pull the state file for a slot",
+  "source": "backend/handler/streaming/states.py:197 (fetch_state_file); caller states.py:673",
+  "method": "GET",
+  "path": "/streaming/api/session/state-file",
+  "headers": {
+    "X-Broker-Secret": "{secret}"
+  },
+  "query": {
+    "slot": "10"
+  },
+  "reads": {},
+  "reads_headers": {
+    "X-State-Filename": "str",
+    "X-State-Core": "str?",
+    "X-State-Library": "str?"
+  },
+  "response_body": "binary, non-empty on 200",
+  "accepts_status": [
+    200,
+    404
+  ],
+  "needs_session": true,
+  "notes": "Sent after a successful save-state and after exit (the broker must keep serving the captured state once the session is down). Retried up to 5 times, 3s apart. 404 = no state in the slot (silent). A 200 without the `X-State-Filename` response header, or with an empty body, is treated as no state. Depends on emulator state: needs a prior successful save. Path carries RomM's default webstation subfolder '/streaming' (config `subfolder`, protocol.py:149-168); it matches the broker's default SUBFOLDER/PREFIX. X-Broker-Secret is only sent when a broker_secret is configured. Sent with stdlib urllib, which also adds Host, User-Agent, Accept-Encoding: identity and Connection: close."
+}

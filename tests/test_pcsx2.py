@@ -19,6 +19,29 @@ from webstation_broker.emulators import pcsx2, pine
 
 from .conftest import import_zip, preflight_import, restore_import
 
+_SYSTEM_SUDO = pcsx2._SUDO
+_SYSTEM_TRUE = pcsx2._TRUE
+
+
+def _install_fake_sudo(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: int = 0o755
+) -> Path:
+    """Create a stub sudo file in tmp_path and point `pcsx2._SUDO` at it.
+
+    Args:
+        monkeypatch: The pytest monkeypatch fixture.
+        tmp_path: The per-test temporary directory.
+        mode: File mode to apply to the stub binary.
+
+    Returns:
+        The path to the stub sudo file.
+    """
+    fake_sudo = tmp_path / "sudo"
+    fake_sudo.write_bytes(b"")
+    fake_sudo.chmod(mode)
+    monkeypatch.setattr(pcsx2, "_SUDO", str(fake_sudo))
+    return fake_sudo
+
 
 @pytest.fixture
 def sstate_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
@@ -73,6 +96,9 @@ def _no_real_patches_fetch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> N
     resources = tmp_path / "usr-share-PCSX2-resources"
     resources.mkdir()
     monkeypatch.setattr(pcsx2, "PATCHES_ZIP", resources / "patches.zip")
+    _install_fake_sudo(monkeypatch, tmp_path)
+    monkeypatch.setattr(pcsx2, "_patches_sudo_usable", None)
+    monkeypatch.delenv("DISABLE_SUDO", raising=False)
 
     def refuse(cmd: list[str], **kwargs: object) -> NoReturn:
         raise AssertionError(f"unstubbed subprocess.run in a pcsx2 test: {cmd}")
@@ -119,12 +145,12 @@ def _fake_fetch_run(
     download: Optional[bytes] = None,
     fail: Optional[str] = None,
 ) -> Callable[..., object]:
-    """Build a `subprocess.run` stand-in that plays curl, install and mv.
+    """Build a `subprocess.run` stand-in that plays true, curl, install and mv.
 
     Args:
         calls: List each argv is appended to, in order.
         download: Bytes curl "downloads"; a valid patch bundle when None.
-        fail: Basename of the binary to fail (`"curl"`, `"install"`, `"mv"`), if any.
+        fail: Basename of the binary to fail (`"true"`, `"curl"`, `"install"`, `"mv"`), if any.
 
     Returns:
         The fake.
@@ -635,6 +661,12 @@ def test_patches_zip_points_at_the_only_path_pcsx2_reads() -> None:
     assert Path("/usr/share/PCSX2/resources/patches.zip") == pcsx2._PATCHES_ZIP_SYSTEM_PATH
 
 
+def test_patches_sudo_uses_absolute_system_binaries() -> None:
+    """The sudo availability probe pins absolute system paths for sudo and true."""
+    assert _SYSTEM_SUDO == "/usr/bin/sudo"
+    assert _SYSTEM_TRUE == "/usr/bin/true"
+
+
 def test_patches_zip_problem_reports_a_missing_file(tmp_path: Path) -> None:
     """No file is a problem, so the launch hook knows to fetch one."""
     assert pcsx2._patches_zip_problem(tmp_path / "patches.zip") == "missing"
@@ -736,7 +768,8 @@ def test_refresh_runs_curl_unprivileged_with_hardcoded_https_only_args(
 
     pcsx2._refresh_patches_zip()
 
-    curl = calls[0]
+    assert calls[0] == [pcsx2._SUDO, "-n", "/usr/bin/true"]
+    curl = calls[1]
     assert curl[0] == "/usr/bin/curl"
     assert curl[-2:] == [
         "--",
@@ -757,17 +790,18 @@ def test_refresh_stages_then_renames_never_installs_over_the_live_file(
 
     pcsx2._refresh_patches_zip()
 
-    install, mv = calls[1], calls[2]
+    assert calls[0] == [pcsx2._SUDO, "-n", "/usr/bin/true"]
+    install, mv = calls[2], calls[3]
     staged = str(pcsx2.PATCHES_ZIP.with_name(".patches.zip.new"))
     source = Path(install[-2])
-    assert install[:3] == ["/usr/bin/sudo", "-n", "/usr/bin/install"]
+    assert install[:3] == [pcsx2._SUDO, "-n", "/usr/bin/install"]
     assert install[3:9] == ["-m", "0644", "-o", "root", "-g", "root"]
     assert install[-3:] == ["--", install[-2], staged]
     # The source is the unprivileged temp download, never a path already
     # sitting beside the live file.
     assert source.name == "patches.zip"
     assert source.parent != pcsx2.PATCHES_ZIP.parent
-    assert mv == ["/usr/bin/sudo", "-n", "/usr/bin/mv", "-f", "--", staged, str(pcsx2.PATCHES_ZIP)]
+    assert mv == [pcsx2._SUDO, "-n", "/usr/bin/mv", "-f", "--", staged, str(pcsx2.PATCHES_ZIP)]
 
 
 def test_refresh_does_not_install_a_download_that_fails_validation(
@@ -781,7 +815,8 @@ def test_refresh_does_not_install_a_download_that_fails_validation(
 
     assert pcsx2._refresh_patches_zip() is False
 
-    assert len(calls) == 1
+    assert [c[0] for c in calls] == [pcsx2._SUDO, pcsx2._CURL]
+    assert calls[0] == [pcsx2._SUDO, "-n", pcsx2._TRUE]
     assert pcsx2.PATCHES_ZIP.read_bytes() == before
 
 
@@ -806,6 +841,7 @@ def test_refresh_failure_at_any_step_is_logged_not_raised(
 
 def test_refresh_survives_a_timeout_or_missing_binary(monkeypatch: pytest.MonkeyPatch) -> None:
     """A hung curl or an image without curl is a logged skip, not an exception."""
+    monkeypatch.setattr(pcsx2, "_patches_sudo_usable", True)
 
     def hang(cmd: list[str], **kwargs: object) -> NoReturn:
         raise pcsx2.subprocess.TimeoutExpired(cmd, 1)
@@ -842,6 +878,7 @@ def test_refresh_survives_a_filesystem_error_and_frees_the_lock(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A full or read-only TMPDIR is a logged skip, not an exception that escapes launch()."""
+    monkeypatch.setattr(pcsx2, "_patches_sudo_usable", True)
 
     def broken_tempdir(*args: object, **kwargs: object) -> NoReturn:
         raise OSError("no space left on device")
@@ -859,6 +896,7 @@ def test_ensure_fetches_synchronously_when_the_bundle_is_missing(
 ) -> None:
     """A missing bundle is fetched before PCSX2 starts, since PCSX2 opens it at boot."""
     ran: list[str] = []
+    monkeypatch.setattr(pcsx2, "_patches_sudo_usable", True)
     monkeypatch.setattr(pcsx2, "_refresh_patches_zip", lambda: ran.append("sync") or True)
     monkeypatch.setattr(pcsx2, "Thread", lambda **kw: pytest.fail("fetched in the background"))
 
@@ -873,6 +911,7 @@ def test_ensure_refetches_synchronously_when_the_bundle_is_corrupt(
     """A corrupt install is treated like a missing one and replaced before boot."""
     pcsx2.PATCHES_ZIP.write_bytes(b"")
     ran: list[str] = []
+    monkeypatch.setattr(pcsx2, "_patches_sudo_usable", True)
     monkeypatch.setattr(pcsx2, "_refresh_patches_zip", lambda: ran.append("sync") or True)
 
     pcsx2._ensure_patches_zip()
@@ -897,6 +936,7 @@ def test_ensure_refreshes_a_stale_bundle_in_the_background(
     old = time.time() - pcsx2.PATCHES_MAX_AGE - 60
     os.utime(pcsx2.PATCHES_ZIP, (old, old))
     started: list[object] = []
+    monkeypatch.setattr(pcsx2, "_patches_sudo_usable", True)
     monkeypatch.setattr(pcsx2, "_refresh_patches_zip", lambda: pytest.fail("fetched inline"))
 
     def mock_thread(target: Callable[..., object], daemon: bool) -> object:
@@ -921,6 +961,214 @@ def test_ensure_does_nothing_when_the_fetch_is_switched_off(
     pcsx2._ensure_patches_zip()
 
 
+@pytest.mark.parametrize("value", ["true", "TRUE", "1", "yes", "on", " True "])
+def test_ensure_skips_download_and_warns_once_when_disable_sudo_is_truthy(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, value: str
+) -> None:
+    """`DISABLE_SUDO` skips both curl and sudo and warns only on the first launch."""
+    monkeypatch.setenv("DISABLE_SUDO", value)
+
+    with caplog.at_level("WARNING", logger=pcsx2.log.name):
+        pcsx2._ensure_patches_zip()
+        pcsx2._ensure_patches_zip()
+
+    assert pcsx2._patches_sudo_usable is False
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1
+    assert "DISABLE_SUDO" in warnings[0].message
+    assert "patches fetch:" in warnings[0].message
+
+
+@pytest.mark.parametrize("value", ["false", "0", "no", "off", ""])
+def test_ensure_proceeds_when_disable_sudo_is_falsy(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    """A falsy `DISABLE_SUDO` does not block a normal sudo-available patches fetch."""
+    monkeypatch.setenv("DISABLE_SUDO", value)
+    calls: list[list[str]] = []
+    monkeypatch.setattr(pcsx2.subprocess, "run", _fake_fetch_run(calls))
+
+    pcsx2._ensure_patches_zip()
+
+    assert pcsx2._patches_sudo_usable is True
+    assert pcsx2._patches_zip_problem(pcsx2.PATCHES_ZIP) is None
+    assert [c[0] for c in calls] == [pcsx2._SUDO, pcsx2._CURL, pcsx2._SUDO, pcsx2._SUDO]
+
+
+def test_ensure_skips_download_and_warns_once_when_sudo_is_missing(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path
+) -> None:
+    """A missing sudo binary skips curl and warns once across repeated launches."""
+    monkeypatch.setattr(pcsx2, "_SUDO", str(tmp_path / "missing-sudo"))
+
+    with caplog.at_level("WARNING", logger=pcsx2.log.name):
+        pcsx2._ensure_patches_zip()
+        pcsx2._ensure_patches_zip()
+
+    assert pcsx2._patches_sudo_usable is False
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1
+    assert "missing or not executable" in warnings[0].message
+
+
+def test_ensure_skips_download_and_warns_once_when_sudo_is_not_executable(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path
+) -> None:
+    """A non-executable sudo binary (as under DISABLE_SUDO/HARDEN_DESKTOP) skips curl and warns once."""
+    _install_fake_sudo(monkeypatch, tmp_path, mode=0o644)
+
+    with caplog.at_level("WARNING", logger=pcsx2.log.name):
+        pcsx2._ensure_patches_zip()
+        pcsx2._ensure_patches_zip()
+
+    assert pcsx2._patches_sudo_usable is False
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1
+    assert "missing or not executable" in warnings[0].message
+
+
+def test_ensure_skips_download_and_warns_once_when_sudo_probe_exits_nonzero(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A failing `sudo -n true` skips curl, remembers the failure, and warns once."""
+    calls: list[list[str]] = []
+    monkeypatch.setattr(pcsx2.subprocess, "run", _fake_fetch_run(calls, fail="true"))
+
+    with caplog.at_level("WARNING", logger=pcsx2.log.name):
+        pcsx2._ensure_patches_zip()
+        pcsx2._ensure_patches_zip()
+
+    assert calls == [[pcsx2._SUDO, "-n", pcsx2._TRUE]]
+    assert pcsx2._patches_sudo_usable is False
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1
+    assert "true said no" in warnings[0].message
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        PermissionError(13, "Permission denied", "/usr/bin/sudo"),
+        pcsx2.subprocess.TimeoutExpired(["/usr/bin/sudo", "-n", "/usr/bin/true"], 5),
+    ],
+)
+def test_ensure_skips_download_and_warns_once_when_sudo_probe_raises(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    exc: Exception,
+) -> None:
+    """An OSError or timeout from `sudo -n true` skips curl and warns once."""
+    calls: list[list[str]] = []
+
+    def fail_probe(cmd: list[str], **kwargs: object) -> NoReturn:
+        calls.append(cmd)
+        raise exc
+
+    monkeypatch.setattr(pcsx2.subprocess, "run", fail_probe)
+
+    with caplog.at_level("WARNING", logger=pcsx2.log.name):
+        pcsx2._ensure_patches_zip()
+        pcsx2._ensure_patches_zip()
+
+    assert calls == [[pcsx2._SUDO, "-n", pcsx2._TRUE]]
+    assert pcsx2._patches_sudo_usable is False
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1
+    assert "sudo probe failed" in warnings[0].message
+
+
+def test_ensure_skips_background_refresh_for_stale_bundle_when_sudo_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A stale bundle does not spawn a background thread or download when sudo is disabled."""
+    _write_patches_zip(pcsx2.PATCHES_ZIP)
+    old = time.time() - pcsx2.PATCHES_MAX_AGE - 60
+    os.utime(pcsx2.PATCHES_ZIP, (old, old))
+    monkeypatch.setenv("DISABLE_SUDO", "true")
+    monkeypatch.setattr(pcsx2, "Thread", lambda **kw: pytest.fail("spawned background refresh"))
+
+    with caplog.at_level("WARNING", logger=pcsx2.log.name):
+        pcsx2._ensure_patches_zip()
+        pcsx2._ensure_patches_zip()
+
+    assert pcsx2._patches_sudo_usable is False
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1
+
+
+def test_ensure_leaves_fresh_bundle_alone_without_warning_when_disable_sudo_is_set(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A fresh bundle pre-installed at container init triggers neither a probe nor a warning."""
+    _write_patches_zip(pcsx2.PATCHES_ZIP)
+    monkeypatch.setenv("DISABLE_SUDO", "true")
+
+    with caplog.at_level("WARNING", logger=pcsx2.log.name):
+        pcsx2._ensure_patches_zip()
+
+    assert caplog.records == []
+    assert pcsx2._patches_sudo_usable is None
+
+
+def test_refresh_skips_download_when_called_directly_without_sudo(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Calling `_refresh_patches_zip` directly under `DISABLE_SUDO=true` skips curl and frees the lock."""
+    monkeypatch.setenv("DISABLE_SUDO", "true")
+
+    with caplog.at_level("WARNING", logger=pcsx2.log.name):
+        assert pcsx2._refresh_patches_zip() is False
+        assert pcsx2._refresh_patches_zip() is False
+
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1
+    assert pcsx2._PATCHES_LOCK.acquire(blocking=False)
+    pcsx2._PATCHES_LOCK.release()
+
+
+def test_ensure_probes_sudo_once_and_installs_when_sudo_is_available(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Normal sudo-available launches probe once, install cleanly, and reuse the cached result."""
+    calls: list[list[str]] = []
+    monkeypatch.setattr(pcsx2.subprocess, "run", _fake_fetch_run(calls))
+
+    with caplog.at_level("WARNING", logger=pcsx2.log.name):
+        pcsx2._ensure_patches_zip()
+        assert pcsx2._refresh_patches_zip() is True
+
+    assert caplog.records == []
+    assert pcsx2._patches_sudo_usable is True
+    assert pcsx2._patches_zip_problem(pcsx2.PATCHES_ZIP) is None
+    probe = [pcsx2._SUDO, "-n", pcsx2._TRUE]
+    assert calls.count(probe) == 1
+    assert calls[0] == probe
+    assert calls[1][0] == pcsx2._CURL
+
+
+def test_launch_succeeds_and_warns_once_when_disable_sudo_is_set(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path
+) -> None:
+    """Launching PCSX2 under `DISABLE_SUDO=true` skips curl/sudo, warns once, and boots the game."""
+    spawned: list[list[str]] = []
+    monkeypatch.setenv("DISABLE_SUDO", "true")
+    monkeypatch.setattr(pcsx2, "_patch_ini", lambda: None)
+    monkeypatch.setattr(pcsx2, "_choose_bios", lambda serial: None)
+    monkeypatch.setattr(pcsx2.Pcsx2, "_ensure_folder_card", lambda self: None)
+    monkeypatch.setattr(pcsx2.Pcsx2, "_spawn", lambda self, cmd, env: spawned.append(cmd))
+    monkeypatch.setattr(pcsx2, "Thread", _swallow_thread)
+
+    with caplog.at_level("WARNING", logger=pcsx2.log.name):
+        pcsx2.Pcsx2().launch(tmp_path / "g.iso", None)
+        pcsx2.Pcsx2().launch(tmp_path / "g.iso", None)
+
+    assert len(spawned) == 2
+    assert not pcsx2.PATCHES_ZIP.exists()
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1
+    assert "DISABLE_SUDO" in warnings[0].message
+
+
 def test_a_failed_patches_fetch_still_launches_pcsx2(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -935,10 +1183,61 @@ def test_a_failed_patches_fetch_still_launches_pcsx2(
 
     pcsx2.Pcsx2().launch(tmp_path / "g.iso", None)
 
-    assert [c[0] for c in calls] == [pcsx2._CURL]
+    assert [c[0] for c in calls] == [pcsx2._SUDO, pcsx2._CURL]
+    assert calls[0] == [pcsx2._SUDO, "-n", pcsx2._TRUE]
     assert len(spawned) == 1
     assert not pcsx2.PATCHES_ZIP.exists()
 
+
+def test_launch_hides_the_main_window(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """`-nogui` keeps the game list window from covering the fullscreen game."""
+    spawned: list[list[str]] = []
+    monkeypatch.setattr(pcsx2, "_ensure_patches_zip", lambda: None)
+    monkeypatch.setattr(pcsx2, "_patch_ini", lambda: None)
+    monkeypatch.setattr(pcsx2, "_choose_bios", lambda serial: None)
+    monkeypatch.setattr(pcsx2.Pcsx2, "_ensure_folder_card", lambda self: None)
+    monkeypatch.setattr(pcsx2.Pcsx2, "_spawn", lambda self, cmd, env: spawned.append(cmd))
+    monkeypatch.setattr(pcsx2, "Thread", _swallow_thread)
+
+    pcsx2.Pcsx2().launch(tmp_path / "g.iso", None)
+
+    assert len(spawned) == 1
+    cmd = spawned[0]
+    assert {"-nogui", "-batch", "-fullscreen"} <= set(cmd[: cmd.index("--")])
+    assert cmd[-1] == str(tmp_path / "g.iso")
+
+@pytest.mark.parametrize(
+    "display_env",
+    [
+        {"WAYLAND_DISPLAY": "wayland-0"},
+        {"DISPLAY": ":0"},
+    ],
+)
+def test_launch_sets_romm_specific_window_name(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    display_env: dict[str, str],
+) -> None:
+    """The broker's unique Qt application name lets Selkies target only these windows."""
+    spawned: list[tuple[list[str], dict[str, str]]] = []
+    monkeypatch.setattr(pcsx2, "_ensure_patches_zip", lambda: None)
+    monkeypatch.setattr(pcsx2, "_patch_ini", lambda: None)
+    monkeypatch.setattr(pcsx2, "_choose_bios", lambda serial: None)
+    monkeypatch.setattr(pcsx2.Pcsx2, "_ensure_folder_card", lambda self: None)
+    monkeypatch.setattr(pcsx2, "base_launch_env", lambda: display_env.copy())
+    monkeypatch.setattr(
+        pcsx2.Pcsx2, "_spawn", lambda self, cmd, env: spawned.append((cmd, env))
+    )
+    monkeypatch.setattr(pcsx2, "Thread", _swallow_thread)
+
+    pcsx2.Pcsx2().launch(tmp_path / "g.iso", None)
+
+    assert len(spawned) == 1
+    cmd, env = spawned[0]
+    assert cmd[1:3] == ["-name", "romm-pcsx2"]
+    assert {"-nogui", "-batch", "-fullscreen"} <= set(cmd[: cmd.index("--")])
+    assert cmd[-1] == str(tmp_path / "g.iso")
+    assert env["QT_QPA_PLATFORM"] == "xcb"
 
 def test_launch_ensures_patches_before_spawning(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
