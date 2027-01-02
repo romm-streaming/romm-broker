@@ -7816,7 +7816,7 @@ class TestRetroAchievementsLogin:
             """
             raise OSError(30, "Read-only file system")
 
-        monkeypatch.setattr(retroarch, "_write_with_mode", refuse)
+        monkeypatch.setattr(retroarch, "write_private_file", refuse)
         with caplog.at_level(logging.DEBUG):
             retroarch.Retroarch.clear_ra_login()
 

@@ -13,6 +13,7 @@ import re
 import shutil
 import signal
 import subprocess
+import tempfile
 import time
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -49,6 +50,242 @@ RA_CREDENTIAL_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,128}\Z")
 
 `\\Z`, not `$`, which would also match before a trailing newline and let it through.
 """
+
+_INI_FORBIDDEN_VALUE_CHARS = ("\r", "\n", "\x00")
+"""Control characters refused in an INI value so a value can never add a line or truncate."""
+
+
+def write_private_file(path: Path, data: bytes, mode: int = 0o600) -> None:
+    """Replace `path` atomically with `data`, at `mode` from the first byte written.
+
+    `tempfile` creates the temp file owner-only, it is only set to `mode` once
+    complete, and it is removed if anything fails, since it can hold a token.
+
+    Args:
+        path: The file to replace.
+        data: Its new contents.
+        mode: The permission bits it ends with (default `0o600`).
+
+    Raises:
+        OSError: When the write or the replace fails.
+    """
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False) as fh:
+        tmp = Path(fh.name)
+    try:
+        tmp.write_bytes(data)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def remove_stale_temp(path: Path) -> None:
+    """Delete `.{name}.*` temp files a killed write left beside `path`.
+
+    `write_private_file` removes its temp file on any Python exception, so a
+    leftover only exists when the broker process was killed mid-write, at which
+    point that temp file can still hold a login token. Never raises: failures
+    are logged with the path only, never a value.
+
+    Args:
+        path: The target file whose sibling temp files should be removed.
+    """
+    prefix = f".{path.name}."
+    try:
+        entries = list(os.scandir(path.parent))
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        log.warning("ra login: could not scan %s for leftover temp files: %s", path.parent, exc)
+        return
+    for entry in entries:
+        if not entry.name.startswith(prefix):
+            continue
+        try:
+            os.unlink(entry.path)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            log.warning("ra login: could not remove the leftover %s: %s", entry.path, exc)
+
+
+def _validate_ini_updates(
+    section: str,
+    values: Mapping[str, Optional[str]],
+) -> dict[bytes, tuple[str, Optional[str]]]:
+    """Validate `section` and `values` for `set_ini_keys`, returning the case-folded lookup table.
+
+    Never echoes a rejected value into the exception text, since values can be
+    login tokens.
+
+    Args:
+        section: Target INI section name, without brackets.
+        values: Key to new string value, or None to remove the key.
+
+    Returns:
+        Lowercased UTF-8 key bytes mapped to `(canonical_key, value)`.
+
+    Raises:
+        ValueError: On an invalid section or key, duplicate case-folded keys, or
+            a value containing CR, LF or NUL.
+    """
+    if not section or any(ch in section for ch in ("\r", "\n", "\x00", "[", "]")):
+        raise ValueError("invalid ini section name")
+    wanted: dict[bytes, tuple[str, Optional[str]]] = {}
+    for key, value in values.items():
+        if (
+            not key
+            or key != key.strip()
+            or key.startswith(("[", "#", ";"))
+            or any(ch in key for ch in ("\r", "\n", "\x00", "="))
+        ):
+            raise ValueError(f"invalid ini key {key!r}")
+        if value is not None and any(ch in value for ch in _INI_FORBIDDEN_VALUE_CHARS):
+            raise ValueError(f"ini value for {key!r} contains a forbidden control character")
+        folded = key.lower().encode("utf-8")
+        if folded in wanted:
+            raise ValueError(f"duplicate ini key {key!r}")
+        wanted[folded] = (key, value)
+    return wanted
+
+
+def _split_lines_preserving_bytes(data: bytes) -> list[bytes]:
+    """Split `data` on LF boundaries only, keeping every byte and line ending intact.
+
+    Unlike `bytes.splitlines(keepends=True)`, bare CR bytes inside an untouched
+    comment or value do not split a line.
+
+    Args:
+        data: Raw file contents.
+
+    Returns:
+        Lines whose concatenation `b"".join(lines)` equals `data`.
+    """
+    if not data:
+        return []
+    parts = data.split(b"\n")
+    lines = [part + b"\n" for part in parts[:-1]]
+    if parts[-1]:
+        lines.append(parts[-1])
+    return lines
+
+
+def set_ini_keys(
+    path: Path,
+    section: str,
+    values: Mapping[str, Optional[str]],
+    mode: int = 0o600,
+) -> bool:
+    """Set or remove keys in one section of an INI file, keeping every other line byte for byte.
+
+    Section headers and keys in `section` are matched case-insensitively, with
+    optional spaces or tabs around `=`. Non-None values are formatted as
+    `Key = Value` using the key casing in `values`; None removes the key.
+    Replaced and inserted lines use LF line endings. Missing sections are
+    appended when setting at least one non-None value. A missing file is created
+    only when setting at least one non-None value. Writes go through
+    `write_private_file` at `mode`.
+
+    Args:
+        path: The INI file to update or create.
+        section: Section name without brackets, matched case-insensitively as
+            `[section]` and used verbatim when appending a missing section.
+        values: Mapping of key names to string values, or None to remove a key.
+        mode: Permission bits passed to `write_private_file` (default `0o600`).
+
+    Returns:
+        True when `path` was created or rewritten (always True when setting at
+        least one non-None value, which rewrites to enforce `mode` even if the
+        bytes are unchanged); False when `values` is empty or all values are
+        None and no matching key was present to remove.
+
+    Raises:
+        ValueError: When `section`, a key, or a value fails validation (such as
+            CR, LF or NUL in a value).
+        OSError: When reading or writing `path` fails.
+    """
+    wanted = _validate_ini_updates(section, values)
+    if not wanted:
+        return False
+    has_non_none = any(val is not None for val in values.values())
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        if not has_non_none:
+            return False
+        path.parent.mkdir(parents=True, exist_ok=True)
+        created = [f"[{section}]\n".encode("utf-8")]
+        for key, val in values.items():
+            if val is not None:
+                created.append(f"{key} = {val}\n".encode("utf-8"))
+        write_private_file(path, b"".join(created), mode)
+        return True
+
+    section_lower = section.encode("utf-8").lower()
+    lines = _split_lines_preserving_bytes(data)
+    out: list[bytes] = []
+    in_target = False
+    insert_at: Optional[int] = None
+    seen: set[bytes] = set()
+
+    for idx, raw_line in enumerate(lines):
+        parse_line = raw_line[3:] if idx == 0 and raw_line.startswith(b"\xef\xbb\xbf") else raw_line
+        body = parse_line.rstrip(b"\n")
+        if body.endswith(b"\r"):
+            body = body[:-1]
+        stripped = body.strip(b" \t")
+        if stripped.startswith(b"[") and stripped.endswith(b"]") and b"]" not in stripped[1:-1]:
+            in_target = stripped[1:-1].lower() == section_lower
+            out.append(raw_line)
+            if in_target and insert_at is None:
+                insert_at = len(out)
+            continue
+        if not in_target or not stripped or stripped.startswith((b"#", b";")) or b"=" not in body:
+            out.append(raw_line)
+            continue
+        raw_key, _, _ = body.partition(b"=")
+        key_lower = raw_key.strip(b" \t").lower()
+        if key_lower not in wanted:
+            out.append(raw_line)
+            insert_at = len(out)
+            continue
+        canonical_key, new_val = wanted[key_lower]
+        if new_val is None:
+            seen.add(key_lower)
+            continue
+        if key_lower not in seen:
+            seen.add(key_lower)
+            out.append(f"{canonical_key} = {new_val}\n".encode("utf-8"))
+            insert_at = len(out)
+
+    remaining = [
+        f"{key} = {val}\n".encode("utf-8")
+        for key, val in values.items()
+        if val is not None and key.lower().encode("utf-8") not in seen
+    ]
+    if insert_at is not None:
+        if remaining:
+            if not out[insert_at - 1].endswith(b"\n"):
+                out[insert_at - 1] += b"\n"
+            out[insert_at:insert_at] = remaining
+    elif remaining:
+        block = [f"[{section}]\n".encode("utf-8"), *remaining]
+        if not out or out == [b"\xef\xbb\xbf"]:
+            out.extend(block)
+        else:
+            if not out[-1].endswith(b"\n"):
+                out[-1] += b"\n"
+            last_check = out[-1][3:] if len(out) == 1 and out[-1].startswith(b"\xef\xbb\xbf") else out[-1]
+            if last_check.strip(b" \t\r\n") != b"":
+                out.append(b"\n")
+            out.extend(block)
+
+    new_data = b"".join(out)
+    if not has_non_none and new_data == data:
+        return False
+    write_private_file(path, new_data, mode)
+    return True
 
 
 class CoreRejectedError(ValueError):
