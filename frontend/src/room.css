@@ -1431,6 +1431,38 @@ iframe {
   display: none;
 }
 
+#boot-failed-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.85);
+  color: #e0e0e0;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+  z-index: 540;
+  backdrop-filter: blur(4px);
+}
+
+#boot-failed-overlay h2 {
+  color: var(--romm-danger);
+}
+
+#boot-failed-dismiss {
+  margin-top: 1rem;
+  padding: 0.45rem 1rem;
+  border-radius: 6px;
+  border: 1px solid var(--item-border);
+  background: var(--control-btn-bg);
+  color: var(--control-btn-color);
+  cursor: pointer;
+  font-size: 0.9rem;
+}
+
+#boot-failed-dismiss:hover {
+  background: var(--control-btn-hover-bg);
+}
+
 .waiting-message h2 {
   margin-top: 20px;
   font-size: 1.5rem;

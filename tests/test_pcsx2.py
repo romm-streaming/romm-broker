@@ -462,6 +462,23 @@ class _FakeClock:
         return self.now
 
 
+@pytest.fixture(autouse=True)
+def emulog(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """Point PCSX2's emulog.txt into tmp_path, so no test reads or removes a real one.
+
+    Args:
+        monkeypatch: The pytest monkeypatch fixture.
+        tmp_path: The per-test temporary directory.
+
+    Returns:
+        The redirected log path, not created.
+    """
+    path = tmp_path / "pcsx2-logs" / "emulog.txt"
+    path.parent.mkdir()
+    monkeypatch.setattr(pcsx2, "EMULOG_PATH", path)
+    return path
+
+
 @pytest.fixture
 def watchdog_env(monkeypatch: pytest.MonkeyPatch) -> _FakeClock:
     """Patch sleeping and the clock so _boot_watchdog tests finish instantly.
@@ -479,6 +496,40 @@ def watchdog_env(monkeypatch: pytest.MonkeyPatch) -> _FakeClock:
     clock = _FakeClock()
     monkeypatch.setattr(pcsx2.time, "monotonic", clock)
     return clock
+
+
+def _record_kills(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """Replace the base process kill with a recorder.
+
+    Args:
+        monkeypatch: The pytest monkeypatch fixture.
+
+    Returns:
+        The list one entry is appended to per kill.
+    """
+    stops: list[bool] = []
+    monkeypatch.setattr(pcsx2.Emulator, "stop", lambda self: stops.append(True))
+    return stops
+
+
+def _record_callback(emu: pcsx2.Pcsx2) -> list[bool]:
+    """Install an `on_boot_failed` that records each call, along with the flag it saw.
+
+    Args:
+        emu: The emulator to watch.
+
+    Returns:
+        The `boot_failed` value seen on each call, in order.
+    """
+    calls: list[bool] = []
+    emu.on_boot_failed = lambda: calls.append(emu.boot_failed)
+    return calls
+
+
+_STARTUP_ERROR = (
+    "[    0.3401] ReportErrorAsync: Startup Error: Failed to open CDVD '/romm/library/ps2/Bad.chd': "
+    "invalid file\n"
+)
 
 
 def test_boot_watchdog_clears_the_flag_when_the_vm_boots_promptly(
@@ -522,27 +573,101 @@ def test_the_resume_state_wait_does_not_ride_the_boot_deadline(
 def test_boot_watchdog_flags_a_hang_when_the_process_is_still_alive(
     monkeypatch: pytest.MonkeyPatch, watchdog_env: _FakeClock
 ) -> None:
-    """The watchdog sets boot_failed when the deadline passes with the process still alive."""
+    """The deadline with the process alive flags a dismissible failure and leaves PCSX2 running (R5)."""
     monkeypatch.setattr(pcsx2, "_pine_emu_status", lambda: None)
     monkeypatch.setattr(pcsx2.Pcsx2, "alive", lambda self: True)
+    stops = _record_kills(monkeypatch)
     emu = pcsx2.Pcsx2()
+    calls = _record_callback(emu)
 
     emu._boot_watchdog(1, emu._launch_seq)
 
     assert emu.boot_failed is True
+    assert emu.boot_failure_dismissible is True
+    assert stops == []
+    assert calls == [True]
+    assert watchdog_env.now >= pcsx2.RESUME_LOAD_WAIT
 
 
-def test_boot_watchdog_does_not_flag_a_process_that_already_exited(
-    monkeypatch: pytest.MonkeyPatch, watchdog_env: _FakeClock
+def test_boot_watchdog_flags_a_process_that_exited_before_the_vm_ran(
+    monkeypatch: pytest.MonkeyPatch, watchdog_env: _FakeClock, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The watchdog does not flag a hang when the process has already exited."""
+    """PCSX2 exiting on its own before the VM ran is a failed boot, flagged at once (R6)."""
     monkeypatch.setattr(pcsx2, "_pine_emu_status", lambda: None)
     monkeypatch.setattr(pcsx2.Pcsx2, "alive", lambda self: False)
     emu = pcsx2.Pcsx2()
+    calls = _record_callback(emu)
 
     emu._boot_watchdog(1, emu._launch_seq)
 
+    assert emu.boot_failed is True
+    assert emu.boot_failure_dismissible is False
+    assert calls == [True]
+    assert watchdog_env.now < pcsx2.RESUME_LOAD_WAIT
+    [line] = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert "exited before the VM ever ran" in line
+
+
+def test_an_early_exit_names_the_startup_error_it_logged(
+    monkeypatch: pytest.MonkeyPatch,
+    watchdog_env: _FakeClock,
+    emulog: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A startup error logged just before an exit is the one the warning names."""
+    alive = iter([True])
+
+    def is_alive(self: pcsx2.Pcsx2) -> bool:
+        """Alive on the first check, then gone with the error logged."""
+        if next(alive, False):
+            return True
+        emulog.write_text("ReportErrorAsync: Startup Error: Failed to open CDVD\n")
+        return False
+
+    monkeypatch.setattr(pcsx2, "_pine_emu_status", lambda: None)
+    monkeypatch.setattr(pcsx2.Pcsx2, "alive", is_alive)
+    emu = pcsx2.Pcsx2()
+
+    emu._boot_watchdog(None, emu._launch_seq)
+
+    assert (emu.boot_failed, emu.boot_failure_dismissible) == (True, False)
+    [line] = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert "Failed to open CDVD" in line
+
+
+@pytest.mark.parametrize(
+    "end",
+    [
+        lambda emu: emu.stop(),
+        lambda emu: emu.save_and_exit(None),
+        lambda emu: emu.save_and_exit(1),
+    ],
+    ids=["stop", "save_and_exit", "save_and_exit with a slot"],
+)
+def test_a_broker_stop_is_never_a_failed_boot(
+    monkeypatch: pytest.MonkeyPatch, watchdog_env: _FakeClock, end: Callable[[pcsx2.Pcsx2], object]
+) -> None:
+    """Stop, exit and swap-out kill PCSX2 on purpose, so the exit they cause flags nothing (R6)."""
+    running = {"alive": True}
+    monkeypatch.setattr(pcsx2.Pcsx2, "alive", lambda self: running["alive"])
+    monkeypatch.setattr(pcsx2.Emulator, "stop", lambda self: running.update(alive=False))
+    emu = pcsx2.Pcsx2()
+    seq = emu._launch_seq
+    calls = _record_callback(emu)
+
+    def status() -> None:
+        """Have the broker end the game while the watchdog is polling."""
+        if running["alive"]:
+            end(emu)
+        return None
+
+    monkeypatch.setattr(pcsx2, "_pine_emu_status", status)
+
+    emu._boot_watchdog(None, seq)
+
+    assert running["alive"] is False
     assert emu.boot_failed is False
+    assert calls == []
 
 
 def test_boot_watchdog_abandons_a_superseded_launch(
@@ -562,9 +687,12 @@ def test_boot_watchdog_abandons_a_superseded_launch(
     monkeypatch.setattr(pcsx2, "_pine_emu_status", status)
     monkeypatch.setattr(pcsx2.Pcsx2, "alive", lambda self: True)
 
+    notified = _record_callback(emu)
+
     emu._boot_watchdog(1, seq)
 
     assert emu.boot_failed is False
+    assert notified == []
 
 
 def test_boot_watchdog_runs_and_can_flag_a_hang_with_no_resume_slot(
@@ -611,7 +739,7 @@ def test_launch_always_spawns_the_watchdog_even_with_no_resume_slot(
 
     assert len(started) == 1
     assert started[0][0] == "_boot_watchdog"
-    assert started[0][1] == (None, emu._launch_seq)
+    assert started[0][1] == (None, emu._launch_seq, None)
 
 
 def test_an_unpatchable_ini_is_raised_rather_than_logged(
@@ -2016,3 +2144,201 @@ class TestChooseBios:
         pcsx2.Pcsx2().launch(tmp_path / "g.iso", None)
 
         assert len(spawned) == 1
+
+
+def test_a_startup_error_in_the_log_stops_pcsx2_within_a_poll(
+    monkeypatch: pytest.MonkeyPatch,
+    watchdog_env: _FakeClock,
+    emulog: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A logged startup error stops PCSX2 and flags a failure that cannot be dismissed (R1)."""
+    emulog.write_text("[    0.0100] PCSX2 Nightly\n" + _STARTUP_ERROR)
+    watchdog_env.step = 0.5
+    monkeypatch.setattr(pcsx2, "_pine_emu_status", lambda: None)
+    monkeypatch.setattr(pcsx2.Pcsx2, "alive", lambda self: True)
+    stops = _record_kills(monkeypatch)
+    emu = pcsx2.Pcsx2()
+    calls = _record_callback(emu)
+
+    emu._boot_watchdog(None, emu._launch_seq)
+
+    assert (emu.boot_failed, emu.boot_failure_dismissible) == (True, False)
+    assert stops == [True]
+    assert calls == [True]
+    # One poll, not the 90 s deadline.
+    assert watchdog_env.now <= 1.0
+    [line] = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert "Failed to open CDVD" in line
+
+
+def test_a_startup_error_from_a_superseded_launch_does_nothing(
+    monkeypatch: pytest.MonkeyPatch, watchdog_env: _FakeClock, emulog: Path
+) -> None:
+    """A watchdog whose launch was replaced neither kills the new PCSX2 nor flags it."""
+    emulog.write_text(_STARTUP_ERROR)
+    monkeypatch.setattr(pcsx2, "_pine_emu_status", lambda: None)
+    monkeypatch.setattr(pcsx2.Pcsx2, "alive", lambda self: True)
+    stops = _record_kills(monkeypatch)
+    emu = pcsx2.Pcsx2()
+    calls = _record_callback(emu)
+    seq = emu._launch_seq
+    emu._launch_seq += 1
+
+    emu._boot_watchdog(None, seq)
+
+    assert emu.boot_failed is False
+    assert stops == [] and calls == []
+
+
+def test_other_reported_errors_do_not_fail_the_boot(
+    monkeypatch: pytest.MonkeyPatch, watchdog_env: _FakeClock, emulog: Path
+) -> None:
+    """Only `Startup Error:` counts; any other ReportErrorAsync waits for the deadline (R5)."""
+    emulog.write_text("ReportErrorAsync: Memory Card Error: could not open card\n")
+    monkeypatch.setattr(pcsx2, "_pine_emu_status", lambda: None)
+    monkeypatch.setattr(pcsx2.Pcsx2, "alive", lambda self: True)
+    stops = _record_kills(monkeypatch)
+    emu = pcsx2.Pcsx2()
+
+    emu._boot_watchdog(None, emu._launch_seq)
+
+    assert (emu.boot_failed, emu.boot_failure_dismissible) == (True, True)
+    assert stops == []
+    assert watchdog_env.now >= pcsx2.RESUME_LOAD_WAIT
+
+
+def test_an_unreadable_log_falls_back_to_the_deadline(
+    monkeypatch: pytest.MonkeyPatch, watchdog_env: _FakeClock, emulog: Path
+) -> None:
+    """A log that cannot be read is no startup error; the deadline still applies (R5)."""
+    emulog.mkdir()
+    monkeypatch.setattr(pcsx2, "_pine_emu_status", lambda: None)
+    monkeypatch.setattr(pcsx2.Pcsx2, "alive", lambda self: True)
+    stops = _record_kills(monkeypatch)
+    emu = pcsx2.Pcsx2()
+
+    emu._boot_watchdog(None, emu._launch_seq)
+
+    assert (emu.boot_failed, emu.boot_failure_dismissible) == (True, True)
+    assert stops == []
+
+
+def test_a_vm_that_runs_ignores_a_startup_error_logged_later(
+    monkeypatch: pytest.MonkeyPatch, watchdog_env: _FakeClock, emulog: Path
+) -> None:
+    """Once PINE reports the VM running, the log is not read again."""
+    emulog.write_text(_STARTUP_ERROR)
+    monkeypatch.setattr(pcsx2, "_pine_emu_status", lambda: 0)
+    stops = _record_kills(monkeypatch)
+    emu = pcsx2.Pcsx2()
+
+    emu._boot_watchdog(None, emu._launch_seq)
+
+    assert emu.boot_failed is False
+    assert stops == []
+
+
+def test_a_broken_callback_does_not_escape_the_watchdog(
+    monkeypatch: pytest.MonkeyPatch, watchdog_env: _FakeClock, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An on_boot_failed that raises is logged, and the flag stays set."""
+    monkeypatch.setattr(pcsx2, "_pine_emu_status", lambda: None)
+    monkeypatch.setattr(pcsx2.Pcsx2, "alive", lambda self: False)
+    emu = pcsx2.Pcsx2()
+
+    def explode() -> NoReturn:
+        """Fail the way a closed event loop might."""
+        raise RuntimeError("boom")
+
+    emu.on_boot_failed = explode
+
+    emu._boot_watchdog(None, emu._launch_seq)
+
+    assert emu.boot_failed is True
+    assert any("on_boot_failed raised" in r.getMessage() for r in caplog.records)
+
+
+def _quiet_launch(monkeypatch: pytest.MonkeyPatch) -> list[tuple[object, ...]]:
+    """Stub everything launch touches outside the fence, and capture the watchdog's arguments.
+
+    Args:
+        monkeypatch: The pytest monkeypatch fixture.
+
+    Returns:
+        The args of each watchdog thread launch started.
+    """
+    started: list[tuple[object, ...]] = []
+    monkeypatch.setattr(pcsx2, "_patch_ini", lambda: None)
+    monkeypatch.setattr(pcsx2, "_ensure_patches_zip", lambda: None)
+    monkeypatch.setattr(pcsx2, "_choose_bios", lambda serial: None)
+    monkeypatch.setattr(pcsx2.Pcsx2, "_ensure_folder_card", lambda self: None)
+    monkeypatch.setattr(pcsx2.Pcsx2, "_spawn", lambda self, cmd, env: None)
+
+    def thread(target: Callable[..., object], args: tuple[object, ...], daemon: bool) -> object:
+        """Record the watchdog's args instead of starting it."""
+        started.append(args)
+        return type("MockThread", (), {"start": lambda s: None})()
+
+    monkeypatch.setattr(pcsx2, "Thread", thread)
+    return started
+
+
+def test_launch_removes_a_stale_log_and_starts_clean(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, emulog: Path
+) -> None:
+    """The last launch's startup error is deleted before PCSX2 starts, and the flags reset (R7)."""
+    started = _quiet_launch(monkeypatch)
+    emulog.write_text(_STARTUP_ERROR)
+    emu = pcsx2.Pcsx2()
+    emu.boot_failed = True
+    emu.boot_failure_dismissible = True
+
+    emu.launch(tmp_path / "g.iso", None)
+
+    assert not emulog.exists()
+    assert (emu.boot_failed, emu.boot_failure_dismissible) == (False, False)
+    assert started == [(None, emu._launch_seq, None)]
+    assert pcsx2._read_startup_error(None) is None
+
+
+def test_a_stale_log_that_cannot_be_removed_is_skipped_until_it_changes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, emulog: Path
+) -> None:
+    """With the unlink refused, the old file's identity fences it off; a rewrite is read again (R7)."""
+    started = _quiet_launch(monkeypatch)
+    emulog.write_text(_STARTUP_ERROR)
+    real_unlink = Path.unlink
+
+    def refuse(self: Path, missing_ok: bool = False) -> None:
+        """Refuse to remove the log, as a read-only mount would."""
+        if self == emulog:
+            raise PermissionError(13, "Permission denied", str(self))
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", refuse)
+    emu = pcsx2.Pcsx2()
+
+    emu.launch(tmp_path / "g.iso", None)
+
+    [(_slot, _seq, baseline)] = started
+    assert baseline is not None
+    assert pcsx2._read_startup_error(baseline) is None  # type: ignore[arg-type]
+    with emulog.open("a") as fh:
+        fh.write("ReportErrorAsync: Startup Error: a new one\n")
+    assert pcsx2._read_startup_error(baseline) is not None  # type: ignore[arg-type]
+
+
+def test_the_log_read_is_capped(emulog: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the first `_EMULOG_MAX_BYTES` are read; a startup error lands in the opening lines."""
+    monkeypatch.setattr(pcsx2, "_EMULOG_MAX_BYTES", 64)
+    emulog.write_text("x" * 100 + "\n" + _STARTUP_ERROR)
+
+    assert pcsx2._read_startup_error() is None
+
+
+def test_a_log_with_bytes_that_are_not_utf8_is_still_read(emulog: Path) -> None:
+    """Bad bytes are replaced rather than failing the read."""
+    emulog.write_bytes(b"\xff\xfe garbage\n" + _STARTUP_ERROR.encode())
+
+    assert pcsx2._read_startup_error() == "Failed to open CDVD '/romm/library/ps2/Bad.chd': invalid file"

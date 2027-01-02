@@ -300,6 +300,17 @@ If the new game does not start, the overlay says so and the room waits for
 another game. If the current game's progress cannot be saved, the switch stops
 there: that game keeps running and a line in chat says so.
 
+## If a game fails to start
+
+If a game cannot start (for example, because a disc image is damaged), the room
+shows a "Game failed to start" notice over the stream so everyone in the room
+knows what happened. Chat, invites, and the rest of the room stay usable while
+the host picks another game or ends the session.
+
+If the emulator did not finish booting in time but is still running, the notice
+includes a **Dismiss** button so you can hide it and look at the stream
+directly. Starting another game clears the notice for everyone.
+
 ## Ending the session
 
 Only the host can end the session, with the stop button on RomM's own bar

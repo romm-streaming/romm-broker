@@ -171,3 +171,30 @@ async def test_a_failing_check_is_logged_once_until_it_recovers(
     assert len(calls) == 4
     assert _logged(caplog) == ["emulator watch: check failed"]
     assert "emulator watch: check recovered" in _logged(caplog, logging.INFO)
+
+
+def test_a_failed_boot_is_not_logged_again_as_a_crash(caplog: pytest.LogCaptureFixture) -> None:
+    """The boot watchdog already logged a failed boot it stopped, so the watch stays quiet."""
+    emulator = _activate()
+    emulator.running = False
+    emulator.boot_failed = True
+    emulator._proc = _Exited(-15)
+
+    reported = api.check_emulator_alive(None)
+
+    assert reported is session.SESSION["game"]
+    assert _logged(caplog) == []
+    assert _logged(caplog, logging.WARNING) == []
+
+
+def test_a_dismissible_failure_that_later_exits_is_still_logged(caplog: pytest.LogCaptureFixture) -> None:
+    """A game the timeout left running may have played; its later exit is a crash like any other."""
+    emulator = _activate()
+    emulator.running = False
+    emulator.boot_failed = True
+    emulator.boot_failure_dismissible = True
+    emulator._proc = _Exited(-11)
+
+    api.check_emulator_alive(None)
+
+    assert len(_logged(caplog)) == 1

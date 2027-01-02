@@ -957,3 +957,287 @@ async def test_the_upload_names_the_room_only_when_it_differs(monkeypatch: pytes
 
     assert sent[0] == {"session_id": "r", "emulator": "fake"}
     assert sent[1] == {"session_id": "r-g1", "emulator": "fake", "room_id": "r", "rom_id": "6"}
+
+
+# ── failed boots ──────────────────────────────────────────────────────
+
+
+def _fail_boot(emulator: FakeEmulator, *, stopped: bool = True) -> None:
+    """Put `emulator` in the state the PCSX2 boot watchdog leaves a failed boot in.
+
+    Args:
+        emulator: The game's emulator.
+        stopped: True for a startup error or an early exit (process gone, not
+            dismissible); False for the 90 s timeout (left running, dismissible).
+    """
+    emulator.boot_failed = True
+    emulator.boot_failure_dismissible = not stopped
+    emulator.running = not stopped
+
+
+def _record_pushes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Turn dev mode off and record every save archive pushed to RomM.
+
+    Args:
+        monkeypatch: Pytest's attribute patcher, undone when the test ends.
+
+    Returns:
+        The archive names pushed, in order.
+    """
+    monkeypatch.setattr(settings, "DEV_MODE", False)
+    pushed: list[str] = []
+
+    async def _push(cb: Any, zip_bytes: bytes, name: str, sess: dict[str, Any]) -> dict[str, Any]:
+        """Record the push and accept it."""
+        pushed.append(name)
+        return {"mode": "uploaded", "ok": True, "url": "x"}
+
+    monkeypatch.setattr(callback, "push_save_archive", _push)
+    return pushed
+
+
+def _wait_for(sent: list[dict[str, Any]], kind: str) -> list[dict[str, Any]]:
+    """Wait up to two seconds for a broadcast of `kind` scheduled from another thread.
+
+    Args:
+        sent: The recorded broadcast payloads.
+        kind: The message `type` to wait for.
+
+    Returns:
+        Every recorded message of that type.
+    """
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        found = [m for m in sent if m.get("type") == kind]
+        if found:
+            return found
+        time.sleep(0.01)
+    return []
+
+
+def test_swap_out_of_a_stopped_failed_boot_needs_no_state_and_ships_nothing(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    broadcasts: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A game that never booted swaps out with state_saved false, no save attempt and no archive."""
+    pushed = _record_pushes(monkeypatch)
+    _activate(client, broker_dirs)
+    emulator = fake_emulator[0]
+    (emulator.save_root / "saves" / "a.srm").write_bytes(b"a")
+    _fail_boot(emulator)
+
+    response = _swap_out(client)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["status"], body["phase"]) == ("swapped_out", "swapping")
+    assert body["state_saved"] is False
+    assert body["state_slot"] is None
+    assert body["save_dump"]["files"] == []
+    assert body["upload"]["mode"] == "skipped"
+    assert pushed == []
+    assert emulator.saved_slots == []
+    assert _sess()["phase"] == session.PHASE_SWAPPING
+    assert _swap_messages(broadcasts)[0] == ("saving", "GameA", False)
+
+
+def test_a_swap_in_after_a_failed_boot_runs_and_clears_the_notice(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    broadcasts: list[dict[str, Any]],
+) -> None:
+    """Swapping a good game in after a failed boot leaves boot_failed false on status and context."""
+    _activate(client, broker_dirs)
+    token = _sess()["controller_token"]
+    _fail_boot(fake_emulator[0])
+    assert client.get(f"{API}/session/context", params={"token": token}).json()["bootFailed"] is True
+    assert _swap_out(client).status_code == 200
+
+    response = client.post(f"{API}/session/swap-in", json=_game(broker_dirs, 6, "GameB"))
+
+    assert response.status_code == 200, response.text
+    assert fake_emulator[-1] is not fake_emulator[0]
+    assert client.get(f"{API}/session/status").json()["boot_failed"] is False
+    ctx = client.get(f"{API}/session/context", params={"token": token}).json()
+    assert (ctx["bootFailed"], ctx["bootFailureDismissible"]) == (False, False)
+    assert _swap_messages(broadcasts)[-1] == ("ready", "GameB", True)
+
+
+def test_swap_out_of_a_failed_boot_left_running_still_saves_first(
+    client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator]
+) -> None:
+    """The 90 s timeout leaves PCSX2 running, so a swap-out still needs the state to save."""
+    _activate(client, broker_dirs)
+    emulator = fake_emulator[0]
+    _fail_boot(emulator, stopped=False)
+
+    response = _swap_out(client)
+
+    assert response.status_code == 502
+    assert emulator.saved_slots == [0]
+    assert emulator.running is True
+    assert _sess()["phase"] == session.PHASE_PLAYING
+
+
+def test_swap_out_of_a_failed_boot_still_refuses_an_emulator_that_cannot_swap(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The failed-boot path answers the same 400 as any swap-out for an emulator without game swap."""
+    _activate(client, broker_dirs)
+    _fail_boot(fake_emulator[0])
+    monkeypatch.setattr(FakeEmulator, "supports_game_swap", False)
+
+    assert _swap_out(client).status_code == 400
+    assert _sess()["game"] is not None
+
+
+def test_exit_after_a_failed_boot_with_a_pushed_resume_state_ships_nothing(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A state pushed for the resume is never uploaded back as a save, and a new launch works."""
+    pushed = _record_pushes(monkeypatch)
+    _activate(client, broker_dirs)
+    emulator = fake_emulator[0]
+    # Written after the launch's baseline, as the state push route would.
+    (emulator.save_root / "states").mkdir(parents=True, exist_ok=True)
+    (emulator.save_root / "states" / "pushed.state").write_bytes(b"resume")
+    _fail_boot(emulator)
+
+    response = client.post(f"{API}/session/exit")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "exited"
+    assert body["state_saved"] is False
+    assert body["save_dump"]["files"] == []
+    assert body["save_dump"]["error"] is None
+    assert body["upload"]["mode"] == "skipped"
+    assert pushed == []
+    assert session.SESSION is None
+    _activate(client, broker_dirs)
+
+
+def test_the_room_is_told_when_the_boot_fails(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    broadcasts: list[dict[str, Any]],
+) -> None:
+    """The watchdog's callback, from its own thread, broadcasts the game name and nothing else."""
+    _activate(client, broker_dirs)
+    emulator = fake_emulator[0]
+    assert emulator.on_boot_failed is not None
+    _fail_boot(emulator)
+
+    emulator.on_boot_failed()
+
+    [message] = _wait_for(broadcasts, "boot_failed")
+    assert message == {"type": "boot_failed", "rom_name": "GameA", "dismissible": False}
+    assert str(broker_dirs["roms"]) not in repr(message)
+
+
+def test_a_dismissible_boot_failure_says_so(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    broadcasts: list[dict[str, Any]],
+) -> None:
+    """A boot failure that left the emulator running is marked dismissible, live and on context."""
+    _activate(client, broker_dirs)
+    emulator = fake_emulator[0]
+    _fail_boot(emulator, stopped=False)
+
+    emulator.on_boot_failed()
+
+    [message] = _wait_for(broadcasts, "boot_failed")
+    assert message["dismissible"] is True
+    ctx = client.get(f"{API}/session/context", params={"token": _sess()["controller_token"]}).json()
+    assert (ctx["bootFailed"], ctx["bootFailureDismissible"]) == (True, True)
+
+
+def test_a_late_boot_failure_from_a_swapped_out_game_is_not_broadcast(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    broadcasts: list[dict[str, Any]],
+) -> None:
+    """A callback that fires after its game left the room never reaches the room."""
+    _activate(client, broker_dirs)
+    old = fake_emulator[0]
+    old.state_file = broker_dirs["roms"].parent / "slot.state"
+    old.state_file.write_bytes(b"s")
+    assert _swap_out(client).status_code == 200
+    assert client.post(f"{API}/session/swap-in", json=_game(broker_dirs, 6, "GameB")).status_code == 200
+    _fail_boot(old)
+
+    old.on_boot_failed()
+    # A marker sent afterwards: once it lands, the stale notice would have too.
+    fake_emulator[-1].boot_failed = True
+    fake_emulator[-1].on_boot_failed()
+
+    [message] = _wait_for(broadcasts, "boot_failed")
+    assert message["rom_name"] == "GameB"
+
+
+def test_a_boot_failed_callback_without_the_flag_is_not_broadcast(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    broadcasts: list[dict[str, Any]],
+) -> None:
+    """The broadcast re-reads boot_failed, so a relaunch that cleared it in between sends nothing."""
+    _activate(client, broker_dirs)
+
+    fake_emulator[0].on_boot_failed()
+
+    assert _wait_for(broadcasts, "boot_failed") == []
+
+
+def test_context_reports_no_boot_failure_for_a_healthy_game_or_between_games(
+    client: TestClient, broker_dirs: dict[str, Path], fake_emulator: list[FakeEmulator]
+) -> None:
+    """Both flags are false while the game runs and while the room waits for the next one."""
+    _activate(client, broker_dirs)
+    token = _sess()["controller_token"]
+    ctx = client.get(f"{API}/session/context", params={"token": token}).json()
+    assert (ctx["bootFailed"], ctx["bootFailureDismissible"]) == (False, False)
+
+    _fail_boot(fake_emulator[0])
+    ctx = client.get(f"{API}/session/context", params={"token": token}).json()
+    assert (ctx["bootFailed"], ctx["bootFailureDismissible"]) == (True, False)
+
+    assert _swap_out(client).status_code == 200
+    ctx = client.get(f"{API}/session/context", params={"token": token}).json()
+    assert (ctx["bootFailed"], ctx["bootFailureDismissible"]) == (False, False)
+
+
+def test_a_dismissible_failure_that_later_exits_is_ended_like_any_dead_game(
+    client: TestClient,
+    broker_dirs: dict[str, Path],
+    fake_emulator: list[FakeEmulator],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A game left running by the timeout may have played, so its exit still ships its saves."""
+    pushed = _record_pushes(monkeypatch)
+    _activate(client, broker_dirs)
+    emulator = fake_emulator[0]
+    (emulator.save_root / "saves" / "a.srm").write_bytes(b"a")
+    _fail_boot(emulator, stopped=False)
+    emulator.running = False
+
+    assert _swap_out(client).status_code == 409
+    body = client.post(f"{API}/session/exit").json()
+
+    assert body["status"] == "exited"
+    assert body["upload"]["mode"] == "uploaded"
+    assert len(pushed) == 1

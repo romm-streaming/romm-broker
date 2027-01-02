@@ -74,6 +74,60 @@ INI_PATH = DATA_DIR / "inis" / "PCSX2.ini"
 """The PCSX2.ini the broker patches before every launch, `inis/PCSX2.ini` under `DATA_DIR`."""
 SSTATE_DIR = DATA_DIR / "sstates"
 """Directory PCSX2 writes its `.p2s` save states into, `sstates` under `DATA_DIR`."""
+EMULOG_PATH = DATA_DIR / "logs" / "emulog.txt"
+"""PCSX2's own log, `logs/emulog.txt` under `DATA_DIR`, read by the boot watchdog for startup errors."""
+_EMULOG_MAX_BYTES = 64 * 1024
+"""Most of `EMULOG_PATH` the boot watchdog reads per poll; a startup error lands in the first lines."""
+_STARTUP_ERROR_RE = re.compile(r"ReportErrorAsync:\s*Startup Error:\s*(.+)")
+"""A boot PCSX2 refused, such as a disc it could not open. Other `ReportErrorAsync` lines do not match."""
+_BOOT_POLL_INTERVAL = 0.5
+"""Seconds between boot watchdog polls."""
+
+LogBaseline = tuple[int, int, int]
+"""`(st_ino, st_mtime_ns, st_size)` of an `EMULOG_PATH` the launch could not remove."""
+
+
+def _emulog_baseline() -> Optional[LogBaseline]:
+    """Clear `EMULOG_PATH` before a launch, so an earlier boot's startup error is never read as this one's.
+
+    Returns:
+        None once the file is gone (or never existed), else the identity of
+        the copy that could not be removed, for `_read_startup_error` to skip.
+    """
+    try:
+        EMULOG_PATH.unlink(missing_ok=True)
+        return None
+    except OSError as exc:
+        log.warning("pcsx2: could not remove the old %s: %s", EMULOG_PATH, exc)
+    try:
+        st = EMULOG_PATH.stat()
+    except OSError:
+        return None
+    return (st.st_ino, st.st_mtime_ns, st.st_size)
+
+
+def _read_startup_error(baseline: Optional[LogBaseline] = None) -> Optional[str]:
+    """Return the startup error PCSX2 logged for this boot, if any.
+
+    Args:
+        baseline: The identity of a log left over from an earlier launch, which
+            is skipped while it is unchanged, or None.
+
+    Returns:
+        The error text after `Startup Error:`, or None when the log is missing,
+        unreadable, unchanged since `baseline`, or holds no startup error.
+    """
+    try:
+        with EMULOG_PATH.open("rb") as fh:
+            st = os.fstat(fh.fileno())
+            if baseline is not None and (st.st_ino, st.st_mtime_ns, st.st_size) == baseline:
+                return None
+            text = fh.read(_EMULOG_MAX_BYTES).decode("utf-8", errors="replace")
+    except OSError:
+        return None
+    m = _STARTUP_ERROR_RE.search(text)
+    return m.group(1).strip() if m else None
+
 _PATCHES_ZIP_SYSTEM_PATH = Path("/usr/share/PCSX2/resources/patches.zip")
 """The one path pcsx2-qt opens the patch bundle from, kept apart so tests can redirect `PATCHES_ZIP`."""
 PATCHES_ZIP = _PATCHES_ZIP_SYSTEM_PATH
@@ -1232,9 +1286,10 @@ class Pcsx2(Emulator):
     of the state directory, because PINE acks before the file is written, and
     a load command once a state is confirmed on disk. Every launch starts a
     boot watchdog that polls the VM status; a resume is delivered as a
-    deferred load once the VM reports running, and a VM that never runs while
-    the process stays alive is flagged as a boot failure, since PCSX2 parks on
-    an error dialog instead of exiting.
+    deferred load once the VM reports running. A startup error in PCSX2's
+    `emulog.txt` stops it and flags a boot failure, since PCSX2 parks on an
+    error dialog instead of exiting; so does an exit before the VM ran, and a
+    VM that never runs while the process stays alive (that one left running).
 
     Save data lives in a folder memory card the broker owns in Slot 1, so the
     whole-card routes can ship and replace it as an image; a missing card path
@@ -1263,6 +1318,7 @@ class Pcsx2(Emulator):
         state_dir: Where PCSX2 writes `.p2s` files.
         log_path: The pcsx2-qt log the broker exposes.
         boot_failed: Set by the boot watchdog when the VM never reached a running state.
+        boot_failure_dismissible: Set with `boot_failed` when PCSX2 was left running.
         clears_stale_saves: On; activate empties the save subtrees this session owns.
     """
 
@@ -1286,6 +1342,10 @@ class Pcsx2(Emulator):
         """Set up the process state, the working slot, and the sequence counter that fences the watchdog."""
         super().__init__()
         self._launch_seq = 0
+        # Serialises the launch sequence, the boot-failure flags and the kill
+        # between launch, stop and the watchdog. Never held across a sleep,
+        # PINE, a log read or the on_boot_failed callback.
+        self._seq_lock = Lock()
         # Per instance: a slot changed on one session must not move the slot
         # every other session is saving into.
         self.state_slot = STATE_SLOT
@@ -1370,9 +1430,13 @@ class Pcsx2(Emulator):
         except Exception:  # noqa: BLE001 - a BIOS PCSX2 can still find on its own must not stop the launch
             log.exception("pcsx2: choosing the BIOS failed; PCSX2 picks one itself")
         self._ensure_folder_card()
-        self.boot_failed = False  # every launch starts clean
-        self._launch_seq += 1
-        seq = self._launch_seq
+        with self._seq_lock:
+            # Every launch starts clean.
+            self.boot_failed = False
+            self.boot_failure_dismissible = False
+            self._launch_seq += 1
+            seq = self._launch_seq
+        log_baseline = _emulog_baseline()
 
         binary = os.environ.get("PCSX2_BIN", "pcsx2-qt")
         # Nothing on the command line names the data root, so PCSX2 resolves
@@ -1391,25 +1455,38 @@ class Pcsx2(Emulator):
         # Always: the watchdog verifies boot, and delivers a state only if one
         # was asked for.
         Thread(
-            target=self._boot_watchdog, args=(resume_slot, seq), daemon=True
+            target=self._boot_watchdog, args=(resume_slot, seq, log_baseline), daemon=True
         ).start()
 
-    def _boot_watchdog(self, slot: Optional[int], seq: int) -> None:
+    def _boot_watchdog(
+        self, slot: Optional[int], seq: int, log_baseline: Optional[LogBaseline] = None
+    ) -> None:
         """Verify the launched game reaches a running VM and deliver a deferred state load.
 
-        Polls the PINE status once a second until `RESUME_LOAD_WAIT` runs out.
+        Polls every `_BOOT_POLL_INTERVAL` until `RESUME_LOAD_WAIT` runs out.
         Once the VM runs, a requested resume waits `RESUME_LOAD_SETTLE`, then
         up to `RESUME_STATE_WAIT` for the state file to exist, then loads it.
         The state wait starts from that point rather than sharing the boot
-        deadline, which a slow boot can have already used up. A process that is still
-        alive when the deadline passes without the VM ever running is the
-        boot-error-dialog case: PCSX2 does not exit, so nothing else in the
-        broker would ever notice; `boot_failed` is set for it. The watchdog
-        abandons itself whenever `seq` no longer matches the current launch.
+        deadline, which a slow boot can have already used up.
+
+        A boot that fails sets `boot_failed` and calls `on_boot_failed`, three ways:
+
+        - PCSX2 logged a startup error to `EMULOG_PATH` (a disc it could not
+          open): it parks on an error dialog under `-nogui`, so the watchdog
+          stops it.
+        - PCSX2 exited on its own before the VM ever ran.
+        - The deadline passed with the process alive and the VM never running.
+          PCSX2 is left running and the failure is marked dismissible, since a
+          broken status check must not kill a good game.
+
+        The watchdog abandons itself whenever `seq` no longer matches the
+        current launch, which `stop` and every relaunch make sure of.
 
         Args:
             slot: Slot to load after boot, or None for boot verification only.
             seq: The launch sequence number this watchdog belongs to.
+            log_baseline: The identity of a stale `EMULOG_PATH` the launch could not
+                remove, or None.
         """
         deadline = time.monotonic() + RESUME_LOAD_WAIT
         while time.monotonic() < deadline:
@@ -1429,19 +1506,60 @@ class Pcsx2(Emulator):
                 ok = self.load_state(slot)
                 log.info("resume: deferred load of slot %d %s", slot, "delivered" if ok else "failed")
                 return
-            time.sleep(1.0)
+            err = _read_startup_error(log_baseline)
+            if err is not None:
+                with self._seq_lock:
+                    if self._launch_seq != seq:
+                        return
+                    self.boot_failed = True
+                    self.boot_failure_dismissible = False
+                    super().stop()
+                log.warning("boot watchdog: pcsx2 startup error, stopped it: %s", err)
+                self._notify_boot_failed()
+                return
+            if not self.alive():
+                err = _read_startup_error(log_baseline)
+                with self._seq_lock:
+                    if self._launch_seq != seq:
+                        return
+                    self.boot_failed = True
+                    self.boot_failure_dismissible = False
+                if err is not None:
+                    log.warning("boot watchdog: pcsx2 exited before the VM ran, startup error: %s", err)
+                else:
+                    log.warning(
+                        "boot watchdog: pcsx2 exited before the VM ever ran (exit code %s)",
+                        self.exit_code,
+                    )
+                self._notify_boot_failed()
+                return
+            time.sleep(_BOOT_POLL_INTERVAL)
 
         # Deadline passed without a running VM.
-        if self._launch_seq != seq:
-            return
-        if self.alive():
+        with self._seq_lock:
+            if self._launch_seq != seq:
+                return
+            alive = self.alive()
             self.boot_failed = True
+            self.boot_failure_dismissible = alive
+        if alive:
             log.warning(
                 "boot watchdog: VM never reached running state and pcsx2 is "
-                "still alive, treating as a boot failure"
+                "still alive, treating as a boot failure (left running)"
             )
         else:
             log.warning("boot watchdog: pcsx2 exited before the VM ever ran")
+        self._notify_boot_failed()
+
+    def _notify_boot_failed(self) -> None:
+        """Call `on_boot_failed`, if set, logging rather than raising anything it throws."""
+        callback = self.on_boot_failed
+        if callback is None:
+            return
+        try:
+            callback()
+        except Exception:  # noqa: BLE001 - a broken notifier must not kill the watchdog thread
+            log.exception("boot watchdog: on_boot_failed raised")
 
     def save_state(self, slot: int) -> bool:
         """Save a state into the broker's slot over PINE and wait for it to land.
@@ -1749,5 +1867,6 @@ class Pcsx2(Emulator):
 
     def stop(self) -> None:
         """Invalidate any in-flight boot watchdog, and any state load it might still deliver, then kill."""
-        self._launch_seq += 1
-        super().stop()
+        with self._seq_lock:
+            self._launch_seq += 1
+            super().stop()

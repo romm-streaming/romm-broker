@@ -132,6 +132,12 @@ const en = {
         failedNamed: '{name} did not start. The room is waiting for another game.',
         keptNotice: 'The game switch failed. The current game is still running.',
     },
+    bootFailed: {
+        title: 'Game failed to start',
+        named: '{name} could not start. The disc image may be damaged. Choose another game or exit.',
+        message: 'This game could not start. The disc image may be damaged. Choose another game or exit.',
+        dismiss: 'Dismiss',
+    },
 };
 
 // Spanish
@@ -263,6 +269,12 @@ const es = {
         failedMessage: 'El juego nuevo no se inició. La sala espera otro juego.',
         failedNamed: '{name} no se inició. La sala espera otro juego.',
         keptNotice: 'El cambio de juego falló. El juego actual sigue en marcha.',
+    },
+    bootFailed: {
+        title: 'No se pudo iniciar el juego',
+        named: '{name} no pudo iniciarse. Es posible que la imagen del disco esté dañada. Elige otro juego o sal.',
+        message: 'Este juego no pudo iniciarse. Es posible que la imagen del disco esté dañada. Elige otro juego o sal.',
+        dismiss: 'Descartar',
     },
 };
 
@@ -396,6 +408,12 @@ const zh = {
         failedNamed: '{name} 未能启动。房间正在等待选择其他游戏。',
         keptNotice: '游戏切换失败。当前游戏仍在运行。',
     },
+    bootFailed: {
+        title: '游戏启动失败',
+        named: '{name} 无法启动。光盘镜像可能已损坏。请选择其他游戏或退出。',
+        message: '此游戏无法启动。光盘镜像可能已损坏。请选择其他游戏或退出。',
+        dismiss: '关闭',
+    },
 };
 
 // Hindi
@@ -527,6 +545,12 @@ const hi = {
         failedMessage: 'नया गेम शुरू नहीं हुआ। रूम किसी दूसरे गेम का इंतज़ार कर रहा है।',
         failedNamed: '{name} शुरू नहीं हुआ। रूम किसी दूसरे गेम का इंतज़ार कर रहा है।',
         keptNotice: 'गेम बदलना विफल रहा। मौजूदा गेम अभी चल रहा है।',
+    },
+    bootFailed: {
+        title: 'गेम शुरू नहीं हो सका',
+        named: '{name} शुरू नहीं हो सका। डिस्क इमेज खराब हो सकती है। कोई अन्य गेम चुनें या बाहर निकलें।',
+        message: 'यह गेम शुरू नहीं हो सका। डिस्क इमेज खराब हो सकती है। कोई अन्य गेम चुनें या बाहर निकलें।',
+        dismiss: 'बंद करें',
     },
 };
 
@@ -660,6 +684,12 @@ const pt = {
         failedNamed: '{name} não iniciou. A sala está aguardando outro jogo.',
         keptNotice: 'A troca de jogo falhou. O jogo atual continua em execução.',
     },
+    bootFailed: {
+        title: 'Falha ao iniciar o jogo',
+        named: '{name} não pôde ser iniciado. A imagem do disco pode estar danificada. Escolha outro jogo ou saia.',
+        message: 'Este jogo não pôde ser iniciado. A imagem do disco pode estar danificada. Escolha outro jogo ou saia.',
+        dismiss: 'Dispensar',
+    },
 };
 
 // French
@@ -791,6 +821,12 @@ const fr = {
         failedMessage: 'Le nouveau jeu n\'a pas démarré. La salle attend un autre jeu.',
         failedNamed: '{name} n\'a pas démarré. La salle attend un autre jeu.',
         keptNotice: 'Le changement de jeu a échoué. Le jeu actuel est toujours en cours.',
+    },
+    bootFailed: {
+        title: 'Échec du démarrage du jeu',
+        named: '{name} n\'a pas pu démarrer. L\'image disque est peut-être endommagée. Choisissez un autre jeu ou quittez.',
+        message: 'Ce jeu n\'a pas pu démarrer. L\'image disque est peut-être endommagée. Choisissez un autre jeu ou quittez.',
+        dismiss: 'Fermer',
     },
 };
 
@@ -924,6 +960,12 @@ const ru = {
         failedNamed: '{name} не запустилась. Комната ждёт другую игру.',
         keptNotice: 'Не удалось сменить игру. Текущая игра продолжает работать.',
     },
+    bootFailed: {
+        title: 'Не удалось запустить игру',
+        named: 'Не удалось запустить {name}. Возможно, образ диска повреждён. Выберите другую игру или выйдите.',
+        message: 'Не удалось запустить эту игру. Возможно, образ диска повреждён. Выберите другую игру или выйдите.',
+        dismiss: 'Закрыть',
+    },
 };
 
 // German
@@ -1055,6 +1097,12 @@ const de = {
         failedMessage: 'Das neue Spiel wurde nicht gestartet. Der Raum wartet auf ein anderes Spiel.',
         failedNamed: '{name} wurde nicht gestartet. Der Raum wartet auf ein anderes Spiel.',
         keptNotice: 'Der Spielwechsel ist fehlgeschlagen. Das aktuelle Spiel läuft weiter.',
+    },
+    bootFailed: {
+        title: 'Spiel konnte nicht gestartet werden',
+        named: '{name} konnte nicht gestartet werden. Das Disc-Image ist möglicherweise beschädigt. Wähle ein anderes Spiel oder beende die Sitzung.',
+        message: 'Dieses Spiel konnte nicht gestartet werden. Das Disc-Image ist möglicherweise beschädigt. Wähle ein anderes Spiel oder beende die Sitzung.',
+        dismiss: 'Schließen',
     },
 };
 
@@ -1188,6 +1236,12 @@ const tr = {
         failedNamed: '{name} başlamadı. Oda başka bir oyunu bekliyor.',
         keptNotice: 'Oyun değişikliği başarısız oldu. Mevcut oyun çalışmaya devam ediyor.',
     },
+    bootFailed: {
+        title: 'Oyun başlatılamadı',
+        named: '{name} başlatılamadı. Disk görüntüsü bozuk olabilir. Başka bir oyun seçin veya çıkın.',
+        message: 'Bu oyun başlatılamadı. Disk görüntüsü bozuk olabilir. Başka bir oyun seçin veya çıkın.',
+        dismiss: 'Kapat',
+    },
 };
 
 // Italian
@@ -1319,6 +1373,12 @@ const it = {
         failedMessage: 'Il nuovo gioco non si è avviato. La stanza è in attesa di un altro gioco.',
         failedNamed: '{name} non si è avviato. La stanza è in attesa di un altro gioco.',
         keptNotice: 'Il cambio gioco non è riuscito. Il gioco attuale è ancora in esecuzione.',
+    },
+    bootFailed: {
+        title: 'Impossibile avviare il gioco',
+        named: 'Impossibile avviare {name}. L\'immagine del disco potrebbe essere danneggiata. Scegli un altro gioco o esci.',
+        message: 'Impossibile avviare questo gioco. L\'immagine del disco potrebbe essere danneggiata. Scegli un altro gioco o esci.',
+        dismiss: 'Chiudi',
     },
 };
 
@@ -1452,6 +1512,12 @@ const nl = {
         failedNamed: '{name} is niet gestart. De kamer wacht op een ander spel.',
         keptNotice: 'Het wisselen van spel is mislukt. Het huidige spel draait nog.',
     },
+    bootFailed: {
+        title: 'Spel kon niet worden gestart',
+        named: '{name} kon niet worden gestart. De schijfafbeelding is mogelijk beschadigd. Kies een ander spel of sluit af.',
+        message: 'Dit spel kon niet worden gestart. De schijfafbeelding is mogelijk beschadigd. Kies een ander spel of sluit af.',
+        dismiss: 'Sluiten',
+    },
 };
 
 // Arabic
@@ -1583,6 +1649,12 @@ const ar = {
         failedMessage: 'لم تبدأ اللعبة الجديدة. الغرفة في انتظار لعبة أخرى.',
         failedNamed: 'لم تبدأ {name}. الغرفة في انتظار لعبة أخرى.',
         keptNotice: 'فشل تغيير اللعبة. اللعبة الحالية ما زالت تعمل.',
+    },
+    bootFailed: {
+        title: 'تعذر بدء اللعبة',
+        named: 'تعذر بدء {name}. قد تكون صورة القرص تالفة. اختر لعبة أخرى أو اخرج.',
+        message: 'تعذر بدء هذه اللعبة. قد تكون صورة القرص تالفة. اختر لعبة أخرى أو اخرج.',
+        dismiss: 'إغلاق',
     },
 };
 
@@ -1716,6 +1788,12 @@ const ko = {
         failedNamed: '{name}이(가) 시작되지 않았습니다. 방은 다른 게임을 기다리는 중입니다.',
         keptNotice: '게임 전환에 실패했습니다. 현재 게임은 계속 실행 중입니다.',
     },
+    bootFailed: {
+        title: '게임을 시작하지 못했습니다',
+        named: '{name}을(를) 시작할 수 없습니다. 디스크 이미지가 손상되었을 수 있습니다. 다른 게임을 선택하거나 종료하세요.',
+        message: '이 게임을 시작할 수 없습니다. 디스크 이미지가 손상되었을 수 있습니다. 다른 게임을 선택하거나 종료하세요.',
+        dismiss: '닫기',
+    },
 };
 
 // Japanese
@@ -1847,6 +1925,12 @@ const ja = {
         failedMessage: '新しいゲームが起動しませんでした。ルームは別のゲームを待っています。',
         failedNamed: '{name} が起動しませんでした。ルームは別のゲームを待っています。',
         keptNotice: 'ゲームの切り替えに失敗しました。現在のゲームは動作を続けています。',
+    },
+    bootFailed: {
+        title: 'ゲームを起動できませんでした',
+        named: '{name} を起動できませんでした。ディスクイメージが破損している可能性があります。別のゲームを選ぶか終了してください。',
+        message: 'このゲームを起動できませんでした。ディスクイメージが破損している可能性があります。別のゲームを選ぶか終了してください。',
+        dismiss: '閉じる',
     },
 };
 
@@ -1980,6 +2064,12 @@ const vi = {
         failedNamed: '{name} không khởi động được. Phòng đang chờ game khác.',
         keptNotice: 'Đổi game thất bại. Game hiện tại vẫn đang chạy.',
     },
+    bootFailed: {
+        title: 'Không thể khởi động game',
+        named: 'Không thể khởi động {name}. Tệp ảnh đĩa có thể bị hỏng. Hãy chọn game khác hoặc thoát.',
+        message: 'Không thể khởi động game này. Tệp ảnh đĩa có thể bị hỏng. Hãy chọn game khác hoặc thoát.',
+        dismiss: 'Đóng',
+    },
 };
 
 // Thai
@@ -2111,6 +2201,12 @@ const th = {
         failedMessage: 'เกมใหม่เริ่มไม่ได้ ห้องกำลังรอเกมอื่น',
         failedNamed: '{name} เริ่มไม่ได้ ห้องกำลังรอเกมอื่น',
         keptNotice: 'เปลี่ยนเกมไม่สำเร็จ เกมปัจจุบันยังทำงานอยู่',
+    },
+    bootFailed: {
+        title: 'ไม่สามารถเริ่มเกมได้',
+        named: 'ไม่สามารถเริ่ม {name} ได้ ไฟล์อิมเมจแผ่นอาจเสียหาย กรุณาเลือกเกมอื่นหรือออก',
+        message: 'ไม่สามารถเริ่มเกมนี้ได้ ไฟล์อิมเมจแผ่นอาจเสียหาย กรุณาเลือกเกมอื่นหรือออก',
+        dismiss: 'ปิด',
     },
 };
 
@@ -2244,6 +2340,12 @@ const fil = {
         failedNamed: 'Hindi nagsimula ang {name}. Naghihintay ang kuwarto ng ibang laro.',
         keptNotice: 'Hindi nagtagumpay ang pagpapalit ng laro. Tumatakbo pa rin ang kasalukuyang laro.',
     },
+    bootFailed: {
+        title: 'Hindi masimulan ang laro',
+        named: 'Hindi masimulan ang {name}. Maaaring sira ang disc image. Pumili ng ibang laro o lumabas.',
+        message: 'Hindi masimulan ang larong ito. Maaaring sira ang disc image. Pumili ng ibang laro o lumabas.',
+        dismiss: 'Isara',
+    },
 };
 
 // Danish
@@ -2375,6 +2477,12 @@ const da = {
         failedMessage: 'Det nye spil startede ikke. Rummet venter på et andet spil.',
         failedNamed: '{name} startede ikke. Rummet venter på et andet spil.',
         keptNotice: 'Spilskiftet mislykkedes. Det nuværende spil kører stadig.',
+    },
+    bootFailed: {
+        title: 'Spillet kunne ikke starte',
+        named: '{name} kunne ikke starte. Diskafbildningen kan være beskadiget. Vælg et andet spil eller afslut.',
+        message: 'Dette spil kunne ikke starte. Diskafbildningen kan være beskadiget. Vælg et andet spil eller afslut.',
+        dismiss: 'Luk',
     },
 };
 

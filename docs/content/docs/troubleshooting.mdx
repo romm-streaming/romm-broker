@@ -86,6 +86,29 @@ Xenia never reaches the game, or seems to hang on launch: no Xbox Live
 profile exists yet. Launch Xenia once from the desktop and create one through
 its "No Profiles Found" prompt before launching anything through RomM.
 
+## A PS2 game shows "could not start" in the room
+
+PCSX2 couldn't boot the disc, most often because the image is damaged or
+truncated. PCSX2 writes the reason to `emulog.txt` in its data folder
+(`/config/.config/PCSX2/logs/emulog.txt` by default) as a line starting
+`ReportErrorAsync: Startup Error:`. The broker reads that file while the game
+boots, stops PCSX2 within about a second, and logs one line naming the error:
+
+```text
+boot watchdog: pcsx2 startup error, stopped it: Failed to open CDVD '/romm/library/ps2/Game.chd': invalid file
+```
+
+The room shows the notice to everyone, including guests who join or reload
+later, and stays open. Swap in another game or exit. Exiting uploads nothing
+for the failed game, so its saves and states in RomM are unchanged. Check the
+disc image itself: re-copy it, or verify it against a known-good dump.
+
+If PCSX2 logs no startup error but the game still isn't running after 90 s
+(`RESUME_LOAD_WAIT`), the room shows the same notice with a **Dismiss**
+button, and PCSX2 is left running: a slow first boot or a broken status
+check must not kill a good game. The log line says `VM never reached running
+state`. If the game does appear, dismiss the notice and play on.
+
 ## Desktop mode won't open
 
 If launching a `desktop` session from RomM fails, check the container logs for

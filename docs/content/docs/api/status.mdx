@@ -21,8 +21,8 @@ names players and ROMs. If no session is running, it answers
 | `game_id` | The running game's id in the room: the `session_id` for the first game, `<session_id>-g<n>` for each game swapped in after it. |
 | `multiplayer` | Whether multiplayer is on. This is set once, when the session is activated, and doesn't change after that. |
 | `emulator_alive` | Whether the emulator process is still running. |
-| `boot_failed` | True when an emulator can tell its own process is alive but never actually reached a running game, for example because it's stuck on a boot-error dialog. This is a passive signal: the broker only reports it and doesn't act on it. |
-| `extraction_phase` | `null`, `"extracting_archive"`, or `"extracting_pkg"`. Set while shadPS4, RPCS3, PPSSPP or ScummVM is unpacking an archived ROM (`extracting_archive`), or shadPS4 a `.pkg` (`extracting_pkg`), and cleared back to `null` once unpacking ends. At that point the emulator still hasn't started yet, so `null` here doesn't mean the game is running; check `emulator_alive` for that. Like `boot_failed`, this is a passive signal: poll it to show a plain loading spinner while it isn't `null`. There's no percentage to show. |
+| `boot_failed` | True when the running game's launch never reached a running game. RPCS3 sets it when its process is alive but stuck, for example on a boot-error dialog. PCSX2 sets it when it logs a startup error such as a disc image it can't open (the broker then stops PCSX2, within about a second), when it exits on its own before the game ran, or when the game still isn't running after `RESUME_LOAD_WAIT` (90 s by default; PCSX2 is left running then). The room is told too (see [Room context](#room-context)). It clears when the next game launches. |
+| `extraction_phase` | `null`, `"extracting_archive"`, or `"extracting_pkg"`. Set while shadPS4, RPCS3, PPSSPP or ScummVM is unpacking an archived ROM (`extracting_archive`), or shadPS4 a `.pkg` (`extracting_pkg`), and cleared back to `null` once unpacking ends. At that point the emulator still hasn't started yet, so `null` here doesn't mean the game is running; check `emulator_alive` for that. This is a passive signal: poll it to show a plain loading spinner while it isn't `null`. There's no percentage to show. |
 | `supports_states` | Whether save and load states work at all for this emulator, so the parent (usually RomM) doesn't need to keep its own list of which emulators support them. |
 | `supports_game_swap` | Whether the running game can be [swapped out](/docs/api/swap) for another in the same room. RomM disables its game picker, with a reason, when it's off. |
 | `state_slot` | The one slot this emulator uses. Every save and load echoes this same number back. |
@@ -64,3 +64,22 @@ room is full, or `409` when another session operation is already running. It's d
 it's useful when you're troubleshooting a room that shows "Session Ended",
 but it isn't part of the parent-facing API (the endpoints meant for the
 parent, usually RomM, to call).
+
+Two fields tell the room that the game failed to start:
+
+| Field | Meaning |
+| --- | --- |
+| `bootFailed` | The running game's launch failed (`boot_failed` on the status route). `false` between the games of a swap. |
+| `bootFailureDismissible` | The emulator was left running, so the room's notice can be dismissed: the game may still come up. Only PCSX2's 90 s timeout does this. Always `false` while `bootFailed` is `false`. |
+
+When the failure happens while people are in the room, the broker also
+pushes it to everyone on the room websocket:
+
+```json
+{ "type": "boot_failed", "rom_name": "Game A", "dismissible": false }
+```
+
+`rom_name` is named the same way as in a [game swap](/docs/api/swap#what-the-room-sees).
+Neither the message nor the context fields carry a path or the emulator's
+error text, since anonymous invite guests receive them too. The session and
+the room stay open: the host can [swap](/docs/api/swap) another game in or exit.

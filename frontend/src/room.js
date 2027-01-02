@@ -13,6 +13,11 @@ import { slotsOf } from './gamepadSlots.js';
 import { seatTokenRejected } from './seatToken.js';
 import { createSwapGeneration, renderSwapView, swapViewForMessage, swapViewForPhase } from './gameSwap.js';
 import {
+    bootFailureViewForContext,
+    bootFailureViewForMessage,
+    renderBootFailureView,
+} from './bootFailure.js';
+import {
     BUTTONS as REMAP_BUTTONS,
     CUSTOM as REMAP_CUSTOM,
     PRESETS as REMAP_PRESETS,
@@ -1203,27 +1208,59 @@ document.addEventListener('DOMContentLoaded', async () => {
     let updateEmulatorMenuButton = () => {};
     let updateResetButton = () => {};
     const swapGeneration = createSwapGeneration();
+    const bootFailureEls = {
+        overlay: document.getElementById('boot-failed-overlay'),
+        title: document.getElementById('boot-failed-title'),
+        detail: document.getElementById('boot-failed-detail'),
+        dismissBtn: document.getElementById('boot-failed-dismiss'),
+    };
+    const HIDDEN_BOOT_FAILURE = { visible: false, romName: null, dismissible: false };
+    const bootFailureGen = createSwapGeneration();
+    let bootFailedDismissed = false;
+    const applyBootFailure = (view) => {
+        if (!view) return;
+        renderBootFailureView(bootFailureEls, view, t);
+    };
+    if (bootFailureEls.dismissBtn) {
+        bootFailureEls.dismissBtn.addEventListener('click', () => {
+            bootFailedDismissed = true;
+            applyBootFailure(HIDDEN_BOOT_FAILURE);
+        });
+    }
     // The seat token path mints no new seat.
     const refreshGameContext = async () => {
         const id = swapGeneration.begin();
+        const bfId = bootFailureGen.begin();
         try {
             const resp = await fetch(`api/session/context?token=${encodeURIComponent(COLLAB_DATA.userToken)}`);
             if (!resp.ok) throw new Error(`context returned HTTP ${resp.status}`);
             const ctx = await resp.json();
-            if (!swapGeneration.isCurrent(id)) return;
-            COLLAB_DATA.gameName = ctx.gameName;
-            COLLAB_DATA.emulator = ctx.emulator;
-            COLLAB_DATA.supportsSettingsReset = ctx.supportsSettingsReset;
-            COLLAB_DATA.settingsResetPending = ctx.settingsResetPending;
-            applyPageTitle();
-            updateEmulatorMenuButton();
-            updateResetButton();
-            applyGameSwap(swapViewForPhase(ctx.phase, swapState));
+            if (swapGeneration.isCurrent(id)) {
+                COLLAB_DATA.gameName = ctx.gameName;
+                COLLAB_DATA.emulator = ctx.emulator;
+                COLLAB_DATA.supportsSettingsReset = ctx.supportsSettingsReset;
+                COLLAB_DATA.settingsResetPending = ctx.settingsResetPending;
+                applyPageTitle();
+                updateEmulatorMenuButton();
+                updateResetButton();
+                applyGameSwap(swapViewForPhase(ctx.phase, swapState));
+            }
+            if (bootFailureGen.isCurrent(bfId)) {
+                COLLAB_DATA.bootFailed = Boolean(ctx.bootFailed);
+                COLLAB_DATA.bootFailureDismissible = Boolean(ctx.bootFailureDismissible);
+                if (!ctx.bootFailed) {
+                    bootFailedDismissed = false;
+                    applyBootFailure(HIDDEN_BOOT_FAILURE);
+                } else if (!(bootFailedDismissed && ctx.bootFailureDismissible)) {
+                    applyBootFailure(bootFailureViewForContext(ctx));
+                }
+            }
         } catch (err) {
             console.warn('[Swap] context refresh failed:', err);
         }
     };
     applyGameSwap(swapViewForPhase(COLLAB_DATA.phase, swapState));
+    applyBootFailure(bootFailureViewForContext(COLLAB_DATA));
     document.getElementById('session-frame').dataset.src = COLLAB_DATA.iframeSrc;
 
     // A solo session hides chat, webcam and mic: nobody is there to use them.
@@ -2595,9 +2632,23 @@ document.addEventListener('DOMContentLoaded', async () => {
                         break;
                     case 'game_swap':
                         swapGeneration.invalidate();
+                        if (data.phase === 'saving' || data.phase === 'launching' || data.phase === 'ready') {
+                            bootFailureGen.invalidate();
+                            bootFailedDismissed = false;
+                            applyBootFailure(HIDDEN_BOOT_FAILURE);
+                        }
                         applyGameSwap(swapViewForMessage(data));
                         if (data.phase === 'ready' || data.phase === 'failed') refreshGameContext();
                         break;
+                    case 'boot_failed': {
+                        const bootFailureView = bootFailureViewForMessage(data);
+                        if (bootFailureView) {
+                            bootFailureGen.invalidate();
+                            bootFailedDismissed = false;
+                            applyBootFailure(bootFailureView);
+                        }
+                        break;
+                    }
                     case 'keyframe_request':
                         keyFrameRequested = true;
                         break;

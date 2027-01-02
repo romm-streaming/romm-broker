@@ -184,6 +184,89 @@ async def _tell_room_swap(phase: str, rom_name: Optional[str], game_running: boo
     )
 
 
+_BOOT_FAILED_TASKS: set["asyncio.Task[None]"] = set()
+"""Pending `_tell_room_boot_failed` tasks, held so the loop does not drop them half done."""
+
+
+def _failed_boot(emulator: Emulator) -> bool:
+    """Whether `emulator`'s launch failed and left nothing running.
+
+    The boot watchdog stopped it, or it exited before the game ran. A game in
+    this state has no state to save and no save data of its own to ship. A
+    dismissible failure does not count: the emulator was left running, so the
+    game may have played and saved before it went.
+
+    Args:
+        emulator: The game's emulator.
+
+    Returns:
+        True when `boot_failed` is set, not dismissible, and the process is gone.
+    """
+    return (
+        bool(emulator.boot_failed)
+        and not emulator.boot_failure_dismissible
+        and not emulator.alive()
+    )
+
+
+async def _tell_room_boot_failed(
+    sess: dict[str, Any], game: dict[str, Any], emulator: Emulator
+) -> None:
+    """Broadcast a `boot_failed` notice to the whole room, if `game` is still its game.
+
+    The message reaches anonymous invite guests too, so it names the game and
+    nothing else: no path, no emulator error text.
+
+    Args:
+        sess: The room the game was launched into.
+        game: The game whose launch failed.
+        emulator: That game's emulator.
+    """
+    if session.SESSION is not sess or session.current_game() is not game or not emulator.boot_failed:
+        log.debug("boot_failed notice dropped: game %s is no longer the room's game", game.get("game_id"))
+        return
+    await session.broadcast_to_room(
+        {
+            "type": "boot_failed",
+            "rom_name": _game_name(game),
+            "dismissible": bool(emulator.boot_failure_dismissible),
+        }
+    )
+
+
+def _boot_failed_notifier(
+    loop: asyncio.AbstractEventLoop, sess: dict[str, Any], game: dict[str, Any], emulator: Emulator
+) -> Callable[[], None]:
+    """Build the `on_boot_failed` callback that tells the room, from the emulator's own thread.
+
+    Args:
+        loop: The app's event loop, which the broadcast runs on.
+        sess: The room the game is launched into.
+        game: The game being launched.
+        emulator: Its emulator.
+
+    Returns:
+        A thread-safe callable that schedules `_tell_room_boot_failed` on `loop`.
+    """
+
+    def schedule() -> None:
+        """Start the broadcast on the loop, keeping a reference until it finishes."""
+        task = loop.create_task(_tell_room_boot_failed(sess, game, emulator))
+        _BOOT_FAILED_TASKS.add(task)
+        task.add_done_callback(_BOOT_FAILED_TASKS.discard)
+
+    def notify() -> None:
+        """Hand `schedule` to the loop; a loop that has closed has no room left to tell."""
+        if loop.is_closed():
+            return
+        try:
+            loop.call_soon_threadsafe(schedule)
+        except RuntimeError:
+            log.debug("boot_failed notice dropped: the event loop has closed")
+
+    return notify
+
+
 def _cancel_swap_timeout() -> None:
     """Drop the pending swap timeout, if any, unless it is the caller itself."""
     global _SWAP_TIMER
@@ -1588,6 +1671,8 @@ async def _launch_game(body: GameIn, request: Request, route: str) -> dict[str, 
     boot_file = rom_file
     if rom_path is not None and rom_file is not None:
         boot_file = await anyio.to_thread.run_sync(rom_cache.boot_path, rom_path, rom_file, emulator)
+    # Before launch: the watchdog it starts can fail the boot within a second.
+    emulator.on_boot_failed = _boot_failed_notifier(asyncio.get_running_loop(), sess, game, emulator)
     try:
         await anyio.to_thread.run_sync(emulator.launch, boot_file, resume_slot)
     except Exception as exc:
@@ -1881,11 +1966,12 @@ async def _confirm_stopped(emulator: Emulator, session_id: str) -> bool:
     return True
 
 
-def _empty_dump(error: str) -> dict[str, Any]:
+def _empty_dump(error: Optional[str]) -> dict[str, Any]:
     """A dump report in `build_save_archive`'s shape carrying only why it is empty.
 
     Args:
-        error: Why there is no archive, reported to the caller and the room.
+        error: Why there is no archive, reported to the caller and the room, or
+            None for a dump that is empty because there was nothing to ship.
 
     Returns:
         A report with no files, no bytes and no archive, and `error` set.
@@ -1987,7 +2073,10 @@ async def _end_game(
     emulator that failed outright on the state is stopped and dumped anyway
     rather than allowed to abort the teardown. The dump only goes ahead once
     the process is confirmed gone, and a dump that fails is reported rather
-    than raised. In dev mode nothing is uploaded and the archive is written to
+    than raised. A game whose boot failed and stopped (`boot_failed` with the
+    process gone) takes no state and ships no archive: it never ran, so
+    anything in its tree is what was restored or pushed before the boot.
+    In dev mode nothing is uploaded and the archive is written to
     EXPORT_DIR instead; a failed push also keeps the archive on disk so save
     data is never lost. The room is told the outcome in a broker chat message,
     and the controller gets a second one carrying the paths and errors the rest
@@ -2012,6 +2101,12 @@ async def _end_game(
     sess = session.SESSION
     game = sess["game"]
     emulator = game["emulator_obj"]
+    # Read before the stop below, which would make any game look gone.
+    failed_boot = _failed_boot(emulator)
+    if failed_boot:
+        # Nothing ran, so there is no state to take; any state file on disk is
+        # the resume RomM pushed, and must not come back as a new one.
+        save_slot = None
     frame = None
     if save_slot is not None:
         frame = await anyio.to_thread.run_sync(screenshot.capture_frame)
@@ -2038,7 +2133,12 @@ async def _end_game(
     stopped = await _confirm_stopped(emulator, sess["id"])
     # Before the dump, since an app the player opened may still be writing saves.
     await anyio.to_thread.run_sync(leave_desktop)
-    if stopped:
+    if failed_boot:
+        # The game never ran, so nothing in the tree is its own: a resume state
+        # pushed before the boot would otherwise ship back as a new save.
+        log.info("session %s: %s never booted, skipping the save dump", sess["id"], emulator.name)
+        dump = _empty_dump(None)
+    elif stopped:
         dump = await _dump_saves(emulator, game)
     else:
         dump = _empty_dump(
@@ -2358,6 +2458,30 @@ async def reset_core_options(
     return {"status": "pending"}
 
 
+def _failed_boot_game(sess: dict[str, Any]) -> bool:
+    """Whether the room's game is a swappable one whose boot failed and stopped.
+
+    Refuses as `_capable_emulator` would for a swap in progress or an emulator
+    that cannot swap, so those answer the same 409 and 400 as any swap-out.
+
+    Args:
+        sess: The active session.
+
+    Returns:
+        True when the game's emulator can swap and `_failed_boot` holds for it.
+
+    Raises:
+        HTTPException: 409 while a swap is between its two games; 400 when the
+            emulator cannot take part in a game swap.
+    """
+    _refuse_while_swapping("swap-out")
+    emulator = sess["game"]["emulator_obj"]
+    if not _can_swap_game(emulator):
+        log.debug("swap-out refused: %s cannot swap games", emulator.display_name)
+        raise HTTPException(status_code=400, detail=f"{emulator.display_name} cannot swap games")
+    return _failed_boot(emulator)
+
+
 def _capable_emulator(op: str, capable: Callable[[Emulator], bool], lacks: str) -> Emulator:
     """Return the running emulator, if it is in a position to take `op`.
 
@@ -2580,11 +2704,30 @@ async def swap_out(slot: int = Query(default=0, ge=-1, le=10)) -> dict[str, Any]
             swap is already in progress, the emulator is not running, or
             another session operation is in flight; 400 when the emulator
             cannot take part in a game swap; 502 when the state did not save
-            (the game keeps running).
+            (the game keeps running). A game whose boot failed and stopped
+            (`boot_failed` with the emulator gone) is swapped out with no
+            state instead, `state_saved` false.
     """
     with _session_operation("swap-out"):
-        emulator = _capable_emulator("swap-out", _can_swap_game, "cannot swap games")
         sess = session.SESSION
+        failed = sess is not None and sess.get("active") and _failed_boot_game(sess)
+        if failed:
+            # A boot that failed and stopped has no state to save; the host
+            # still has to be able to swap past it.
+            outgoing = _game_name(sess["game"])
+            log.info("swap-out: session %s: the game never booted, swapping out with no state", sess["id"])
+            await _tell_room_swap("saving", outgoing, False)
+            report = await _end_game(
+                None,
+                ending="Game swapped out",
+                state_report={"state_saved": False, "state_slot": None, "state_file": None},
+                swapping=True,
+            )
+            _arm_swap_timeout()
+            report["status"] = "swapped_out"
+            report["phase"] = session.PHASE_SWAPPING
+            return report
+        emulator = _capable_emulator("swap-out", _can_swap_game, "cannot swap games")
         outgoing = _game_name(sess["game"])
         await _tell_room_swap("saving", outgoing, False)
         frame = await anyio.to_thread.run_sync(screenshot.capture_frame)
@@ -3349,6 +3492,9 @@ def check_emulator_alive(reported: Optional[dict[str, Any]]) -> Optional[dict[st
     emulator = game["emulator_obj"]
     if emulator.alive():
         return reported
+    if emulator.boot_failed and not emulator.boot_failure_dismissible:
+        # The boot watchdog already logged this one, and stopped it on purpose.
+        return game
     rom = game.get("rom") or {}
     log.log(
         logging.WARNING if emulator.exit_code == 0 else logging.ERROR,
@@ -3663,7 +3809,10 @@ async def context(
         (whether the emulator has core options the room can reset; False
         between games), `settingsResetPending` (whether a reset is waiting for
         the next launch), `rommVersion` and `features` (as `romm_version` and
-        `features` on status) and the stream `iframeSrc`.
+        `features` on status), `bootFailed` (whether the game's launch failed;
+        the room shows a notice), `bootFailureDismissible` (whether that notice
+        can be dismissed, since the game was left running) and the stream
+        `iframeSrc`.
 
     Raises:
         HTTPException: 409 when no session is active, or when an invite arrival
@@ -3731,6 +3880,12 @@ async def context(
         "rommVersion": romm_version,
         "features": features,
         "settingsResetPending": bool(reset_pending),
+        "bootFailed": bool(emulator.boot_failed) if emulator is not None else False,
+        "bootFailureDismissible": (
+            bool(emulator.boot_failure_dismissible)
+            if emulator is not None and emulator.boot_failed
+            else False
+        ),
         # Relative to the page base; the token rides the fragment, which the
         # selkies client reads and no request line carries.
         "iframeSrc": f"stream/#token={token}",

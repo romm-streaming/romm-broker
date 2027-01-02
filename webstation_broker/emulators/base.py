@@ -1170,8 +1170,12 @@ class Emulator:
             None for emulators without one.
         memory_card_marker: A file the emulator needs inside the card directory
             before it treats it as a card, or None.
-        boot_failed: Set by an emulator that can tell its process is alive but
-            never reached a running game.
+        boot_failed: Set by an emulator that can tell its launch never reached
+            a running game.
+        boot_failure_dismissible: Set with `boot_failed` when the emulator was
+            left running, so the room's notice can be dismissed.
+        on_boot_failed: Called from the emulator's own thread when it sets
+            `boot_failed`, or None.
         extraction_phase: Set while a slow pre-launch extraction is running,
             else None.
     """
@@ -1337,10 +1341,24 @@ class Emulator:
         """Start with no process handle, no boot failure, no extraction running, and no frame."""
         self._proc: Optional[subprocess.Popen[bytes]] = None
         self.boot_failed: bool = False
-        """Whether the process is alive but never reached a running game.
+        """Whether the launch never reached a running game.
 
-        Set by an emulator that can tell: the boot-error-dialog case. Passive
-        signal only: the broker surfaces it and takes no action of its own.
+        Set by an emulator that can tell: the boot-error-dialog case, and for
+        PCSX2 also a startup error it logged or an exit before the VM ran.
+        Reported on the status route and the room context, and pushed to the
+        room as a `boot_failed` message when `on_boot_failed` is set.
+        """
+        self.boot_failure_dismissible: bool = False
+        """Whether a set `boot_failed` left the emulator running.
+
+        Only the slow-boot timeout does: the game may still be fine, so the
+        room's notice can be dismissed. Meaningless while `boot_failed` is False.
+        """
+        self.on_boot_failed: Optional[Callable[[], None]] = None
+        """Called with no arguments, from the emulator's own thread, after it sets `boot_failed`.
+
+        The broker sets it before each launch to tell the room. Exceptions are
+        logged by the caller and never reach the emulator.
         """
         self.extraction_phase: Optional[str] = None
         """Set while a slow pre-launch extraction is running, else None.

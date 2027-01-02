@@ -275,6 +275,7 @@ If you sent `resume_slot`, a background watchdog waits for the game to
 report it's running, gives it a moment to settle, then loads the state.
 Answers right away with the session id and the room URL, without waiting for
 any of that to finish. If the emulator comes up but never actually reaches a
-running game, the status route reports `boot_failed`.
+running game, the status route reports `boot_failed` and the room shows a
+notice (see [Room context](/docs/api/status#room-context)).
 </Step>
 </Steps>

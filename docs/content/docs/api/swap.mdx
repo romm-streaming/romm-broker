@@ -38,9 +38,16 @@ reports `"phase": "swapping"` and no game. The swapped-out game's state stays
 readable on `GET /api/session/state-file` until the next game launches, so
 RomM can file it in the library.
 
+A game whose boot failed and whose emulator already stopped (`boot_failed` on
+[status](/docs/api/status) with `emulator_alive` false, such as a PS2 disc
+image PCSX2 couldn't open) has no state to save. Its swap-out skips the
+state and the save dump and answers `200` with `"state_saved": false`, so the
+host can still swap another game in. A failed boot that left the emulator
+running (PCSX2's 90 s timeout) is swapped out like any other game.
+
 | Answer | Meaning |
 | --- | --- |
-| `200` | Saved, stopped, archived. The room is waiting for `swap-in`. |
+| `200` | Saved, stopped, archived. The room is waiting for `swap-in`. Also the answer, with `state_saved` false and nothing archived, for a stopped failed boot. |
 | `400` | The running emulator can't take part in a game swap (`supports_game_swap` is off). |
 | `409` | No session, a swap already in progress, the emulator isn't running, or another session operation is running. |
 | `502` | The state didn't save. The current game keeps running. |
